@@ -1,92 +1,190 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect, useMemo, Suspense } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { House, ScrollText, PanelLeft, Eye, Layers } from "lucide-react";
-import { Button } from "./ui/button";
-import { cn } from "@/lib/utils";
-
+import {
+  LayoutDashboard,
+  Users,
+  Layers,
+  Wallet,
+  Clock3,
+  ChartColumn,
+  Settings,
+  User,
+  Ellipsis,
+  PanelLeft,
+  ChevronRight,
+  FlaskConical,
+  Plus,
+} from "lucide-react";
+import { academy, businessDate, demo } from "@/lib/demo";
+import { Sheet, Data } from "./common";
 const pages = [
-  { href: "/", label: "Overview", Icon: House },
-  { href: "/release-notes/", label: "Release notes", Icon: ScrollText },
+  { url: "/", title: "Dashboard", icon: LayoutDashboard, short: "Home" },
+  { url: "/students/", title: "Students", icon: Users },
+  { url: "/classes/", title: "Classes & Fees", icon: Layers },
+  { url: "/collect/", title: "Collect Fees", icon: Wallet, short: "Collect" },
+  { url: "/pending/", title: "Pending Fees", icon: Clock3, short: "Dues" },
+  { url: "/reports/", title: "Reports", icon: ChartColumn },
+  { url: "/settings/", title: "Settings", icon: Settings },
+  { url: "/profile/", title: "Profile", icon: User },
 ];
-export default function Shell({ children }: { children: React.ReactNode }) {
-  const [compact, setCompact] = useState(false);
+function NavItem({
+  index,
+  mobile = false,
+  close,
+}: {
+  index: number;
+  mobile?: boolean;
+  close?: () => void;
+}) {
   const path = usePathname();
-  const active = pages.find((page) => page.href === path);
+  const { url, title, icon: Icon, short } = pages[index];
   return (
-    <div className="min-h-screen md:flex">
-      <aside
-        className={cn(
-          "fixed inset-x-0 bottom-0 z-10 bg-sidebar text-white md:sticky md:top-0 md:flex md:h-screen md:shrink-0 md:flex-col",
-          compact ? "md:w-20" : "md:w-60",
-        )}
+    <Link
+      href={url}
+      aria-current={path === url ? "page" : undefined}
+      title={title}
+      onClick={close}
+    >
+      {mobile && index === 3 ? (
+        <span className="plus">
+          <Plus size={26} />
+        </span>
+      ) : (
+        <Icon size={21} />
+      )}
+      <span>{(mobile && short) || title}</span>
+    </Link>
+  );
+}
+function DesktopSidebar({
+  compact,
+  toggle,
+}: {
+  compact: boolean;
+  toggle: () => void;
+}) {
+  return (
+    <aside>
+      <div className="brand">
+        <svg width="33" height="34" viewBox="0 0 34 34" aria-hidden>
+          <path
+            fill="#639aff"
+            d="M3 15 8 5Q9 2 14 2H34L31 8Q30 10 27 10H14L11 15Z"
+          />
+          <path
+            fill="white"
+            d="M0 32 6 19Q7 16 11 16H25L22 22Q21 24 18 24H12L8 32Z"
+          />
+        </svg>
+        <span>FeeDesk</span>
+      </div>
+      <nav aria-label="Sidebar">
+        {pages.slice(0, 7).map((p, i) => (
+          <NavItem key={p.url} index={i} />
+        ))}
+      </nav>
+      <button
+        className="collapse-btn"
+        aria-label={compact ? "Expand sidebar" : "Collapse sidebar"}
+        aria-expanded={!compact}
+        onClick={toggle}
       >
-        <div
-          className={cn(
-            "hidden h-20 items-center gap-3 text-2xl font-bold tracking-tight md:flex",
-            compact ? "justify-center" : "px-6",
-          )}
+        <PanelLeft size={20} />
+        <span>Collapse sidebar</span>
+      </button>
+      <Link className="profile" href="/profile/" aria-label="Profile">
+        <span className="avatar">NK</span>
+        <span>
+          {academy.user}
+          <small>{academy.role}</small>
+        </span>
+        <ChevronRight size={16} />
+      </Link>
+    </aside>
+  );
+}
+function MobileBottomNav() {
+  const [open, setOpen] = useState(false);
+  const path = usePathname();
+  const more = [2, 5, 6, 7];
+  return (
+    <div className="mobile">
+      <nav aria-label="Bottom navigation">
+        {[0, 1, 3, 4].map((i) => (
+          <NavItem key={i} index={i} mobile />
+        ))}
+        <button
+          aria-expanded={open}
+          className={more.some((i) => pages[i].url === path) ? "selected" : ""}
+          onClick={() => setOpen(true)}
         >
-          <Layers size={32} className="text-teal-300" />
-          {!compact && "FeeDesk"}
-        </div>
-        <nav
-          aria-label="Main"
-          className="flex gap-2 p-3 pb-[max(12px,env(safe-area-inset-bottom))] md:mt-6 md:flex-col"
-        >
-          {pages.map(({ href, label, Icon }) => (
-            <Link
-              key={href}
-              href={href}
-              title={label}
-              aria-label={label}
-              aria-current={active?.href === href ? "page" : undefined}
-              className={cn(
-                "flex min-h-12 flex-1 items-center justify-center gap-3 rounded-lg text-sm font-medium text-slate-300 hover:bg-white/10",
-                !compact && "md:justify-start md:px-4",
-                active?.href === href && "bg-[#203952] text-white",
-              )}
-            >
-              <Icon
-                size={19}
-                className={active?.href === href ? "text-teal-300" : ""}
-              />
-              <span className={compact ? "md:sr-only" : ""}>{label}</span>
-            </Link>
-          ))}
-        </nav>
-        <div className="mt-auto hidden border-t border-white/10 py-6 text-center text-xs text-slate-300 md:block">
-          {!compact && "FeeDesk "}v0.1.0
-        </div>
-      </aside>
-      <div className="min-w-0 flex-1 pb-24 md:pb-0">
-        <header className="flex h-17 items-center gap-3 border-b bg-card px-5 md:px-7">
-          <Button
-            size="icon"
-            variant="ghost"
-            className="hidden md:inline-flex"
-            aria-label={compact ? "Expand sidebar" : "Collapse sidebar"}
-            aria-expanded={!compact}
-            onClick={() => setCompact(!compact)}
-          >
-            <PanelLeft size={20} />
-          </Button>
-          <span className="hidden border-l pl-5 text-sm font-semibold md:block">
-            {active?.label ?? "FeeDesk"}
-          </span>
-          <span className="flex items-center gap-2 text-xl font-bold md:hidden">
-            <Layers className="text-primary" />
-            FeeDesk
-          </span>
-          <span className="ml-auto flex items-center gap-2 rounded-full bg-muted px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            <Eye size={15} />
-            <span className="max-[370px]:hidden">Foundation preview</span>
-            <span className="min-[370px]:hidden">Preview</span>
+          <Ellipsis size={21} />
+          More
+        </button>
+      </nav>
+      {open && (
+        <Sheet title="More" close={() => setOpen(false)}>
+          <nav className="more">
+            {more.map((i) => (
+              <NavItem key={i} index={i} close={() => setOpen(false)} />
+            ))}
+          </nav>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+function LoadingSkeleton() {
+  return (
+    <div role="status" className="panel p-6">
+      Loading demo…
+      <div className="mt-4 h-28 rounded-lg bg-muted" />
+    </div>
+  );
+}
+export default function AppShell({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  useEffect(() => {
+    document.querySelector(".workspace")?.scrollTo(0, 0);
+  }, [path]);
+  const [compact, setCompact] = useState(false);
+  const [day, setDay] = useState("");
+  useEffect(() => {
+    const tick = () => setDay(businessDate());
+    const now = setTimeout(tick, 0);
+    const interval = setInterval(tick, 60000);
+    return () => {
+      clearTimeout(now);
+      clearInterval(interval);
+    };
+  }, []);
+  const data = useMemo(() => (day ? demo(day) : null), [day]);
+  return (
+    <div className={compact ? "app compact" : "app"}>
+      <DesktopSidebar compact={compact} toggle={() => setCompact(!compact)} />
+      <div className="workspace min-w-0 flex-1">
+        <header>
+          <Image src={academy.logo} width={38} height={42} alt="" />
+          <strong>{academy.name}</strong>
+          <span className="demo">
+            <FlaskConical size={15} />
+            Demo Mode
           </span>
         </header>
-        <main className="mx-auto max-w-6xl p-4 sm:p-8 lg:p-10">{children}</main>
+        <main>
+          <Suspense fallback={<LoadingSkeleton />}>
+            {data ? (
+              <Data.Provider value={data}>{children}</Data.Provider>
+            ) : (
+              <LoadingSkeleton />
+            )}
+          </Suspense>
+        </main>
       </div>
+      <MobileBottomNav />
     </div>
   );
 }
