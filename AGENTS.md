@@ -1,14 +1,24 @@
-# FeeDesk engineering instructions
+# MyFeeDesk engineering instructions
 
 Read this file before every development task. Follow the current phase in PROJECT_STATUS.md and only implement work explicitly authorized by the user.
 
-We are building FeeDesk, a professional multi-tenant
+We are building MyFeeDesk, a professional multi-tenant
 Student Fee Management SaaS for Indian schools, coaching
 centers, sports academies and training institutes.
 
 I am a solo developer using AI-assisted development.
 The application must remain simple, reliable, maintainable
 and affordable.
+
+## Brand and current scope
+
+- Use MyFeeDesk in customer-facing material. Keep the existing repository and Pages project names.
+- Use the folded blue M from `public/brand` on the site, demo and future receipts. The light and dark wordmarks are named for their background.
+- Keep the public homepage at `/` and the fictional, non-indexed demo under `/demo/`. Keep their layouts separate. Preserve query strings and student selection when changing navigation.
+- Marketing uses Plus Jakarta Sans headings, Inter body text, midnight navy (#060B26), electric blue (#155EEF) and periwinkle (#91AAFF). Preserve the approved dashboard design below.
+- Current scope is a static marketing site and interactive demo. Present launch prices and future features as planned. No real payment records, authentication, subscriptions, database connections or message sending are enabled.
+- Keep plan details in `src/lib/pricing.ts`. Keep copy separate from calculations for future translation.
+- The technology, security and financial rules below also cover future backend work. They do not authorize implementing later phases.
 
 ## PRODUCT OBJECTIVES
 

@@ -1,6 +1,13 @@
 # Changelog
 
-## Phase 01B — Interactive prototype (unreleased)
+## Phase 01D.1 — MyFeeDesk marketing and brand (unreleased)
+
+- Added a public homepage with a responsive HTML fee register, notebook comparison, actual demo previews, planned pricing and accessible FAQ.
+- Added the folded M, wordmarks, icons, social preview, local fonts and search metadata.
+- Moved the demo to `/demo/` with separate navigation and noindex metadata. Old module bookmarks forward to the matching demo pages with their query and fragment.
+- Extended static export and browser tests for both layouts and the transition between them.
+
+## Phase 01B — Interactive prototype
 
 - Clarified current and overdue balances, added pending fee filters and improved mobile search and payment reference handling.
 - Added the responsive demo dashboard, student directory, pending fees and simulated collection flow.
