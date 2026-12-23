@@ -42,7 +42,7 @@ export function useFilters() {
 }
 function CollectLink({ student: s }: { student: Student }) {
   return s.balance ? (
-    <Link className="link" href={"/collect/?id=" + s.id}>
+    <Link className="link" href={"/demo/collect/?id=" + s.id}>
       Collect Fee
     </Link>
   ) : null;

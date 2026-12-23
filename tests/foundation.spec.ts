@@ -26,7 +26,7 @@ test("static routes, navigation and responsive shell", async ({
   viewport,
 }) => {
   const desktop = viewport!.width >= 1024;
-  await page.goto("/");
+  await page.goto("/demo/");
   await expect(page.getByText("Demo Mode")).toBeVisible();
   await expect(page.locator(".stat").first()).toContainText("₹14,000");
   await expect(page.locator(".stat .money").nth(1)).toHaveText(
@@ -61,7 +61,7 @@ test("static routes, navigation and responsive shell", async ({
       .first()
       .click();
     await expect(page).toHaveURL(
-      new RegExp("/" + (path ? path + "/" : "") + "$"),
+      new RegExp("/demo/" + (path ? path + "/" : "") + "$"),
     );
     await page.reload();
     await fits(page);
@@ -71,7 +71,7 @@ test("directory, filters, back navigation and reminders", async ({
   page,
   viewport,
 }) => {
-  await page.goto("/students/");
+  await page.goto("/demo/students/");
   const search = page.getByRole("searchbox");
   for (const value of ["aarav", "HFA1001", "0000010001"]) {
     await search.fill(value);
@@ -97,7 +97,7 @@ test("directory, filters, back navigation and reminders", async ({
   await page.goBack();
   await expect(search).toHaveValue("0000010001");
   await expect(page).toHaveURL(/status=Partial/);
-  await page.goto("/pending/");
+  await page.goto("/demo/pending/");
   await page
     .getByRole("button", { name: /WhatsApp/ })
     .first()
@@ -109,7 +109,7 @@ test("partial payment, validation, review and simulation", async ({
   page,
   viewport,
 }) => {
-  await page.goto("/collect/");
+  await page.goto("/demo/collect/");
   await page.getByRole("searchbox").fill("HFA1001");
   await page.locator(".student-list button").first().click();
   if (viewport!.width < 1024)
@@ -144,7 +144,7 @@ test("short mobile screen keeps navigation outside the payment area", async ({
 }) => {
   test.skip(viewport!.width >= 1024);
   await page.setViewportSize({ width: viewport!.width, height: 620 });
-  await page.goto("/collect/?id=HFA1001");
+  await page.goto("/demo/collect/?id=HFA1001");
   await page.getByText("Enter payment", { exact: true }).click();
   await page.locator(".pay-input").fill("5000");
   await page.setViewportSize({ width: viewport!.width, height: 360 });
@@ -166,7 +166,7 @@ test("pending totals, clear search and student breakdown", async ({
   page,
   viewport,
 }) => {
-  await page.goto("/pending/");
+  await page.goto("/demo/pending/");
   const mobile = viewport!.width < 768;
   const search = page.getByRole("searchbox");
   await search.fill("nonexistent");
@@ -200,7 +200,7 @@ test("reference lifecycle, edit payment and changing students", async ({
   page,
   viewport,
 }) => {
-  await page.goto("/collect/");
+  await page.goto("/demo/collect/");
   const mobile = viewport!.width < 1024;
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
@@ -247,7 +247,7 @@ test("long names, larger type, large balances and sticky mobile search", async (
   page,
   viewport,
 }) => {
-  await page.goto("/students/");
+  await page.goto("/demo/students/");
   await page.waitForSelector("tbody tr");
   await page.evaluate(() => {
     document.querySelector("header strong")!.textContent =

@@ -256,7 +256,7 @@ export default function Dashboard() {
         })}
       >
         <Button asChild>
-          <Link href="/collect/">
+          <Link href="/demo/collect/">
             <Plus size={19} />
             Collect Fee
           </Link>
@@ -292,7 +292,7 @@ export default function Dashboard() {
         <Trend />
         <Breakdown />
         <section className="panel block-panel">
-          <SectionTitle title="Recent payments" url="/reports/" />
+          <SectionTitle title="Recent payments" url="/demo/reports/" />
           {payments.length ? (
             <Payments items={payments.slice(0, 5)} />
           ) : (
@@ -300,10 +300,14 @@ export default function Dashboard() {
           )}
         </section>
         <section className="panel block-panel">
-          <SectionTitle title="Overdue students" url="/pending/" />
+          <SectionTitle title="Overdue students" url="/demo/pending/" />
           {!overdue.length && <Empty>No overdue fees.</Empty>}
           {overdue.slice(0, 5).map((s) => (
-            <Link className="due-row" href={"/collect/?id=" + s.id} key={s.id}>
+            <Link
+              className="due-row"
+              href={"/demo/collect/?id=" + s.id}
+              key={s.id}
+            >
               <Identity student={s} detail={s.batch} />
               <Currency value={s.previous} />
             </Link>

@@ -1,7 +1,5 @@
 import "@fontsource-variable/inter/index.css";
 import "./globals.css";
-import Shell from "@/components/shell";
-
 export const viewport = {
   width: "device-width",
   initialScale: 1,
@@ -9,15 +7,23 @@ export const viewport = {
   interactiveWidget: "resizes-content",
 } as const;
 export const metadata = {
-  title: "FeeDesk | Demo Mode",
-  description: "Student fee management for Indian institutes.",
+  metadataBase: new URL("https://myfeedesk.pages.dev/"),
+  icons: {
+    icon: [
+      { url: "/brand/symbol.svg", type: "image/svg+xml" },
+      ...[192, 512].map((n) => ({
+        url: "/brand/icon-" + n + ".png",
+        sizes: n + "x" + n,
+        type: "image/png",
+      })),
+    ],
+    apple: "/brand/icon-180.png",
+  },
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body>
-        <Shell>{children}</Shell>
-      </body>
+    <html lang="en" data-scroll-behavior="smooth">
+      <body>{children}</body>
     </html>
   );
 }

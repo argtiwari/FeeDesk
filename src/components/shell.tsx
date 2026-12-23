@@ -16,19 +16,25 @@ import {
   PanelLeft,
   ChevronRight,
   FlaskConical,
+  ArrowLeft,
   Plus,
 } from "lucide-react";
 import { academy, businessDate, demo } from "@/lib/demo";
 import { Sheet, Data } from "./common";
 const pages = [
-  { url: "/", title: "Dashboard", icon: LayoutDashboard, short: "Home" },
-  { url: "/students/", title: "Students", icon: Users },
-  { url: "/classes/", title: "Classes & Fees", icon: Layers },
-  { url: "/collect/", title: "Collect Fees", icon: Wallet, short: "Collect" },
-  { url: "/pending/", title: "Pending Fees", icon: Clock3, short: "Dues" },
-  { url: "/reports/", title: "Reports", icon: ChartColumn },
-  { url: "/settings/", title: "Settings", icon: Settings },
-  { url: "/profile/", title: "Profile", icon: User },
+  { url: "/demo/", title: "Dashboard", icon: LayoutDashboard, short: "Home" },
+  { url: "/demo/students/", title: "Students", icon: Users },
+  { url: "/demo/classes/", title: "Classes & Fees", icon: Layers },
+  {
+    url: "/demo/collect/",
+    title: "Collect Fees",
+    icon: Wallet,
+    short: "Collect",
+  },
+  { url: "/demo/pending/", title: "Pending Fees", icon: Clock3, short: "Dues" },
+  { url: "/demo/reports/", title: "Reports", icon: ChartColumn },
+  { url: "/demo/settings/", title: "Settings", icon: Settings },
+  { url: "/demo/profile/", title: "Profile", icon: User },
 ];
 function NavItem({
   index,
@@ -69,22 +75,17 @@ function DesktopSidebar({
   return (
     <aside>
       <div className="brand">
-        <svg width="33" height="34" viewBox="0 0 34 34" aria-hidden>
-          <path
-            fill="#639aff"
-            d="M3 15 8 5Q9 2 14 2H34L31 8Q30 10 27 10H14L11 15Z"
-          />
-          <path
-            fill="white"
-            d="M0 32 6 19Q7 16 11 16H25L22 22Q21 24 18 24H12L8 32Z"
-          />
-        </svg>
-        <span>FeeDesk</span>
+        <Image src="/brand/symbol.svg" alt="" width={32} height={24} />
+        <span>MyFeeDesk</span>
       </div>
       <nav aria-label="Sidebar">
         {pages.slice(0, 7).map((p, i) => (
           <NavItem key={p.url} index={i} />
         ))}
+        <Link href="/" aria-label="Back to website" title="Back to website">
+          <ArrowLeft size={21} />
+          <span>Back to website</span>
+        </Link>
       </nav>
       <button
         className="collapse-btn"
@@ -95,7 +96,7 @@ function DesktopSidebar({
         <PanelLeft size={20} />
         <span>Collapse sidebar</span>
       </button>
-      <Link className="profile" href="/profile/" aria-label="Profile">
+      <Link className="profile" href="/demo/profile/" aria-label="Profile">
         <span className="avatar">NK</span>
         <span>
           {academy.user}
@@ -131,6 +132,10 @@ function MobileBottomNav() {
             {more.map((i) => (
               <NavItem key={i} index={i} close={() => setOpen(false)} />
             ))}
+            <Link href="/" onClick={() => setOpen(false)}>
+              <Image src="/brand/symbol.svg" alt="" width={24} height={20} />
+              Back to website
+            </Link>
           </nav>
         </Sheet>
       )}
