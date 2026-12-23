@@ -1,0 +1,38 @@
+@import "tailwindcss";
+@theme {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --color-background: #f6f8fb;
+  --color-foreground: #10243e;
+  --color-card: #fff;
+  --color-card-foreground: var(--color-foreground);
+  --color-primary: #047863;
+  --color-primary-foreground: #fff;
+  --color-muted: #eef3f8;
+  --color-muted-foreground: #52657b;
+  --color-border: #dfe6ee;
+  --color-sidebar: #0e2038;
+  --color-success: #047857;
+  --color-destructive: #b13c46;
+  --color-warning: #965500;
+  --color-ring: #0b9685;
+  --radius-panel: 1rem;
+}
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  button,
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-ring);
+    outline-offset: 3px;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
