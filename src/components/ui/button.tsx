@@ -7,7 +7,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-emerald-800",
+        default: "bg-primary text-primary-foreground hover:bg-blue-700",
+        payment: "bg-emerald-700 text-white hover:bg-emerald-800 text-base",
         ghost: "hover:bg-muted",
       },
       size: { default: "px-4 min-h-11", icon: "size-11" },

@@ -1,6 +1,6 @@
 # FeeDesk
 
-Student fee management for Indian education and training institutes. Phase 01A contains a static interface preview with an overview and release notes. It needs no accounts, secrets or services.
+Student fee management for Indian education and training institutes. Phase 01B is a responsive demo of a fictional academy. Use only fictional inputs. Student previews, reminders and simulated receipts never create or send records. Search terms and filters appear in the URL for back navigation. It needs no accounts, secrets or services.
 
 ## Local development
 
@@ -21,19 +21,19 @@ npm run typecheck
 npm run lint
 npm test
 npm run build
-npx playwright install --with-deps chromium
+npx playwright install --with-deps chromium webkit
 npm run test:e2e
 ```
 
-Use `npm run format` to apply Prettier. Playwright starts a static server on port 4173 for the last build. To use an existing Chromium installation, skip the browser install and set CHROMIUM_PATH to its executable. For manual review run `npx serve out`. GitHub Actions runs validation on pull requests and pushes to main.
+Use `npm run format` to apply Prettier. Playwright starts a static server on port 4173 for the last build. To use an existing Chromium installation, set CHROMIUM_PATH to its executable and run `npm run test:e2e -- --project="chromium-*"` to skip WebKit. For manual review run `npx serve out`. GitHub Actions runs validation on pull requests and pushes to main.
 
 ## Structure and design decisions
 
 - `src/app` holds App Router pages, layout and Tailwind v4 theme tokens. Inter is bundled locally so builds need no font service.
-- `src/components` contains shared navigation. Only the interactive shell requires a client boundary. Pages stay statically rendered.
+- `src/components` contains shared navigation. The exported shell loads the demo on the client to select the current Asia/Kolkata business day.
 - `src/components/ui` holds locally owned shadcn/ui components configured by components.json. The Button uses Radix Slot for links.
-- `src/lib` contains shared helpers and adjacent Vitest tests.
-- `public` contains the campus illustration. `tests` exercises the exported site in Chromium.
+- `src/lib` contains the typed demo dataset, integer paise calculations, shared helpers and adjacent Vitest tests.
+- `public` contains the configurable academy crest. `tests` exercises the exported site in Chromium and WebKit.
 - `.github/workflows` contains validation only.
 
 ## Hosting
