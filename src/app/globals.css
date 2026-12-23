@@ -133,11 +133,11 @@
     display: flex;
     min-height: 100dvh;
   }
-  aside,
+  :where(.app) aside,
   .filters {
     display: none;
   }
-  header,
+  :where(.app) header,
   .row,
   .due-row,
   .pagehead,
@@ -150,22 +150,22 @@
   .profile,
   .brand,
   .collapse-btn,
-  aside nav a,
+  :where(.app) aside nav a,
   .more a {
     display: flex;
     align-items: center;
     gap: 8px;
   }
-  header {
+  :where(.app) header {
     background: white;
     border-bottom: 1px solid var(--color-border);
     padding: calc(12px + env(safe-area-inset-top)) 16px 12px;
     line-height: 1.25;
   }
-  header img {
+  :where(.app) header img {
     width: 32px;
   }
-  header strong {
+  :where(.app) header strong {
     font-size: 15px;
   }
   .demo,
@@ -182,7 +182,7 @@
     margin-left: auto;
     gap: 5px;
   }
-  main {
+  :where(.app) main {
     margin: auto;
     max-width: 1480px;
     padding: 20px 16px 24px;
@@ -707,13 +707,13 @@
     }
   }
   @media (max-width: 374px) {
-    main {
+    :where(.app) main {
       padding-inline: 10px;
     }
-    header {
+    :where(.app) header {
       padding-inline: 10px;
     }
-    header strong {
+    :where(.app) header strong {
       font-size: 13px;
     }
     .demo {
@@ -768,14 +768,14 @@
     }
   }
   @media (min-width: 640px) {
-    main {
+    :where(.app) main {
       padding: 24px;
     }
-    header {
+    :where(.app) header {
       padding: 16px 24px;
       gap: 12px;
     }
-    header strong {
+    :where(.app) header strong {
       font-size: 18px;
     }
     dialog {
@@ -887,7 +887,7 @@
     .mobile {
       display: none;
     }
-    aside {
+    :where(.app) aside {
       display: flex;
       position: sticky;
       top: 0;
@@ -904,17 +904,17 @@
       min-height: 76px;
       color: white;
       font-weight: 720;
-      font-size: 25px;
+      font-size: 23px;
       letter-spacing: -1px;
       padding-left: 12px;
       gap: 10px;
     }
-    aside nav {
+    :where(.app) aside nav {
       padding: 20px 0;
       display: grid;
       gap: 5px;
     }
-    aside nav a,
+    :where(.app) aside nav a,
     .collapse-btn {
       gap: 14px;
       padding: 0 14px;
@@ -923,12 +923,12 @@
       height: 48px;
       border-radius: 9px;
     }
-    aside nav a:hover,
+    :where(.app) aside nav a:hover,
     .collapse-btn:hover,
     .profile:hover {
       background: #ffffff0d;
     }
-    aside nav a[aria-current] {
+    :where(.app) aside nav a[aria-current] {
       background: var(--color-primary);
       color: white;
     }
@@ -968,13 +968,13 @@
       justify-content: center;
       padding-inline: 0;
     }
-    header {
+    :where(.app) header {
       min-height: 76px;
     }
-    header img {
+    :where(.app) header img {
       width: 38px;
     }
-    main {
+    :where(.app) main {
       padding-bottom: 32px;
     }
     .pagehead {
@@ -1032,17 +1032,17 @@
     }
   }
   @media (min-width: 1200px) {
-    aside {
+    :where(.app) aside {
       width: 236px;
       padding-inline: 16px;
     }
-    main {
+    :where(.app) main {
       padding: 28px 32px;
     }
-    header {
+    :where(.app) header {
       padding-inline: 32px;
     }
-    header strong {
+    :where(.app) header strong {
       font-size: 20px;
     }
     .dashboard {
@@ -1110,13 +1110,13 @@
   .search input::-webkit-search-cancel-button {
     display: none;
   }
-  header strong,
+  :where(.app) header strong,
   .identity strong,
   .subtitle,
   .money.large {
     overflow-wrap: anywhere;
   }
-  header img,
+  :where(.app) header img,
   .demo,
   .pagehead > button,
   .pagehead > a {

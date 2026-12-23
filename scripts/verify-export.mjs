@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+function read(file) {
+  const data = readFileSync("out/" + file);
+  assert(data.length, "Empty export file " + file);
+  return data;
+}
+
+const homepage = read("index.html").toString();
+const url = "https://myfeedesk.pages.dev/";
+assert(homepage.includes('<link rel="canonical" href="' + url + '"'));
+assert(
+  homepage.includes(
+    'property="og:image" content="' + url + 'brand/social.png"',
+  ),
+);
+assert.doesNotMatch(homepage, /noindex/);
+assert.match(homepage, /href="\/demo\/"/);
+assert(
+  read("robots.txt")
+    .toString()
+    .includes("Sitemap: " + url + "sitemap.xml"),
+);
+const sitemap = read("sitemap.xml").toString();
+assert(sitemap.includes("<loc>" + url + "</loc>"));
+assert.doesNotMatch(sitemap, /\/demo\//);
+read("404.html");
+const routes = [
+  "students",
+  "classes",
+  "collect",
+  "pending",
+  "reports",
+  "settings",
+  "profile",
+];
+for (const path of [
+  "demo",
+  ...routes,
+  ...routes.map((name) => "demo/" + name),
+]) {
+  const html = read(path + "/index.html").toString();
+  assert.match(html, /<meta name="robots" content="noindex, nofollow"/, path);
+  if (routes.includes(path))
+    assert(html.includes('href="/demo/' + path + '/"'), path);
+}
+for (const file of [
+  "symbol.svg",
+  "wordmark-light.svg",
+  "wordmark-dark.svg",
+  "icon-180.png",
+  "icon-192.png",
+  "icon-512.png",
+  "social.png",
+  "paper.svg",
+])
+  read("brand/" + file);
+for (const screen of ["dashboard", "pending", "collect"]) {
+  read("previews/" + screen + ".webp");
+  read("previews/" + screen + "-phone.webp");
+}
+console.log(
+  "Verified homepage, 8 noindex demo routes, 7 bookmark redirects, 404, metadata and brand and preview assets.",
+);
