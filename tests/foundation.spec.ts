@@ -2,6 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 async function fits(page: Page) {
   await expect(page.locator("h1")).toBeVisible();
   expect(
+    await page
+      .locator(".workspace")
+      .evaluate((e) => e.scrollWidth - e.clientWidth),
+  ).toBe(0);
+  expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth - innerWidth,
     ),
@@ -131,4 +136,23 @@ test("partial payment, validation, review and simulation", async ({
   await page.getByText("Collect next payment").click();
   await expect(page.getByRole("searchbox")).toBeVisible();
   if (viewport!.width >= 1024) await expect(field).toHaveValue("");
+});
+
+test("short mobile screen keeps navigation outside the payment area", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(viewport!.width >= 1024);
+  await page.setViewportSize({ width: viewport!.width, height: 620 });
+  await page.goto("/collect/?id=HFA1001");
+  await page.getByText("Enter payment", { exact: true }).click();
+  await page.locator(".pay-input").fill("5000");
+  await page.locator(".pay-input").blur();
+  const action = page.getByRole("button", { name: "Review payment" });
+  await action.scrollIntoViewIfNeeded();
+  const nav = await page.getByRole("navigation").boundingBox();
+  const box = await action.boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(nav!.y);
+  await action.click();
+  await expect(page.locator(".total .money")).toHaveText("₹0");
 });

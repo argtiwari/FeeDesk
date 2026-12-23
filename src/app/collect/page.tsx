@@ -74,7 +74,13 @@ function PaymentReview({
     </div>
   );
 }
-function Panel({ student: s, clear }: { student: Student; clear: () => void }) {
+function Panel({
+  student: s,
+  clear,
+}: {
+  student: Student;
+  clear: (reset?: boolean) => void;
+}) {
   const [step, setStep] = useState(2);
   const [value, setValue] = useState("");
   const [method, setMethod] = useState<Method>("Cash");
@@ -88,6 +94,7 @@ function Panel({ student: s, clear }: { student: Student; clear: () => void }) {
   useEffect(() => {
     if (window.innerWidth < 1024 || step >= 4) {
       panel.current?.focus({ preventScroll: true });
+      document.querySelector(".workspace")?.scrollTo(0, 0);
       window.scrollTo(0, 0);
     }
   }, [step]);
@@ -213,7 +220,7 @@ function Panel({ student: s, clear }: { student: Student; clear: () => void }) {
                 <Currency value={s.balance} />
               )}
             </div>
-            <Button variant="payment" className="min-h-12">
+            <Button variant="payment" className="payment-action min-h-12">
               Review payment <ArrowRight size={18} />
             </Button>
           </form>
@@ -238,7 +245,7 @@ function Panel({ student: s, clear }: { student: Student; clear: () => void }) {
                 <p>Demo only. This won’t record a payment.</p>
                 <Button
                   variant="payment"
-                  className="min-h-12"
+                  className="payment-action min-h-12"
                   disabled={busy}
                   onClick={() => {
                     if (timer.current !== undefined) return;
@@ -253,7 +260,11 @@ function Panel({ student: s, clear }: { student: Student; clear: () => void }) {
                 </Button>
               </>
             ) : (
-              <Button variant="payment" className="min-h-12" onClick={clear}>
+              <Button
+                variant="payment"
+                className="payment-action min-h-12"
+                onClick={() => clear(true)}
+              >
                 Collect next payment
               </Button>
             )}
@@ -318,10 +329,11 @@ export default function Collect() {
             <Panel
               key={student.id + (chosen ? "chosen" : "auto") + round}
               student={student}
-              clear={() => {
+              clear={(reset) => {
                 nextRound((n) => n + 1);
                 change("id", "");
-                if (window.innerWidth >= 1024) change("q", "");
+                if (reset) change("q", "");
+                document.querySelector(".workspace")?.scrollTo(0, 0);
                 window.scrollTo(0, 0);
                 requestAnimationFrame(() =>
                   document

@@ -146,6 +146,10 @@ function LoadingSkeleton() {
   );
 }
 export default function AppShell({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  useEffect(() => {
+    document.querySelector(".workspace")?.scrollTo(0, 0);
+  }, [path]);
   const [compact, setCompact] = useState(false);
   const [day, setDay] = useState("");
   useEffect(() => {
@@ -161,7 +165,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className={compact ? "app compact" : "app"}>
       <DesktopSidebar compact={compact} toggle={() => setCompact(!compact)} />
-      <div className="min-w-0 flex-1">
+      <div className="workspace min-w-0 flex-1">
         <header>
           <Image src={academy.logo} width={38} height={42} alt="" />
           <strong>{academy.name}</strong>
