@@ -18,6 +18,8 @@
 - [x] Add simulated review, receipt and reminder previews and read-only secondary modules.
 - [x] Expand automated coverage to eight routes and seven viewport widths.
 
+- [x] Harden search, payment editing, filtered balances and mobile edge cases on PR #2.
+
 ## Pending
 
 - [ ] Review Phase 01B and await explicit approval before merging.

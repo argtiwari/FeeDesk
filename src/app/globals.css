@@ -477,7 +477,7 @@
     position: relative;
     flex: 1;
   }
-  .search svg {
+  .search > svg {
     position: absolute;
     left: 13px;
     top: 13px;
@@ -557,7 +557,7 @@
     color: #475569;
     padding-left: 46px;
   }
-  .student-list .money {
+  .student-list .list-amount {
     grid-row: 1;
     grid-column: 2;
     text-align: right;
@@ -818,9 +818,9 @@
       padding: 0;
       font-size: 14px;
     }
-    .student-list .money {
+    .student-list .list-amount {
       grid-column: 3;
-      width: 90px;
+      width: 116px;
     }
     .list-head,
     th {
@@ -830,7 +830,7 @@
       font-weight: 550;
     }
     .list-head span:last-child {
-      width: 90px;
+      width: 116px;
       text-align: right;
     }
     .donut {
@@ -1095,6 +1095,151 @@
     }
     .filters select {
       padding-inline: 12px;
+    }
+  }
+}
+@layer components {
+  .search button {
+    position: absolute;
+    right: 0;
+    top: 0;
+  }
+  .search input {
+    padding-right: 40px;
+  }
+  .search input::-webkit-search-cancel-button {
+    display: none;
+  }
+  header strong,
+  .identity strong,
+  .subtitle,
+  .money.large {
+    overflow-wrap: anywhere;
+  }
+  header img,
+  .demo,
+  .pagehead > button,
+  .pagehead > a {
+    flex-shrink: 0;
+  }
+  .money.large {
+    white-space: normal;
+  }
+  .stat:has(.money.large) {
+    flex-wrap: wrap;
+  }
+  .stat .large {
+    font-size: clamp(14px, 1.4vw, 20px);
+  }
+  .stat:has(.large) b {
+    line-height: 1.2;
+  }
+  .donut:has(.large) strong {
+    font-size: 12px;
+  }
+  .legend:has(.large) > div {
+    flex-wrap: wrap;
+  }
+  .ledger > div,
+  .remaining {
+    flex-wrap: wrap;
+  }
+  .list-amount {
+    max-width: 42vw;
+  }
+  .directory td:first-child button {
+    max-width: 100%;
+  }
+  @media (max-width: 1023px) {
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: white;
+      border-radius: 14px 14px 0 0;
+    }
+    .workspace:has(.toolbar) {
+      scroll-padding-top: 84px;
+    }
+    .workspace:has(.pay-panel input:focus) {
+      scroll-padding: 16px 16px 76px;
+    }
+  }
+  @media (max-width: 767px) {
+    .directory td:nth-child(4) {
+      max-width: 40vw;
+    }
+    .directory td.amount {
+      max-width: 42vw;
+    }
+    .directory td.amount small,
+    .list-amount small {
+      font-size: 11px;
+      color: #52647b;
+    }
+    .directory td:nth-child(3) {
+      overflow-wrap: anywhere;
+    }
+  }
+  @media (min-width: 768px) and (max-width: 1150px) {
+    .toolbar:has(.filters) {
+      flex-wrap: wrap;
+    }
+    .toolbar:has(.filters) .search {
+      flex-basis: 100%;
+    }
+    .filters {
+      width: 100%;
+    }
+    .filters select {
+      flex: 1;
+    }
+    .workspace:has(.filters) {
+      scroll-padding-top: 136px;
+    }
+  }
+  @media (max-height: 500px) {
+    .toolbar,
+    .pay-panel .payment-action {
+      position: static;
+    }
+  }
+}
+@layer components {
+  .search input:placeholder-shown {
+    padding-right: 6px;
+  }
+  @media (max-width: 374px) {
+    .directory .toolbar {
+      padding-inline: 10px;
+    }
+    .directory .filter-btn {
+      padding-inline: 12px;
+    }
+  }
+}
+@layer components {
+  @media (max-width: 767px) {
+    .directory tr:has(.large) td:first-child,
+    .directory tr:has(.large) td.amount,
+    .student-list button:has(.large) .identity,
+    .student-list button:has(.large) .list-amount {
+      grid-column: 1/-1;
+      max-width: none;
+    }
+    .directory tr:has(.large) td.amount {
+      grid-row: 4;
+    }
+    .student-list button:has(.large) .list-amount {
+      grid-row: 3;
+    }
+    .directory tr:has(.large) td.amount,
+    .student-list button:has(.large) .list-amount {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
     }
   }
 }

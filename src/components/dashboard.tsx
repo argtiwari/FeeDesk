@@ -21,7 +21,7 @@ import {
   type Method,
   money,
 } from "@/lib/demo";
-import { Currency, Identity, useDemo, PageHeader } from "./common";
+import { Empty, Currency, Identity, useDemo, PageHeader } from "./common";
 import { Button } from "./ui/button";
 
 function StatCard({
@@ -58,7 +58,8 @@ function Trend() {
     };
   });
   const top =
-    Math.ceil(Math.max(...points.map((p) => p.amount)) / 400000) * 400000;
+    Math.max(1, Math.ceil(Math.max(...points.map((p) => p.amount)) / 400000)) *
+    400000;
   const x = (i: number) => (i * 600) / (range - 1);
   const y = (i: number) => 160 - (160 * points[i].amount) / top;
   const line = points
@@ -155,6 +156,13 @@ function Breakdown() {
   const { monthly } = useDemo();
   const total = sum(monthly);
   const values = methods.map((m) => sum(monthly.filter((p) => p.method === m)));
+  if (!total)
+    return (
+      <section className="panel block-panel">
+        <h2>Payment methods</h2>
+        <Empty>No collections this month.</Empty>
+      </section>
+    );
   const first = (values[0] * 100) / total;
   return (
     <section className="panel block-panel">
@@ -285,10 +293,15 @@ export default function Dashboard() {
         <Breakdown />
         <section className="panel block-panel">
           <SectionTitle title="Recent payments" url="/reports/" />
-          <Payments items={payments.slice(0, 5)} />
+          {payments.length ? (
+            <Payments items={payments.slice(0, 5)} />
+          ) : (
+            <Empty>No recent payments.</Empty>
+          )}
         </section>
         <section className="panel block-panel">
           <SectionTitle title="Overdue students" url="/pending/" />
+          {!overdue.length && <Empty>No overdue fees.</Empty>}
           {overdue.slice(0, 5).map((s) => (
             <Link className="due-row" href={"/collect/?id=" + s.id} key={s.id}>
               <Identity student={s} detail={s.batch} />

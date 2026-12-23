@@ -57,11 +57,12 @@ export function age(day: string, months: number) {
   date.setUTCMonth(date.getUTCMonth() - months + 1, 1);
   return (Date.parse(day) - date.getTime()) / 86400000 + 1;
 }
+const indianNumber = new Intl.NumberFormat("en-IN");
 export function money(paise: number) {
   const fraction = paise % 100;
   return (
     "₹" +
-    (BigInt(paise) / 100n).toLocaleString("en-IN") +
+    indianNumber.format(BigInt(paise) / 100n) +
     (fraction ? "." + String(fraction).padStart(2, "0") : "")
   );
 }
@@ -80,7 +81,7 @@ export function matches(s: Student, search: string) {
   return (
     s.name.toLowerCase().includes(q) ||
     s.id.toLowerCase().includes(q) ||
-    ("91" + s.mobile).includes(q.replace(/[ +()-]/g, ""))
+    (/\d/.test(q) && ("91" + s.mobile).includes(q.replace(/[ +()-]/g, "")))
   );
 }
 export function sum(items: Payment[]) {
@@ -169,4 +170,34 @@ export function demo(day: string) {
     today: sum(payments.filter((p) => !p.days)),
     outstanding: students.reduce((t, s) => t + s.balance, 0),
   };
+}
+
+// One row per student. A month narrows the displayed balance to that instalment.
+export const pendingViews = [
+  "Overdue",
+  "All outstanding",
+  "Partial payment",
+  "30+ days overdue",
+  "60+ days overdue",
+  "90+ days overdue",
+] as const;
+export function pendingRows(
+  students: Student[],
+  day: string,
+  view: string,
+  month: string,
+) {
+  const overdueOnly = view !== "All outstanding" && view !== "Partial payment";
+  const threshold = Number.parseInt(view, 10) || 0;
+  return students
+    .flatMap((student) => {
+      const { previous, current, months, status } = student;
+      if (view === "Partial payment" && status !== "Partial") return [];
+      const late = !month || month === String(months) ? previous : 0;
+      const now = !overdueOnly && (!month || month === "0") ? current : 0;
+      const days = late ? age(day, months) : 0;
+      if (days < threshold || !(late + now)) return [];
+      return [{ student, days, late, now, amount: late + now }];
+    })
+    .sort((a, b) => b.amount - a.amount);
 }

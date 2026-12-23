@@ -29,7 +29,11 @@ export function PageHeader({
   );
 }
 export function Currency({ value }: { value: number }) {
-  return <span className="money">{money(value)}</span>;
+  return (
+    <span className={value >= 100000000 ? "money large" : "money"}>
+      {money(value)}
+    </span>
+  );
 }
 export function Identity({
   student: s,
@@ -79,17 +83,33 @@ export function SearchInput({
   value: string;
   onChange: (v: string) => void;
 }) {
+  const input = useRef<HTMLInputElement>(null);
   return (
-    <label className="search">
+    <div className="search">
       <Search size={19} />
       <input
+        ref={input}
         aria-label="Search students"
         type="search"
-        placeholder="Name, ID or mobile"
+        placeholder="Name, ID, mobile"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
-    </label>
+      {value && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Clear search"
+          onClick={() => {
+            onChange("");
+            input.current?.focus();
+          }}
+        >
+          <X size={17} />
+        </Button>
+      )}
+    </div>
   );
 }
 export function Sheet({
@@ -127,5 +147,24 @@ export function Sheet({
         {children}
       </div>
     </dialog>
+  );
+}
+
+export function Breakdown({ student: s }: { student: Student }) {
+  return (
+    <div className="ledger">
+      <div>
+        Overdue amount
+        <Currency value={s.previous} />
+      </div>
+      <div>
+        Current month fees due
+        <Currency value={s.current} />
+      </div>
+      <div className="total">
+        Total outstanding
+        <Currency value={s.balance} />
+      </div>
+    </div>
   );
 }

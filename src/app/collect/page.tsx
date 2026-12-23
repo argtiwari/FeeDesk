@@ -9,6 +9,7 @@ import {
   type Method,
 } from "@/lib/demo";
 import {
+  Breakdown,
   Currency,
   Empty,
   Identity,
@@ -20,24 +21,6 @@ import { useFilters } from "@/components/directory";
 import { MethodIcon } from "@/components/dashboard";
 import { Button } from "@/components/ui/button";
 
-function Breakdown({ student: s }: { student: Student }) {
-  return (
-    <div className="ledger">
-      <div>
-        Previous dues
-        <Currency value={s.previous} />
-      </div>
-      <div>
-        Current month fees
-        <Currency value={s.current} />
-      </div>
-      <div className="total">
-        Total payable
-        <Currency value={s.balance} />
-      </div>
-    </div>
-  );
-}
 function PaymentReview({
   student: s,
   amount,
@@ -52,7 +35,7 @@ function PaymentReview({
   return (
     <div className="ledger">
       <div>
-        Total payable
+        Total outstanding
         <Currency value={s.balance} />
       </div>
       <div>
@@ -92,7 +75,10 @@ function Panel({
   const timer = useRef<number>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
-    if (window.innerWidth < 1024 || step >= 4) {
+    if (
+      panel.current?.getClientRects().length &&
+      (window.innerWidth < 1024 || step >= 4)
+    ) {
       panel.current?.focus({ preventScroll: true });
       document.querySelector(".workspace")?.scrollTo(0, 0);
       window.scrollTo(0, 0);
@@ -192,7 +178,10 @@ function Panel({
                   <button
                     type="button"
                     key={m}
-                    onClick={() => setMethod(m)}
+                    onClick={() => {
+                      if (m !== method) setReference("");
+                      setMethod(m);
+                    }}
                     aria-pressed={method === m}
                   >
                     <MethodIcon method={m} />
@@ -201,15 +190,17 @@ function Panel({
                 ))}
               </div>
             </fieldset>
-            <label>
-              Transaction reference (optional)
-              <input
-                maxLength={40}
-                value={reference}
-                onChange={(e) => setReference(e.target.value)}
-                placeholder="Enter reference"
-              />
-            </label>
+            {method !== "Cash" && (
+              <label>
+                Transaction reference (optional)
+                <input
+                  maxLength={40}
+                  value={reference}
+                  onChange={(e) => setReference(e.target.value)}
+                  placeholder="Enter reference"
+                />
+              </label>
+            )}
             <div className="row remaining" aria-live="polite">
               Remaining balance{" "}
               {valid ? (
@@ -297,8 +288,7 @@ export default function Collect() {
             <SearchInput
               value={get("q")}
               onChange={(q) => {
-                change("q", q);
-                change("id", "");
+                change("q", q, ["id"]);
               }}
             />
           </div>
@@ -306,33 +296,47 @@ export default function Collect() {
             <div className="list-head">
               <span>Student</span>
               <span>Batch</span>
-              <span>Outstanding</span>
+              <span>Total outstanding</span>
             </div>
             {list.map((s) => (
               <button
                 key={s.id}
                 aria-pressed={s === student}
-                onClick={() => change("id", s.id)}
+                onClick={() => {
+                  if (window.innerWidth >= 1024) {
+                    if (student !== s) change("id", s.id);
+                    return;
+                  }
+                  const url = new URL(location.href);
+                  url.searchParams.set("id", s.id);
+                  history.pushState(null, "", url);
+                }}
               >
                 <Identity student={s} />
                 <span>{s.batch}</span>
-                <Currency value={s.balance} />
+                <span className="list-amount">
+                  <small className="sm:hidden">Outstanding</small>
+                  <Currency value={s.balance} />
+                </span>
               </button>
             ))}
             {!list.length && (
-              <Empty>No students with dues match your search.</Empty>
+              <Empty>
+                {get("q")
+                  ? "No match with outstanding fees. Try a name, ID or mobile number."
+                  : "No pending fees."}
+              </Empty>
             )}
           </div>
         </section>
         {student && (
           <div className={chosen ? "" : "hidden lg:block"}>
             <Panel
-              key={student.id + (chosen ? "chosen" : "auto") + round}
+              key={student.id + (chosen ? ":chosen:" : ":auto:") + round}
               student={student}
               clear={(reset) => {
                 nextRound((n) => n + 1);
-                change("id", "");
-                if (reset) change("q", "");
+                change("id", "", reset ? ["q"] : []);
                 document.querySelector(".workspace")?.scrollTo(0, 0);
                 window.scrollTo(0, 0);
                 requestAnimationFrame(() =>

@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { MessageCircle, SlidersHorizontal, UserPlus } from "lucide-react";
 import {
-  age,
+  pendingRows,
+  pendingViews,
+  academy,
   batches,
   fees,
   label,
@@ -14,6 +16,7 @@ import {
   type Student,
 } from "@/lib/demo";
 import {
+  Breakdown,
   Currency,
   Empty,
   Identity,
@@ -28,8 +31,9 @@ import { Button } from "./ui/button";
 
 export function useFilters() {
   const params = useSearchParams();
-  function change(key: string, value: string) {
+  function change(key: string, value: string, clear: string[] = []) {
     const url = new URL(location.href);
+    clear.forEach((k) => url.searchParams.delete(k));
     if (value) url.searchParams.set(key, value);
     else url.searchParams.delete(key);
     history.replaceState(null, "", url);
@@ -59,9 +63,7 @@ function StudentDetails({
         {s.mobile}
         <Status student={s} />
       </div>
-      <div className="row">
-        Outstanding <Currency value={s.balance} />
-      </div>
+      <Breakdown student={s} />
       <CollectLink student={s} />
       <h3>Payment history</h3>
       {history.length ? (
@@ -144,18 +146,57 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
   const [filters, setFilters] = useState(false);
   const [adding, setAdding] = useState(false);
   const [selected, select] = useState<Student>();
-  const month = (s: Student) =>
-    label(day, 0, { month: "long", year: "numeric" }, s.months);
-  const list = (pending ? overdue : students).filter(
-    (s) =>
-      matches(s, get("q")) &&
-      (!get("batch") || s.batch === get("batch")) &&
-      (pending
-        ? !get("month") || get("month") === month(s)
-        : (!get("active") ||
-            get("active") === (s.active ? "Active" : "Inactive")) &&
-          (!get("status") || (s.active && s.status === get("status")))),
+  const [reminder, setReminder] = useState<Student>();
+  const view = get("view") || "Overdue";
+  const includeCurrent =
+    view === "All outstanding" || view === "Partial payment";
+  const offset = get("month");
+  const monthLabel = (months: number) =>
+    label(day, 0, { month: "long", year: "numeric" }, months);
+  const months = [...new Set(pending ? overdue.map((s) => s.months) : [])].sort(
+    (a, b) => a - b,
   );
+  if (includeCurrent) months.unshift(0);
+  const monthNames = new Map(months.map((m) => [m, monthLabel(m)]));
+  const query = get("q"),
+    batch = get("batch"),
+    active = get("active"),
+    status = get("status");
+  const matching = students.filter(
+    (s) => matches(s, query) && (!batch || batch === s.batch),
+  );
+  const list = pending
+    ? pendingRows(matching, day, view, offset)
+    : matching
+        .filter(
+          (s) =>
+            (!active || active === (s.active ? "Active" : "Inactive")) &&
+            (!status || (s.active && s.status === status)),
+        )
+        .map((student) => ({
+          student,
+          amount: student.balance,
+          late: student.previous,
+          now: student.current,
+          days: 0,
+        }));
+  const amountLabel = !pending
+    ? "Total outstanding"
+    : !includeCurrent
+      ? "Overdue amount"
+      : offset === "0"
+        ? "Current month fees due"
+        : offset
+          ? "Overdue amount"
+          : "Total outstanding";
+  const empty =
+    !students.length && !pending
+      ? "No students yet. Use Add student to preview a new student."
+      : pending && !students.some((s) => s.balance)
+        ? "No pending fees."
+        : pending && !overdue.length && !includeCurrent
+          ? "No overdue fees. Select All outstanding to see current dues."
+          : "No matching students. Try another name, ID or mobile number, or adjust the filters.";
   function picker(key: string, title: string, options: readonly string[]) {
     return (
       <select
@@ -174,7 +215,29 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
     <>
       {picker("batch", "All batches", batches)}
       {pending ? (
-        picker("month", "All months", [...new Set(overdue.map(month))])
+        <>
+          <select
+            aria-label="Fee status"
+            value={view}
+            onChange={(e) => change("view", e.target.value, ["month"])}
+          >
+            {pendingViews.map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+          <select
+            aria-label="All months"
+            value={offset}
+            onChange={(e) => change("month", e.target.value)}
+          >
+            <option value="">All months</option>
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {monthNames.get(m)}
+              </option>
+            ))}
+          </select>
+        </>
       ) : (
         <>
           {picker("active", "All students", ["Active", "Inactive"])}
@@ -183,13 +246,23 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
       )}
     </>
   );
-  const count = ["batch", "month", "active", "status"].filter(get).length;
+  const count =
+    ["batch", "month", "active", "status"].filter(get).length +
+    Number(pending && view !== "Overdue");
   return (
     <>
       <PageHeader
         title={pending ? "Pending Fees" : "Students"}
         subtitle={
-          pending ? "Overdue instalments" : students.length + " students"
+          pending
+            ? view +
+              " · " +
+              (monthNames.get(Number(offset || -1)) ??
+                (includeCurrent
+                  ? "Overdue and current fees"
+                  : "Earlier months only"))
+            : students.length +
+              " students · Outstanding includes overdue and current fees"
         }
       >
         {!pending && (
@@ -203,15 +276,16 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
         <div className="stats mb-4">
           <div className="panel stat">
             <div>
-              Total overdue
+              {amountLabel}
               <b className="red">
-                <Currency value={list.reduce((n, s) => n + s.previous, 0)} />
+                <Currency value={list.reduce((n, row) => n + row.amount, 0)} />
               </b>
             </div>
           </div>
           <div className="panel stat">
             <div>
-              Overdue students<b>{list.length}</b>
+              {includeCurrent ? "Students with dues" : "Overdue students"}
+              <b>{list.length}</b>
             </div>
           </div>
         </div>
@@ -231,7 +305,7 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
           </Button>
         </div>
         {!list.length ? (
-          <Empty>No matching students. Try another search or filter.</Empty>
+          <Empty>{empty}</Empty>
         ) : (
           <table>
             <thead>
@@ -240,14 +314,12 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
                 <th>Batch</th>
                 <th>{pending ? "Month" : "Mobile"}</th>
                 <th>{pending ? "Overdue" : "Status"}</th>
-                <th className="amount">
-                  {pending ? "Pending" : "Outstanding"}
-                </th>
+                <th className="amount">{amountLabel}</th>
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {list.map((s) => (
+              {list.map(({ student: s, amount, late, now, days }) => (
                 <tr key={s.id}>
                   <td>
                     <button onClick={() => select(s)}>
@@ -255,26 +327,37 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
                     </button>
                   </td>
                   <td>{s.batch}</td>
-                  <td>{pending ? month(s) : s.mobile}</td>
+                  <td>
+                    {pending
+                      ? late && now
+                        ? "Multiple months"
+                        : monthNames.get(late ? s.months : 0)
+                      : s.mobile}
+                  </td>
                   <td>
                     {pending ? (
-                      age(day, s.months) + " days"
+                      days ? (
+                        days + " days overdue"
+                      ) : (
+                        "Not overdue"
+                      )
                     ) : (
                       <Status student={s} />
                     )}
                   </td>
                   <td className={"amount " + (s.balance ? "red" : "")}>
-                    <Currency value={pending ? s.previous : s.balance} />
+                    <small className="md:hidden">{amountLabel}</small>
+                    <Currency value={amount} />
                   </td>
                   <td>
                     <div className="actions">
                       <CollectLink student={s} />
-                      {pending && (
+                      {pending && late > 0 && (
                         <Button
                           aria-label={"WhatsApp reminder for " + s.name}
                           variant="ghost"
                           size="icon"
-                          onClick={() => select(s)}
+                          onClick={() => setReminder(s)}
                         >
                           <MessageCircle size={19} />
                         </Button>
@@ -301,20 +384,20 @@ export default function Directory({ pending = false }: { pending?: boolean }) {
         </Sheet>
       )}
       {adding && <AddStudent close={() => setAdding(false)} />}
-      {selected &&
-        (pending ? (
-          <Sheet title="WhatsApp reminder" close={() => select(undefined)}>
-            <p className="rounded-lg bg-emerald-50 p-4 leading-6">
-              Hello, {selected.name} has an overdue fee of{" "}
-              {money(selected.previous)} for {month(selected)} at The Hunt
-              Football Academy. Please contact the academy to arrange payment.
-              Thank you.
-            </p>
-            <small>Preview only. No message will be sent.</small>
-          </Sheet>
-        ) : (
-          <StudentDetails student={selected} close={() => select(undefined)} />
-        ))}
+      {selected && (
+        <StudentDetails student={selected} close={() => select(undefined)} />
+      )}
+      {reminder && (
+        <Sheet title="WhatsApp reminder" close={() => setReminder(undefined)}>
+          <p className="rounded-lg bg-emerald-50 p-4 leading-6">
+            Hello, {reminder.name} has an overdue fee of{" "}
+            {money(reminder.previous)} for {monthLabel(reminder.months)} at{" "}
+            {academy.name}. Please contact the academy to arrange payment. Thank
+            you.
+          </p>
+          <small>Preview only. No message will be sent.</small>
+        </Sheet>
+      )}
     </>
   );
 }
