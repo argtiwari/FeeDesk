@@ -28,9 +28,17 @@
 - [x] Separate demo layout under `/demo/`, legacy bookmark forwarding and return navigation.
 - [x] Add canonical metadata, sitemap, robots directives and an automated static export check.
 - [x] Extend browser coverage for responsive marketing, keyboard navigation and demo entry and exit.
+- [x] Merge PR #3 and verify the post-merge workflow and automatic Pages check.
+
+## Phase 01D.2 — Interactive marketing
+
+- [x] Add a separate in-memory register simulation, review, receipt and reset on the homepage.
+- [x] Add billing controls and calculator using the central pricing configuration.
+- [x] Support optional WhatsApp click-to-chat links. Leave them hidden by default.
+- [x] Extend unit and responsive browser coverage. Keep the approved demo independent and the site English-only.
 
 ## Pending
 
-- [ ] Review Phase 01D.1 and await explicit approval before merging or deploying.
+- [ ] Review Phase 01D.2 and await approval before merging.
 
-No external services, authentication, real financial records, Phase 01D.2 or Phase 02 work are included.
+Authentication, database integration, payment processing, subscription checkout and Phase 02 remain outside this phase. Language switching is postponed indefinitely.

@@ -11,7 +11,19 @@ npm ci
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). No environment file is required. The commented names in `.env.example` are reserved for future configuration. Anything prefixed with NEXT_PUBLIC_ can be read by visitors.
+Open [localhost:3000](http://localhost:3000). No environment file is required. Anything prefixed with `NEXT_PUBLIC_` can be read by visitors.
+
+## Homepage interactions
+
+Select a student in the sample register to try a payment. Review the amount and method before confirming. The receipt and totals use only the in-memory sample ledger. Reset demo or reload the page to restore the starting balances. The simulation is independent of `/demo/`.
+
+Pricing describes planned launch options. The billing switches on the cards and calculator stay in sync. Estimates divide the monthly or yearly price by one or twelve months respectively. Per-day estimates use 30-day months. The calculator rounds the final result to the nearest paise. The slider reaches the first custom-plan count. Enter larger counts in the numeric field. Custom plans have no quoted price.
+
+## Optional WhatsApp enquiries
+
+Set `NEXT_PUBLIC_WHATSAPP_NUMBER` in the build environment or an untracked `.env.local` file to the public business contact with country code. Use 8–15 digits, no leading zero or separators. A leading plus is accepted. Rebuild after changes. Leave the variable unset to hide the links. Malformed values also hide them.
+
+The general link, plan links and calculator enquiry open WhatsApp with a draft. The calculator includes the selected plan and student count. Visitors choose whether to send. No payment details are included. Test both modes by building and running Playwright with the same variable exported in the shell for each run. Browser tests inspect the links without opening them.
 
 ## Validation
 
@@ -30,8 +42,8 @@ Use `npm run format` to apply Prettier. Playwright starts a static server on por
 
 ## Structure and design decisions
 
-- `src/app/(marketing)` renders the public homepage at `/`. Only the menu and preview switcher need custom client interactions. The FAQ uses native disclosure elements.
-- `src/components/marketing` holds illustrations, navigation, previews and English copy. Keep strings translatable and update planned prices and student limits in `src/lib/pricing.ts`.
+- `src/app/(marketing)` renders the public homepage at `/`. The menu, register, product previews and pricing controls use client components. The FAQ uses native disclosure elements.
+- `src/components/marketing` holds illustrations, navigation, previews and English copy. Keep the site English-only and update planned prices and student limits in `src/lib/pricing.ts`.
 - `src/app/demo` owns the dashboard and seven modules, all marked noindex. The old module URLs (for example `/collect/?id=HFA1001`) forward via `location.replace` with the query and hash intact. Without JavaScript a link provides the base destination. The old dashboard root now serves the public site.
 - `/login/`, `/register/` and `/dashboard/` are reserved for future work. They have no current pages or links.
 - The canonical site is https://myfeedesk.pages.dev/. Only the homepage is in the sitemap. Crawlers can read demo noindex tags.
