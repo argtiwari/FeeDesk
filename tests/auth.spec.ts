@@ -97,6 +97,11 @@ test("private route, session restoration, verified role and sign out", async ({
   await expect(
     page.getByRole("heading", { name: "Welcome back" }),
   ).toBeVisible();
+  const desktop = viewport!.width >= 900;
+  await expect(page.getByText("Payment Receipt", { exact: true })).toBeVisible({
+    visible: desktop,
+  });
+  await expect(page.locator(".card-logo")).toBeVisible({ visible: !desktop });
   if (!configured) {
     if (
       !process.env.NEXT_PUBLIC_SUPABASE_URL ||

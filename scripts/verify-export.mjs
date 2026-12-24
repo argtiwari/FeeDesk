@@ -32,7 +32,7 @@ assert.doesNotMatch(
   shell,
   /Demo Mode|The Hunt Football Academy|₹|Account menu/,
 );
-read("brand/campus.svg");
+assert.match(read("login/index.html").toString(), /From registers to/);
 read("404.html");
 const routes = [
   "students",

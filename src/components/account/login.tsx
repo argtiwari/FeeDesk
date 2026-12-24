@@ -1,4 +1,5 @@
 "use client";
+import RegisterArt from "./register-art";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -8,7 +9,8 @@ import {
   EyeOff,
   LockKeyhole,
   Mail,
-  MonitorPlay,
+  ExternalLink,
+  LoaderCircle,
 } from "lucide-react";
 import { useEffect, useState, useRef, type FormEvent } from "react";
 import { browserClient } from "@/lib/supabase";
@@ -18,6 +20,7 @@ export default function Login() {
     "checking" | "off" | "ready" | "pending" | "failed"
   >("checking");
   const [visible, show] = useState(false);
+  const [entering, setEntering] = useState(false);
   const busy = useRef(false);
   useEffect(() => {
     const db = browserClient();
@@ -28,8 +31,10 @@ export default function Login() {
     const {
       data: { subscription },
     } = db.auth.onAuthStateChange((event, session) => {
-      if (session) window.location.replace("/app/");
-      else if (event === "INITIAL_SESSION" || event === "SIGNED_OUT")
+      if (session) {
+        setEntering(true);
+        window.location.replace("/app/");
+      } else if (event === "INITIAL_SESSION" || event === "SIGNED_OUT")
         setState("ready");
     });
     return () => subscription.unsubscribe();
@@ -56,7 +61,7 @@ export default function Login() {
   }
   return (
     <main className="signin">
-      <div className="campus">
+      <div className="login-story">
         <Link href="/" aria-label="MyFeeDesk homepage">
           <Image
             src="/brand/wordmark-dark.svg"
@@ -66,22 +71,29 @@ export default function Login() {
             priority
           />
         </Link>
-        <Link className="home-link" href="/">
-          <ArrowLeft size={17} /> Home
-        </Link>
         <div className="slogan">
-          Your institute,
+          From registers to
           <br />
-          <span>all in one place.</span>
+          <span>real-time clarity.</span>
         </div>
+        <RegisterArt />
       </div>
       <section aria-labelledby="login-title">
         <Link className="home-link" href="/">
           <ArrowLeft size={17} /> Back to homepage
         </Link>
         <div className="login-body">
+          <Link className="card-logo" href="/" aria-label="MyFeeDesk homepage">
+            <Image
+              src="/brand/wordmark-light.svg"
+              width={194}
+              height={30}
+              alt="MyFeeDesk"
+              priority
+            />
+          </Link>
           <h1 id="login-title">Welcome back</h1>
-          <p>Sign in to your institute account.</p>
+          <p>Sign in to your MyFeeDesk account</p>
           <form onSubmit={submit} method="post" aria-busy={state === "pending"}>
             <label htmlFor="email">Email address</label>
             <div className="credential">
@@ -95,7 +107,7 @@ export default function Login() {
                 type="email"
                 required
                 disabled={disabled}
-                placeholder="you@institute.com"
+                placeholder="Enter your email address"
               />
             </div>
             <label htmlFor="password">Password</label>
@@ -138,15 +150,30 @@ export default function Login() {
                     ? "Checking session…"
                     : "Sign in"}
               </span>
-              <ArrowRight size={20} />
+              {state === "pending" ? (
+                <LoaderCircle className="pending-icon" size={20} />
+              ) : (
+                <ArrowRight size={20} />
+              )}
             </button>
           </form>
-          <div className="or-line">or</div>
+
           <Link href="/demo/" className="sign-demo" prefetch={false}>
-            <MonitorPlay size={20} /> Try interactive demo
+            Try interactive demo <ExternalLink size={17} />
           </Link>
         </div>
       </section>
+      {entering && (
+        <div className="login-success" role="status">
+          <Image
+            src="/brand/symbol.svg"
+            width={64}
+            height={44}
+            alt="MyFeeDesk"
+          />
+          Signing in…
+        </div>
+      )}
     </main>
   );
 }
