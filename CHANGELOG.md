@@ -1,6 +1,10 @@
 # Changelog
 
-## Phase 02A — Supabase foundation (unreleased)
+## Phase 02C — Hosted verification preparation
+
+- Added an offline staging fixture generator and a manual Auth and Data API test runner. No hosted checks run automatically.
+
+## Phase 02A — Supabase foundation
 
 - Added versioned tenant, membership, subscription, academic, student and audit tables with RLS and serialized capacity checks.
 - Added automatic student codes, accountant admissions, composite student references and audited subscription terms with read-only expiry.

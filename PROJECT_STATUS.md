@@ -45,9 +45,14 @@
 - [x] Add independent student numbering, accountant admissions, tenant student keys and audited subscription terms with read-only expiry.
 - [x] Test two institutes and competing writers in disposable PostgreSQL and document future hosted setup and recovery.
 
+- [x] Merge PR #5. The owner reports both hosted migrations applied and metadata checks passed.
+
+## Phase 02C — Hosted verification preparation
+
+- [x] Prepare isolated Auth and Data API checks with separate staging fixture setup and guarded cleanup.
+
 ## Pending
 
-- [ ] Review the Phase 02A pull request.
-- [ ] Separately approve hosted staging migrations, real Auth integration checks and recovery rehearsal.
+- [ ] Approve the separate staging target, writes and cleanup before exercising real Auth and Data API permissions.
 
 The frontend remains static and English-only. No hosted database changes, authentication UI, invoices or payment processing are included.

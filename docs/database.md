@@ -102,3 +102,7 @@ npx supabase@2 migration list --linked > "$snapshot/migrations"
 ```
 
 Record the deployed migration commit and table counts alongside the export. The private student counter is outside this public dump. On a fresh restore the allocator skips all restored codes, including inactive ones. A public data dump excludes managed Auth users and other service state. Arrange a supported complete recovery path for Auth identities before onboarding users. Prefer a provider snapshot restored into an isolated project. If using logical recovery, restore matching Auth UUIDs first, apply the recorded schema migrations on a fresh target and import with a trusted database operator. Reconcile the seeded plan catalog and temporarily suppress application triggers during the isolated import to avoid duplicate history. Verify sequences, foreign keys, tenant counts, active limits, audit history and authenticated isolation before allowing traffic. Never overwrite the source during recovery. Use a forward corrective migration for schema mistakes. Keep the old project intact until recovery is verified and cutover is approved.
+
+## Hosted access checks
+
+Use the [Phase 02C staging procedure](../supabase/verification/README.md) after separate approval. The existing local database tests remain responsible for concurrency and expiry regression coverage.
