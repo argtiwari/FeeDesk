@@ -59,3 +59,7 @@ Use `npm run format` to apply Prettier. Playwright starts a static server on por
 Cloudflare Pages can serve the output of `npm run build` from `out/` using Node 24. Directory routes support direct reloads. Keep server-only Next.js features out of the static frontend. Future trusted operations belong in Supabase database or Edge Functions, with institute membership and permissions enforced in the database. The validation workflow does not deploy.
 
 See [project status](PROJECT_STATUS.md) and [changelog](CHANGELOG.md).
+
+## Supabase foundation
+
+Phase 02A adds SQL migrations and disposable PostgreSQL tests under `supabase/`. The static website and demo remain independent of Supabase. With PostgreSQL 17 server tools on PATH, run `bash supabase/tests/run.sh` as a non-root user. See the [database guide](docs/database.md) for permissions, migration review, future hosted setup and recovery.

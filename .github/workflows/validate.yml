@@ -26,3 +26,13 @@ jobs:
       - run: npm run verify:export
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:e2e
+
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test migrations, tenant isolation and concurrent limits
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          bash supabase/tests/run.sh

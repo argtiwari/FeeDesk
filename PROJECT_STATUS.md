@@ -37,8 +37,17 @@
 - [x] Support optional WhatsApp click-to-chat links. Leave them hidden by default.
 - [x] Extend unit and responsive browser coverage. Keep the approved demo independent and the site English-only.
 
+- [x] Merge PR #4 into main.
+
+## Phase 02A — Supabase foundation
+
+- [x] Add nine tables, tenant constraints, restricted grants, RLS, audit events and atomic student and role limits.
+- [x] Add independent student numbering, accountant admissions, tenant student keys and audited subscription terms with read-only expiry.
+- [x] Test two institutes and competing writers in disposable PostgreSQL and document future hosted setup and recovery.
+
 ## Pending
 
-- [ ] Review Phase 01D.2 and await approval before merging.
+- [ ] Review the Phase 02A pull request.
+- [ ] Separately approve hosted staging migrations, real Auth integration checks and recovery rehearsal.
 
-Authentication, database integration, payment processing, subscription checkout and Phase 02 remain outside this phase. Language switching is postponed indefinitely.
+The frontend remains static and English-only. No hosted database changes, authentication UI, invoices or payment processing are included.

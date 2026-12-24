@@ -1,6 +1,12 @@
 # Changelog
 
-## Phase 01D.2 — Interactive marketing (unreleased)
+## Phase 02A — Supabase foundation (unreleased)
+
+- Added versioned tenant, membership, subscription, academic, student and audit tables with RLS and serialized capacity checks.
+- Added automatic student codes, accountant admissions, composite student references and audited subscription terms with read-only expiry.
+- Added isolated PostgreSQL tests and a guide to access, migrations and recovery.
+
+## Phase 01D.2 — Interactive marketing
 
 - Added homepage-only sample payments, review, receipts, live fee totals and reset.
 - Added synchronized monthly and yearly prices with computed savings and a student-count calculator.
