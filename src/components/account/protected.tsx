@@ -1,0 +1,123 @@
+"use client";
+import { useState, useEffect, useRef } from "react";
+import { browserClient, loadWorkspace, type Workspace } from "@/lib/supabase";
+import WorkspaceView from "./workspace";
+import { ShieldCheck } from "lucide-react";
+
+type State = Workspace | "checking" | "blocked" | "error" | "leaving";
+export default function Protected() {
+  const [state, setState] = useState<State>("checking");
+  const leaving = useRef(false);
+  async function logout() {
+    if (leaving.current) return;
+    leaving.current = true;
+    setState("leaving");
+    try {
+      await browserClient()?.auth.signOut({ scope: "local" });
+    } finally {
+      window.location.replace("/login/");
+    }
+  }
+  useEffect(() => {
+    const client = browserClient();
+    if (!client) {
+      window.location.replace("/login/");
+      return;
+    }
+    const db = client;
+    let controller: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    let expiry: ReturnType<typeof setTimeout>;
+    function clear() {
+      controller?.abort();
+      clearTimeout(timer);
+      clearTimeout(expiry);
+    }
+    function refresh() {
+      clear();
+      if (leaving.current) return;
+      setState("checking");
+      if (document.hidden) return;
+      const signal = (controller = new AbortController()).signal;
+      // Leave the SDK's auth event lock before performing async operations.
+      timer = setTimeout(async () => {
+        try {
+          const {
+            data: { session },
+          } = await db.auth.getSession();
+          if (signal.aborted) return;
+          if (!session) {
+            window.location.replace("/login/");
+            return;
+          }
+          const until = (session.expires_at ?? 0) * 1000 - Date.now();
+          if (until <= 0) {
+            await logout();
+            return;
+          }
+          expiry = setTimeout(refresh, until);
+          const {
+            data: { user },
+            error,
+          } = await db.auth.getUser(session.access_token);
+          if (signal.aborted) return;
+          if (error || !user) {
+            if (error?.status === 401 || error?.status === 403) {
+              await logout();
+              return;
+            }
+            setState("error");
+            return;
+          }
+          const workspace = await loadWorkspace(db, user.id, signal);
+          if (!signal.aborted) setState(workspace ?? "blocked");
+        } catch {
+          if (!signal.aborted) setState("error");
+        }
+      }, 0);
+    }
+    const {
+      data: { subscription },
+    } = db.auth.onAuthStateChange(refresh);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pageshow", refresh);
+    window.addEventListener("pagehide", refresh);
+    return () => {
+      clear();
+      subscription.unsubscribe();
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("pagehide", refresh);
+    };
+  }, []);
+  if (typeof state === "object")
+    return <WorkspaceView workspace={state} logout={logout} />;
+  const issue = state === "blocked" || state === "error";
+  return (
+    <main className="access-state">
+      <ShieldCheck size={38} className="text-primary" />
+      <h1 aria-live="polite">
+        {issue
+          ? "Workspace unavailable"
+          : state === "leaving"
+            ? "Signing out…"
+            : "Checking access…"}
+      </h1>
+      {issue && (
+        <>
+          <p>
+            {state === "blocked"
+              ? "Contact your institute administrator for access or sign in with another account."
+              : "We couldn’t verify access. Please try again."}
+          </p>
+          <button className="link" onClick={() => window.location.reload()}>
+            Try again
+          </button>
+          <button className="link" onClick={logout}>
+            Sign out
+          </button>
+        </>
+      )}
+    </main>
+  );
+}

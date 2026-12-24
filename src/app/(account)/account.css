@@ -1,0 +1,327 @@
+.signin {
+  display: grid;
+  min-height: 100svh;
+  grid-template-rows: auto 1fr;
+  background: white;
+  color: #060b26;
+  font-size: 1rem;
+}
+.campus {
+  background:
+    linear-gradient(#060b2688, transparent 52%),
+    url("/brand/campus.svg") center 16% / cover no-repeat #060b26;
+  color: white;
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  padding: calc(14px + env(safe-area-inset-top)) 6vw 0;
+  min-height: clamp(175px, 54vw, 280px);
+  position: relative;
+}
+.campus a {
+  display: flex;
+  align-items: center;
+}
+.campus img {
+  width: clamp(138px, 40vw, 190px);
+}
+.slogan,
+.signin section > .home-link {
+  display: none;
+}
+.home-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.signin section {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(32px, 6vh, 66px) 6vw 32px;
+}
+.login-body {
+  width: min(100%, 410px);
+  margin: 0 auto;
+}
+.signin h1,
+.slogan {
+  font:
+    800 clamp(30px, 5vw, 38px)/1.15 "Plus Jakarta Sans Variable",
+    sans-serif;
+  letter-spacing: -0.045em;
+}
+.login-body > p {
+  margin: 11px 0 32px;
+  color: #526077;
+}
+.signin label {
+  display: block;
+  font-size: 14px;
+  margin: 21px 0 8px;
+}
+.credential {
+  position: relative;
+  color: #63728b;
+}
+.credential input {
+  height: 54px;
+  padding-inline: 46px 12px;
+  border-radius: 11px;
+}
+.credential input::placeholder {
+  color: #727e92;
+}
+.credential #password {
+  padding-right: 50px;
+}
+.credential > svg,
+.credential button {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.credential > svg {
+  left: 16px;
+}
+.credential svg {
+  width: 19px;
+}
+.credential button {
+  right: 4px;
+  width: 44px;
+  display: grid;
+  place-items: center;
+}
+.signin button:disabled {
+  cursor: default;
+}
+.sign-submit,
+.sign-demo {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  border-radius: 11px;
+  width: 100%;
+  height: 54px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.sign-submit {
+  background: #155eef;
+  color: white;
+  margin-top: 27px;
+  box-shadow: 0 3px 6px #155eef22;
+}
+.sign-submit:disabled {
+  background: #526897;
+}
+.sign-submit:enabled:hover {
+  background: #104bc7;
+}
+.sign-demo {
+  color: #164fcb;
+  border: 1px solid #c7d5ef;
+}
+.sign-demo:hover {
+  background: #f5f9ff;
+}
+.or-line {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  color: #63728b;
+  font-size: 14px;
+  margin: 22px 0;
+}
+.or-line:before,
+.or-line:after {
+  content: "";
+  height: 1px;
+  background: #e1e7ef;
+  flex: 1;
+}
+.signin form p {
+  margin-top: 16px;
+  font-size: 14px;
+}
+.signin [role="alert"] {
+  color: #b42318;
+}
+@media (min-width: 900px) {
+  .signin {
+    grid-template-columns: 48% 52%;
+    grid-template-rows: auto;
+  }
+  .campus {
+    padding: clamp(32px, 4vw, 74px) 5vw;
+    background: #060b26;
+    isolation: isolate;
+    display: block;
+    min-height: 690px;
+    background-color: #060b26;
+  }
+  .campus::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: min(100%, max(410px, 64vh));
+    background: url("/brand/campus.svg") center bottom / 100% auto no-repeat;
+    mask-image: linear-gradient(transparent, #000 19%);
+    z-index: -1;
+  }
+  .campus a {
+    width: fit-content;
+  }
+  .campus .home-link {
+    display: none;
+  }
+  .signin section {
+    padding: clamp(32px, 4vw, 74px) 6vw;
+    position: relative;
+    justify-content: center;
+  }
+  .signin section > .home-link {
+    position: absolute;
+    top: 26px;
+    right: 4vw;
+    display: flex;
+    color: #526077;
+  }
+  .signin section > .home-link:hover {
+    color: #155eef;
+  }
+  .slogan {
+    display: block;
+    font-size: clamp(38px, min(4.4vw, 7vh), 80px);
+    margin-top: clamp(45px, 9vh, 132px);
+    position: relative;
+  }
+  .slogan span {
+    color: #91aaff;
+  }
+  .login-body {
+    margin: 40px auto 0;
+  }
+}
+.access-state {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  text-align: center;
+  padding: 24px;
+  min-height: 100svh;
+}
+.real {
+  overflow-wrap: anywhere;
+}
+.real header {
+  gap: 12px;
+}
+.office-icon,
+.module-empty > svg {
+  color: #155eef;
+  background: #eaf1ff;
+  border-radius: 12px;
+  padding: 10px;
+  flex-shrink: 0;
+}
+.account-menu {
+  margin-left: auto;
+  position: relative;
+  flex-shrink: 0;
+  max-width: 38%;
+}
+.account-menu button,
+.account-options a {
+  display: flex;
+  text-align: left;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+.account-menu .avatar {
+  background: #e4ecff;
+  color: #184ac5;
+  flex-shrink: 0;
+}
+.account-menu button span:nth-child(2) {
+  display: none;
+}
+.account-options {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: min(275px, 88vw);
+  z-index: 4;
+  box-shadow: 0 10px 40px #1018281a;
+}
+.account-options :is(a, button, label) {
+  margin-top: 10px;
+  width: 100%;
+  display: flex;
+}
+.account-options label {
+  flex-direction: column;
+}
+.account-options button {
+  color: #b42318;
+}
+.real .panel {
+  padding: clamp(18px, 3vw, 32px);
+}
+.welcome-panel h2 {
+  font-size: clamp(20px, 2.2vw, 26px);
+}
+.welcome-panel dl {
+  display: grid;
+  gap: 22px;
+  border-top: 1px solid #e2e8f0;
+  padding-top: 22px;
+  margin-top: 22px;
+}
+.welcome-panel dl div {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  align-items: center;
+}
+.welcome-panel dt {
+  color: #52647b;
+  font-size: 13px;
+}
+.welcome-panel svg {
+  grid-row: span 2;
+  color: #155eef;
+}
+.welcome-panel dd {
+  grid-column: 2;
+  font-weight: 620;
+  font-size: 16px;
+}
+.module-empty {
+  display: grid;
+  text-align: center;
+  justify-items: center;
+  gap: 10px;
+  padding: clamp(36px, 6vw, 78px) 0;
+}
+.module-empty > svg {
+  width: 56px;
+  height: 56px;
+  padding: 14px;
+  margin-bottom: 6px;
+}
+.module-empty p {
+  max-width: 45ch;
+}
+@media (min-width: 700px) {
+  .welcome-panel dl {
+    grid-template-columns: 1fr 1fr;
+  }
+  .account-menu button span:nth-child(2) {
+    display: block;
+  }
+}

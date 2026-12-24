@@ -1,5 +1,10 @@
 # Changelog
 
+## Phase 03A — Staff sign-in and protected workspace (unreleased)
+
+- Added Supabase email/password login and a membership-checked workspace with role-aware navigation and sign-out.
+- Added configuration guidance, simulated Auth browser tests and static export checks.
+
 ## Phase 02C — Hosted verification preparation
 
 - Added an offline staging fixture generator and a manual Auth and Data API test runner. No hosted checks run automatically.

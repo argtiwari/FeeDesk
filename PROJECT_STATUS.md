@@ -51,8 +51,17 @@
 
 - [x] Prepare isolated Auth and Data API checks with separate staging fixture setup and guarded cleanup.
 
+- [x] Merge PR #6. The owner reports all four hosted verification groups passed and staging SQL cleanup completed.
+
+## Phase 03A — Authentication and protected workspace
+
+- [x] Add optional email/password sign-in, SDK-managed sessions and a protected static shell.
+- [x] Read the authenticated user's profile and active institute memberships under existing RLS. Keep demo data separate.
+- [x] Add simulated authentication browser tests and static export checks.
+
 ## Pending
 
-- [ ] Approve the separate staging target, writes and cleanup before exercising real Auth and Data API permissions.
+- [ ] Visual review of login and workspace on mobile and desktop.
+- [ ] Verify this UI against staging Auth after configuring the build and authorizing testing.
 
-The frontend remains static and English-only. No hosted database changes, authentication UI, invoices or payment processing are included.
+No new migrations or hosted settings are required by the code. Registration, onboarding and financial operations are outside this phase.

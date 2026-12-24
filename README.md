@@ -13,6 +13,18 @@ npm run dev
 
 Open [localhost:3000](http://localhost:3000). No environment file is required. Anything prefixed with `NEXT_PUBLIC_` can be read by visitors.
 
+## Staff sign-in
+
+The optional routes are `/login/` and `/app/`. With both variables absent the homepage stays unchanged, login is disabled and the demo remains available. A configured build adds Sign in to the website menu.
+
+1. Choose the intended Supabase project. Copy the Project URL from Connect and the publishable key from Settings → API Keys. Use the standard `https://<project-ref>.supabase.co` address and matching `sb_publishable_` key. Never use an elevated key or database password.
+2. For local testing put `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in an untracked `.env.local` and restart the dev server. For Cloudflare Pages choose Workers & Pages → myfeedesk → Settings → Variables and Secrets. Set these two text variables for Preview using **staging** values. Use a separate Production pair only after approval. Rebuild the intended environment for changes to take effect. Keep preview credentials out of production and vice versa.
+3. Use an existing confirmed email/password account with a matching profile and active institute membership. Confirm Email sign-in is enabled. This phase does not provision users. Check `/app/` while signed out, sign in at `/login/`, reload and sign out via the account menu. Use a separate account without access to check the generic unavailable screen.
+
+Static HTML is public and contains no workspace data. Supabase Auth verifies the session before the app reads active memberships for the verified UUID. Database RLS authorizes each query. Navigation uses the returned role. Multiple authorized institutes are selectable in the account menu. Supabase JS manages browser session persistence and refresh. Session tokens are accessible to JavaScript on the same origin, so keep third-party scripts off these pages. Signing out ends the current browser session and discards workspace state. Membership changes are rechecked after reload, tab return and token refresh.
+
+For simulated browser tests set the synthetic values from `.github/workflows/validate.yml` in the same shell for the build and Playwright. Run `npm run build`, `npm run verify:export` and `npm run test:e2e -- tests/auth.spec.ts`. These tests intercept Supabase calls and never need real credentials. Without variables the same test file checks disabled login and demo access.
+
 ## Homepage interactions
 
 Select a student in the sample register to try a payment. Review the amount and method before confirming. The receipt and totals use only the in-memory sample ledger. Reset demo or reload the page to restore the starting balances. The simulation is independent of `/demo/`.
@@ -45,7 +57,7 @@ Use `npm run format` to apply Prettier. Playwright starts a static server on por
 - `src/app/(marketing)` renders the public homepage at `/`. The menu, register, product previews and pricing controls use client components. The FAQ uses native disclosure elements.
 - `src/components/marketing` holds illustrations, navigation, previews and English copy. Keep the site English-only and update planned prices and student limits in `src/lib/pricing.ts`.
 - `src/app/demo` owns the dashboard and seven modules, all marked noindex. The old module URLs (for example `/collect/?id=HFA1001`) forward via `location.replace` with the query and hash intact. Without JavaScript a link provides the base destination. The old dashboard root now serves the public site.
-- `/login/`, `/register/` and `/dashboard/` are reserved for future work. They have no current pages or links.
+- `src/app/(account)` contains the noindex sign-in and workspace shells. Account components never import demo data.
 - The canonical site is https://myfeedesk.pages.dev/. Only the homepage is in the sitemap. Crawlers can read demo noindex tags.
 - Fonts are bundled locally. Plus Jakarta Sans is used for marketing headings, Inter for body copy and the dashboard, and Caveat for the handwritten ledger.
 - `src/components` contains shared navigation. The exported shell loads the demo on the client to select the current Asia/Kolkata business day.

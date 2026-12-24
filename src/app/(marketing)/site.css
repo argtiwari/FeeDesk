@@ -1013,3 +1013,16 @@ html:has(.site) {
   margin-bottom: 10px;
   font-weight: 650;
 }
+@media (min-width: 880px) {
+  .site .bar nav .account-entry {
+    margin-left: clamp(0px, calc(27vw - 263px), 105px);
+  }
+  .site .bar nav .account-entry + a.cta {
+    margin-left: 0;
+  }
+}
+@media (min-width: 880px) and (max-width: 1000px) {
+  .site .bar nav:has(.account-entry) {
+    gap: 14px;
+  }
+}
