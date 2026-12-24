@@ -9,6 +9,10 @@ permissions:
 
 jobs:
   prototype:
+    # Synthetic build inputs. Playwright intercepts all Auth and Data API requests.
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://myfeedeskfixtureonly.supabase.co
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_offline_test_fixture
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

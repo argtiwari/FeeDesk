@@ -29,11 +29,19 @@ test("homepage, menu focus, anchor targets and touch sizes", async ({
           .filter(
             (h) =>
               h !== "/demo/" &&
+              h !== "/login/" &&
               !/^https:\/\/wa\.me\/[1-9]\d{7,14}\?text=.+$/.test(h ?? "") &&
               (!h?.startsWith("#") || !document.getElementById(h.slice(1))),
           ),
       ),
   ).toEqual([]);
+  const signIn = page.locator('a[href="/login/"]');
+  if (
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  ) {
+    await expect(signIn).toHaveText("Sign in");
+  } else await expect(signIn).toHaveCount(0);
   const menu = page.locator(".menu-trigger");
   const nav = page.getByRole("navigation", { name: "Website" });
   const mobile = viewport!.width < 880;

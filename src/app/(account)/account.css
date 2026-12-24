@@ -1,0 +1,466 @@
+.signin {
+  display: grid;
+  min-height: 100svh;
+  isolation: isolate;
+  position: relative;
+  background: radial-gradient(
+    ellipse at 50% 40%,
+    #fff 8%,
+    #eef4ff 60%,
+    #dbe7ff
+  );
+  color: #060b26;
+  font-size: 1rem;
+}
+.signin::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url("/brand/symbol.svg") center 4svh / 108% auto no-repeat;
+  opacity: 0.23;
+  mask-image: linear-gradient(#000 32%, transparent 95%);
+}
+.login-story {
+  display: none;
+}
+.signin section {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) 4vw
+    max(12px, env(safe-area-inset-bottom));
+}
+.login-body {
+  width: min(100%, 430px);
+  background: white;
+  border-radius: 22px;
+  box-shadow:
+    0 20px 54px #193e9821,
+    0 5px 12px #2f5ca413;
+  padding: clamp(26px, 7vw, 40px) clamp(18px, 6vw, 40px) 20px;
+}
+.card-logo,
+.signin .home-link,
+.login-story > a,
+.sign-demo,
+.sign-submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+}
+.card-logo {
+  width: fit-content;
+  margin: 0 auto clamp(20px, 4svh, 35px);
+}
+.card-logo img {
+  width: clamp(164px, 48vw, 208px);
+  height: auto;
+}
+.signin .home-link {
+  order: 1;
+  margin-top: 12px;
+  font-size: 14px;
+  color: #334c79;
+  font-weight: 550;
+}
+.signin .home-link:hover {
+  color: #155eef;
+}
+.signin h1,
+.slogan {
+  font:
+    800 clamp(27px, 7.8vw, 35px)/1.14 "Plus Jakarta Sans Variable",
+    sans-serif;
+  letter-spacing: -0.045em;
+}
+.login-body > p {
+  margin: 9px 0 25px;
+  font-size: clamp(14px, 3.8vw, 16px);
+  color: #51607a;
+}
+@media (width < 900px) {
+  .signin h1,
+  .login-body > p {
+    text-align: center;
+  }
+}
+.signin label {
+  display: block;
+  margin: 18px 0 8px;
+  font-size: 14px;
+  font-weight: 630;
+}
+.credential {
+  position: relative;
+  color: #455470;
+}
+.credential input {
+  height: 50px;
+  padding-inline: 41px 10px;
+  border-radius: 9px;
+  border-color: #b9c4d5;
+  transition:
+    box-shadow 0.16s,
+    border-color 0.16s;
+}
+.credential input:focus {
+  outline: 0;
+  border-color: #155eef;
+  box-shadow: 0 0 0 3px #155eef21;
+}
+.credential:focus-within {
+  color: #155eef;
+}
+.credential input::placeholder {
+  color: #63718a;
+  font-size: clamp(14px, 3.8vw, 16px);
+}
+.credential #password {
+  padding-right: 46px;
+}
+.credential > svg,
+.credential button {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.credential > svg {
+  left: 13px;
+}
+.credential svg {
+  width: 19px;
+}
+.credential button {
+  right: 2px;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+}
+.credential button:enabled:hover {
+  color: #155eef;
+  background: #eff5ff;
+}
+.signin button:disabled {
+  cursor: default;
+}
+.sign-submit {
+  width: 100%;
+  height: 51px;
+  margin-top: 24px;
+  border-radius: 10px;
+  background: linear-gradient(110deg, #155eef, #0647e4);
+  color: white;
+  font-weight: 700;
+  box-shadow: 0 4px 9px #155eef1c;
+  transition:
+    box-shadow 0.16s,
+    transform 0.16s,
+    filter 0.16s;
+}
+.sign-submit:disabled {
+  background: #536a9c;
+}
+.sign-submit:enabled:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 6px 17px #155eef38;
+}
+.sign-submit:enabled:active {
+  transform: scale(0.985);
+}
+.sign-demo {
+  color: #084bd9;
+  width: fit-content;
+  margin: 13px auto 0;
+  font-size: 15px;
+  font-weight: 620;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.sign-demo:hover {
+  color: #00308f;
+}
+.signin form p {
+  margin-top: 14px;
+  font-size: 14px;
+}
+.signin [role="alert"] {
+  color: #b42318;
+}
+.login-success {
+  background: white;
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 16px;
+  font-weight: 650;
+  z-index: 3;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .receipt-float {
+    animation: receipt-in 0.55s ease-out both;
+  }
+  .login-success img {
+    animation: receipt-in 0.2s ease-out both;
+  }
+  .pending-icon {
+    animation: login-spin 1s linear infinite;
+  }
+}
+@keyframes receipt-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes login-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (min-width: 900px) {
+  .signin {
+    grid-template-columns: 60% 40%;
+    background: white;
+  }
+  .signin::before,
+  .card-logo {
+    display: none;
+  }
+  .login-story {
+    display: block;
+    overflow: hidden;
+    position: relative;
+    isolation: isolate;
+    color: white;
+    background:
+      radial-gradient(ellipse at 85% 60%, #103361, transparent 67%),
+      linear-gradient(120deg, #031531, #031731 55%, #071b39);
+    padding: clamp(40px, 7svh, 90px) 0 0 4.9vw;
+    min-height: 670px;
+  }
+  .login-story:before {
+    content: "";
+    inset: 0;
+    position: absolute;
+    z-index: -1;
+    background:
+      linear-gradient(#93caff16 1px, transparent 1px),
+      linear-gradient(90deg, #93caff16 1px, transparent 1px);
+    background-size: 33px 33px;
+    mask-image: linear-gradient(115deg, transparent 5%, #000 85%);
+  }
+  .login-story > a {
+    width: fit-content;
+  }
+  .login-story > a img {
+    width: clamp(186px, 19.5vw, 325px);
+    height: auto;
+  }
+  .slogan {
+    margin-top: clamp(48px, 8svh, 115px);
+    font-size: clamp(36px, min(4.2vw, 7.6svh), 84px);
+    line-height: 1.06;
+  }
+  .slogan span {
+    color: #92d3ff;
+  }
+  .slogan:after {
+    content: "";
+    display: block;
+    width: 6vw;
+    height: 4px;
+    border-radius: 6px;
+    background: #579ff8;
+    margin-top: clamp(17px, 3svh, 36px);
+  }
+  .register-art {
+    width: 100%;
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    overflow: visible;
+    max-height: max(429px, 67svh);
+  }
+  .receipt-float {
+    filter: drop-shadow(0 6px 5px #0003) drop-shadow(10px 25px 23px #0005);
+  }
+  .signin section {
+    position: relative;
+    padding: 85px 4vw 60px;
+  }
+  .signin .home-link {
+    position: absolute;
+    top: clamp(18px, 4vh, 60px);
+    left: 4vw;
+    order: 0;
+    margin: 0;
+  }
+  .login-body {
+    padding: 0;
+    box-shadow: none;
+    max-width: 465px;
+  }
+  .signin h1 {
+    font-size: clamp(35px, 3.35vw, 54px);
+  }
+  .login-body > p {
+    font-size: clamp(16px, 1.36vw, 21px);
+    margin: 12px 0 36px;
+  }
+  .signin label {
+    font-size: 16px;
+    margin: 26px 0 10px;
+  }
+  .credential input {
+    height: 57px;
+    padding-left: 49px;
+  }
+  .credential svg {
+    width: 22px;
+  }
+  .credential > svg {
+    left: 16px;
+  }
+  .credential button {
+    right: 7px;
+  }
+  .sign-submit {
+    height: 58px;
+    margin-top: 34px;
+    font-size: 18px;
+  }
+  .sign-demo {
+    margin-top: 20px;
+    font-size: 17px;
+  }
+}
+.access-state {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  text-align: center;
+  padding: 24px;
+  min-height: 100svh;
+}
+.real {
+  overflow-wrap: anywhere;
+}
+.real header {
+  gap: 12px;
+}
+.office-icon,
+.module-empty > svg {
+  color: #155eef;
+  background: #eaf1ff;
+  border-radius: 12px;
+  padding: 10px;
+  flex-shrink: 0;
+}
+.account-menu {
+  margin-left: auto;
+  position: relative;
+  flex-shrink: 0;
+  max-width: 38%;
+}
+.account-menu button,
+.account-options a {
+  display: flex;
+  text-align: left;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+.account-menu .avatar {
+  background: #e4ecff;
+  color: #184ac5;
+  flex-shrink: 0;
+}
+.account-menu button span:nth-child(2) {
+  display: none;
+}
+.account-options {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: min(275px, 88vw);
+  z-index: 4;
+  box-shadow: 0 10px 40px #1018281a;
+}
+.account-options :is(a, button, label) {
+  margin-top: 10px;
+  width: 100%;
+  display: flex;
+}
+.account-options label {
+  flex-direction: column;
+}
+.account-options button {
+  color: #b42318;
+}
+.real .panel {
+  padding: clamp(18px, 3vw, 32px);
+}
+.welcome-panel h2 {
+  font-size: clamp(20px, 2.2vw, 26px);
+}
+.welcome-panel dl {
+  display: grid;
+  gap: 22px;
+  border-top: 1px solid #e2e8f0;
+  padding-top: 22px;
+  margin-top: 22px;
+}
+.welcome-panel dl div {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  align-items: center;
+}
+.welcome-panel dt {
+  color: #52647b;
+  font-size: 13px;
+}
+.welcome-panel svg {
+  grid-row: span 2;
+  color: #155eef;
+}
+.welcome-panel dd {
+  grid-column: 2;
+  font-weight: 620;
+  font-size: 16px;
+}
+.module-empty {
+  display: grid;
+  text-align: center;
+  justify-items: center;
+  gap: 10px;
+  padding: clamp(36px, 6vw, 78px) 0;
+}
+.module-empty > svg {
+  width: 56px;
+  height: 56px;
+  padding: 14px;
+  margin-bottom: 6px;
+}
+.module-empty p {
+  max-width: 45ch;
+}
+@media (min-width: 700px) {
+  .welcome-panel dl {
+    grid-template-columns: 1fr 1fr;
+  }
+  .account-menu button span:nth-child(2) {
+    display: block;
+  }
+}

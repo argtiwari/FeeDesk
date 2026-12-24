@@ -25,6 +25,14 @@ assert(
 const sitemap = read("sitemap.xml").toString();
 assert(sitemap.includes("<loc>" + url + "</loc>"));
 assert.doesNotMatch(sitemap, /\/demo\//);
+assert.doesNotMatch(sitemap, /\/(login|app)\//);
+const shell = read("app/index.html").toString();
+assert.match(shell, /Checking access/);
+assert.doesNotMatch(
+  shell,
+  /Demo Mode|The Hunt Football Academy|₹|Account menu/,
+);
+assert.match(read("login/index.html").toString(), /From registers to/);
 read("404.html");
 const routes = [
   "students",
@@ -37,6 +45,8 @@ const routes = [
 ];
 for (const path of [
   "demo",
+  "login",
+  "app",
   ...routes,
   ...routes.map((name) => "demo/" + name),
 ]) {
@@ -61,5 +71,5 @@ for (const screen of ["dashboard", "pending", "collect"]) {
   read("previews/" + screen + "-phone.webp");
 }
 console.log(
-  "Verified homepage, 8 noindex demo routes, 7 bookmark redirects, 404, metadata and brand and preview assets.",
+  "Verified homepage, login and app shells, 8 noindex demo routes, 7 bookmark redirects, 404, metadata and brand and preview assets.",
 );

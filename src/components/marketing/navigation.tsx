@@ -73,6 +73,12 @@ export default function Navigation() {
               {name}
             </a>
           ))}
+          {process.env.NEXT_PUBLIC_SUPABASE_URL &&
+            process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY && (
+              <Link className="account-entry" prefetch={false} href="/login/">
+                Sign in
+              </Link>
+            )}
           <Link className="cta" prefetch={false} href="/demo/">
             Try Live Demo <ArrowRight size={18} />
           </Link>
