@@ -18,6 +18,9 @@ async function mock(page: Page) {
     refreshes: 0,
     valid: true,
     logins: 0,
+    applications: false,
+    registrations: 0,
+    resends: 0,
     expired: false,
     institutes: 0,
     invalidFilter: false,
@@ -38,6 +41,20 @@ async function mock(page: Page) {
       });
     if (request.method() === "OPTIONS") return send({});
     switch (url.pathname) {
+      case "/auth/v1/signup": {
+        scenario.registrations++;
+        const body = request.postDataJSON();
+        expect(body.code_challenge_method).toBe("s256");
+        expect(body.data.application.institute_name).toBe(institute.name);
+        expect(JSON.stringify(body.data)).not.toContain("fixture-only");
+        expect(url.searchParams.get("redirect_to")).toBe(
+          "http://127.0.0.1:4173/register/",
+        );
+        return send(user);
+      }
+      case "/auth/v1/resend":
+        scenario.resends++;
+        return send({});
       case "/auth/v1/token":
         if (url.searchParams.get("grant_type") === "refresh_token")
           scenario.refreshes++;
@@ -70,6 +87,10 @@ async function mock(page: Page) {
           scenario.role
             ? [{ role: scenario.role, institute_id: institute.id }]
             : [],
+        );
+      case "/rest/v1/institute_applications":
+        return send(
+          scenario.applications ? [{ institute_name: institute.name }] : [],
         );
       case "/rest/v1/profiles":
         return send([{ display_name: "Anika Shah" }]);
@@ -220,3 +241,101 @@ if (configured)
     expect(scenario.refreshes).toBe(1);
     expect(scenario.logins).toBe(1);
   });
+
+if (configured && process.env.NEXT_PUBLIC_REGISTRATION_ENABLED === "true") {
+  test("registration, verification and pending access until approval", async ({
+    page,
+    viewport,
+  }) => {
+    const scenario = await mock(page);
+    scenario.role = "";
+    scenario.applications = true;
+    const capture = async (name: string) => {
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth,
+        ),
+      ).toBe(0);
+      if (process.env.AUTH_SHOTS) {
+        await page.evaluate(() =>
+          Promise.all(document.getAnimations().map((a) => a.finished)),
+        );
+        await page.screenshot({
+          path:
+            process.env.AUTH_SHOTS +
+            "/" +
+            name +
+            "-" +
+            viewport!.width +
+            ".png",
+          fullPage: true,
+        });
+      }
+    };
+    await page.goto("/login/");
+    await page.getByText("Create account").click();
+    await expect(page.getByText("Create your account")).toBeVisible();
+    await capture("account");
+    await page.getByLabel("Full name").fill("Anika Shah");
+    await page.getByLabel("Mobile number").fill("123");
+    await page.getByLabel("Email address").fill(user.email);
+    await page.locator("#new-password").fill("fixture-only");
+    await page.locator("#confirm-password").fill("mismatch");
+    await page.getByText("Continue").click();
+    await expect(page.locator("#mobile:invalid")).toHaveCount(1);
+    await page.locator("#mobile").fill("9876543210");
+    await page.getByText("Continue").click();
+    await expect(page.locator("form").getByRole("alert")).toContainText(
+      "do not match",
+    );
+    await page.locator("#confirm-password").fill("fixture-only");
+    await page.getByText("Continue").click();
+    await page.getByLabel("Institute name").fill(institute.name);
+    await page.getByLabel("Institute type").selectOption("School");
+    await page.getByLabel("State / Union Territory").selectOption("Bihar");
+    await page.getByLabel("City").fill("Jamui");
+    await page.getByLabel("Approximate student count").selectOption("1–49");
+    await page.getByText("Back", { exact: true }).click();
+    await expect(page.locator("#new-password")).toHaveValue("fixture-only");
+    await page.getByText("Continue").click();
+    await expect(page.getByLabel("Institute name")).toHaveValue(institute.name);
+    await capture("institute");
+    await page.locator("form").evaluate((form) => {
+      if (!(form instanceof HTMLFormElement)) throw new Error("Expected form");
+      form.requestSubmit();
+      form.requestSubmit();
+    });
+    await expect(page.getByText(user.email)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Resend email in/ }),
+    ).toBeDisabled();
+    expect(scenario.registrations).toBe(1);
+    expect(
+      await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+    ).not.toContain("fixture-only");
+    await capture("verification");
+    await page.goto("/register/?code=fixture-code");
+    await expect(page.getByText("Awaiting approval")).toBeVisible();
+    await expect(page.getByText(institute.name)).toBeVisible();
+    expect(scenario.institutes).toBe(0);
+    await capture("pending");
+    scenario.role = "admin";
+    await page.getByText("Refresh status").click();
+    await expect(page.getByRole("link", { name: "Classes" })).toBeVisible();
+  });
+  test("expired link is scrubbed and resend is throttled", async ({ page }) => {
+    const scenario = await mock(page);
+    await page.goto("/register/#error=access_denied&error_code=otp_expired");
+    await expect(page.locator("form").getByRole("alert")).toContainText(
+      "expired",
+    );
+    await expect(page).toHaveURL(/\/register\/$/);
+    await page.getByRole("textbox", { name: "Email address" }).fill(user.email);
+    await page.getByText("Resend email").click();
+    await expect(
+      page.getByRole("button", { name: /Resend email in/ }),
+    ).toBeDisabled();
+    expect(scenario.resends).toBe(1);
+  });
+}

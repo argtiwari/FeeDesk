@@ -464,3 +464,25 @@
     display: block;
   }
 }
+.pending-review {
+  background: radial-gradient(ellipse, #fff 22%, #e4efff);
+  overflow-wrap: anywhere;
+}
+.pending-review div {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  color: #1253de;
+  margin-top: 24px;
+}
+.pending-review strong {
+  font-size: 20px;
+}
+.pending-review p {
+  max-width: 390px;
+  font-size: 16px;
+}
+.pending-review .sign-submit {
+  max-width: 300px;
+  margin-top: 8px;
+}

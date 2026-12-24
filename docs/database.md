@@ -2,10 +2,11 @@
 
 ## Structure and access
 
-The website and demo continue to use static data. Only the SQL migrations in `supabase/migrations` belong on Supabase. Keep `fee_private` out of the Data API exposed schemas. All nine public tables have RLS and explicit grants. Anonymous users have no access.
+The website and demo continue to use static data. Only the SQL migrations in `supabase/migrations` belong on Supabase. Keep `fee_private` out of the Data API exposed schemas. All ten public tables have RLS and explicit grants. Anonymous users have no access.
 
 | Table                   | Relationship and policy                                                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| institute_applications  | One per confirmed applicant. Own status only. See [manual provisioning](onboarding.md).                                                       |
 | profiles                | One per Auth user, keyed by auth.users.id. Authenticated users can read only themselves.                                                      |
 | institutes              | Root of each tenant. Only active members can read their institute.                                                                            |
 | institute_memberships   | One role per institute and profile. Admins see the roster. Accountants see their own active membership.                                       |

@@ -30,11 +30,18 @@ test("homepage, menu focus, anchor targets and touch sizes", async ({
             (h) =>
               h !== "/demo/" &&
               h !== "/login/" &&
+              h !== "/register/" &&
               !/^https:\/\/wa\.me\/[1-9]\d{7,14}\?text=.+$/.test(h ?? "") &&
               (!h?.startsWith("#") || !document.getElementById(h.slice(1))),
           ),
       ),
   ).toEqual([]);
+  if (
+    process.env.NEXT_PUBLIC_SUPABASE_URL ===
+      "https://myfeedeskfixtureonly.supabase.co" &&
+    process.env.NEXT_PUBLIC_REGISTRATION_ENABLED === "true"
+  )
+    await expect(page.locator('a[href="/register/"]')).toHaveCount(2);
   const signIn = page.locator('a[href="/login/"]');
   if (
     process.env.NEXT_PUBLIC_SUPABASE_URL &&
