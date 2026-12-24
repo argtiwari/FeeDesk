@@ -1,8 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowRight, Check, Plus } from "lucide-react";
+import { Check, Plus } from "lucide-react";
 import { plans } from "@/lib/pricing";
-import { money } from "@/lib/demo";
 import {
   links,
   audience,
@@ -11,16 +10,12 @@ import {
   steps,
   faq,
 } from "@/components/marketing/content";
-import { Register, Comparison } from "@/components/marketing/illustrations";
+import Register from "@/components/marketing/register";
+import Pricing from "@/components/marketing/pricing";
+import { Comparison } from "@/components/marketing/illustrations";
 import Showcase from "@/components/marketing/showcase";
-function Demo({ children }: { children: React.ReactNode }) {
-  return (
-    <Link className="cta" prefetch={false} href="/demo/">
-      {children}
-      <ArrowRight size={21} />
-    </Link>
-  );
-}
+import Demo from "@/components/marketing/demo-link";
+
 function Hero() {
   return (
     <section className="hero">
@@ -108,56 +103,6 @@ function Features() {
             </div>
           ))}
         </div>
-      </div>
-    </section>
-  );
-}
-function Pricing() {
-  return (
-    <section id="pricing" tabIndex={-1} className="band prices">
-      <div className="wrap">
-        <h2>Planned launch prices</h2>
-        <p className="intro">
-          Subscriptions are coming soon. You can try the demo for free today.
-        </p>
-        <div className="plans">
-          {plans.map((plan) => (
-            <article
-              key={plan.name}
-              className={plan.recommended ? "recommended" : ""}
-            >
-              <h3>
-                {plan.name}
-                {plan.recommended && <span>Recommended</span>}
-              </h3>
-              <div className="price">
-                <strong>{money(plan.monthlyPaise)}</strong>/month
-              </div>
-              <p>
-                {plan.annualPaise
-                  ? "or " + money(plan.annualPaise) + "/year"
-                  : "Free at launch"}
-              </p>
-              <ul>
-                {[
-                  "Up to " + plan.students + " active students",
-                  plan.accounts,
-                  ...plan.benefits,
-                ].map((item) => (
-                  <li key={item}>
-                    <Check size={17} />
-                    {item}
-                  </li>
-                ))}
-              </ul>
-              <Demo>Try Live Demo</Demo>
-            </article>
-          ))}
-        </div>
-        <p className="custom">
-          <strong>More than {plans[2].students} students?</strong> Custom plans
-          will be available.
-        </p>
       </div>
     </section>
   );

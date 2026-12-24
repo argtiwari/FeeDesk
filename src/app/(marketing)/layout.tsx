@@ -1,6 +1,7 @@
 import "@fontsource-variable/plus-jakarta-sans/index.css";
 import "@fontsource-variable/caveat/index.css";
 import "./site.css";
+import "./interactions.css";
 import Navigation from "@/components/marketing/navigation";
 const title = "MyFeeDesk | Student fee management for Indian institutes";
 const description =
