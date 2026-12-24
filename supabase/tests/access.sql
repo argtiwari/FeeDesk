@@ -202,3 +202,4 @@ update institute_subscriptions set status='active' where plan_code='starter';
 reset role;
 select pg_temp.expect(exists(select from pg_constraint where conrelid='public.students'::regclass
   and contype='u' and pg_get_constraintdef(oid)='UNIQUE (institute_id, id)'), 'tenant student reference key');
+\ir onboarding.sql

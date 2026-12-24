@@ -1,5 +1,6 @@
 "use client";
-import RegisterArt from "./register-art";
+import Story from "./story";
+import { registrationEnabled } from "@/lib/registration";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -61,23 +62,7 @@ export default function Login() {
   }
   return (
     <main className="signin">
-      <div className="login-story">
-        <Link href="/" aria-label="MyFeeDesk homepage">
-          <Image
-            src="/brand/wordmark-dark.svg"
-            alt="MyFeeDesk"
-            width={200}
-            height={31}
-            priority
-          />
-        </Link>
-        <div className="slogan">
-          From registers to
-          <br />
-          <span>real-time clarity.</span>
-        </div>
-        <RegisterArt />
-      </div>
+      <Story />
       <section aria-labelledby="login-title">
         <Link className="home-link" href="/">
           <ArrowLeft size={17} /> Back to homepage
@@ -158,6 +143,11 @@ export default function Login() {
             </button>
           </form>
 
+          {registrationEnabled && (
+            <Link href="/register/" className="sign-demo">
+              Create account
+            </Link>
+          )}
           <Link href="/demo/" className="sign-demo" prefetch={false}>
             Try interactive demo <ExternalLink size={17} />
           </Link>

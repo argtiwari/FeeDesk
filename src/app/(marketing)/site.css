@@ -1026,3 +1026,11 @@ html:has(.site) {
     gap: 14px;
   }
 }
+.site .plans .cta + .cta {
+  margin-top: 10px;
+}
+.site .closing .cta + .cta {
+  display: flex;
+  width: fit-content;
+  margin: 12px auto 0;
+}

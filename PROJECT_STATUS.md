@@ -59,9 +59,10 @@
 - [x] Read the authenticated user's profile and active institute memberships under existing RLS. Keep demo data separate.
 - [x] Add simulated authentication browser tests and static export checks.
 
-## Pending
+- [x] PR #7 merged. Owner confirmed staging login, session persistence, logout and protected access.
 
-- [ ] Visual review of login and workspace on mobile and desktop.
-- [ ] Verify this UI against staging Auth after configuring the build and authorizing testing.
+## Phase 03B — Institute onboarding
 
-No new migrations or hosted settings are required by the code. Registration, onboarding and financial operations are outside this phase.
+- [x] Add optional registration, email confirmation, pending status and owner-only approval. See [staging guide](docs/onboarding.md).
+- [x] Test onboarding in disposable PostgreSQL and with simulated Auth.
+- [ ] Review the new migration and email setup before staging changes. Hosted registration and delivery remain unverified. Leave production registration disabled.

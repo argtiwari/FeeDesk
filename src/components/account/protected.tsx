@@ -1,10 +1,18 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import { browserClient, loadWorkspace, type Workspace } from "@/lib/supabase";
+import Image from "next/image";
+import { registrationEnabled } from "@/lib/registration";
 import WorkspaceView from "./workspace";
 import { ShieldCheck } from "lucide-react";
 
-type State = Workspace | "checking" | "blocked" | "error" | "leaving";
+type State =
+  | { pending: string }
+  | Workspace
+  | "checking"
+  | "blocked"
+  | "error"
+  | "leaving";
 export default function Protected() {
   const [state, setState] = useState<State>("checking");
   const leaving = useRef(false);
@@ -70,7 +78,20 @@ export default function Protected() {
             return;
           }
           const workspace = await loadWorkspace(db, user.id, signal);
-          if (!signal.aborted) setState(workspace ?? "blocked");
+          if (signal.aborted) return;
+          if (!workspace && registrationEnabled) {
+            const { data } = await db
+              .from("institute_applications")
+              .select("institute_name")
+              .eq("user_id", user.id)
+              .is("approved_at", null)
+              .abortSignal(signal)
+              .maybeSingle()
+              .throwOnError();
+            if (signal.aborted) return;
+            if (data) return setState({ pending: String(data.institute_name) });
+          }
+          setState(workspace ?? "blocked");
         } catch {
           if (!signal.aborted) setState("error");
         }
@@ -90,6 +111,35 @@ export default function Protected() {
       window.removeEventListener("pagehide", refresh);
     };
   }, []);
+  if (typeof state === "object" && "pending" in state)
+    return (
+      <main className="access-state pending-review">
+        <Image
+          src="/brand/wordmark-light.svg"
+          alt="MyFeeDesk"
+          width={180}
+          height={30}
+        />
+        <div>
+          <ShieldCheck size={36} /> Email verified
+        </div>
+        <h1>Awaiting approval</h1>
+        <strong>{state.pending}</strong>
+        <p>
+          We’ll review your institute details before opening your workspace.
+          Refresh here or sign in again to check your status.
+        </p>
+        <button
+          className="sign-submit"
+          onClick={() => window.location.reload()}
+        >
+          Refresh status
+        </button>
+        <button className="link" onClick={logout}>
+          Sign out
+        </button>
+      </main>
+    );
   if (typeof state === "object")
     return <WorkspaceView workspace={state} logout={logout} />;
   const issue = state === "blocked" || state === "error";

@@ -1,6 +1,10 @@
 # Changelog
 
-## Phase 03A — Staff sign-in and protected workspace (unreleased)
+## Phase 03B — Institute onboarding (unreleased)
+
+- Added opt-in registration, PKCE email verification, pending review and atomic manual approval on the Free plan.
+
+## Phase 03A — Staff sign-in and protected workspace
 
 - Added Supabase email/password login and a membership-checked workspace with role-aware navigation and sign-out.
 - Added configuration guidance, simulated Auth browser tests and static export checks.

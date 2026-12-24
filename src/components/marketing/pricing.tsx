@@ -11,7 +11,7 @@ import {
   type Billing,
 } from "@/lib/pricing";
 import { enquiryLink } from "@/lib/enquiry";
-import Demo from "./demo-link";
+import Demo, { GetStarted } from "./demo-link";
 
 function Enquiry({ plan, students }: { plan?: string; students?: number }) {
   const href = enquiryLink(
@@ -222,6 +222,7 @@ export default function Pricing() {
                   </li>
                 ))}
               </ul>
+              {plan.name === "Free" && <GetStarted />}
               <Demo>Try Live Demo</Demo>
               <Enquiry plan={plan.name} />
             </article>

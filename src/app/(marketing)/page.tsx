@@ -14,7 +14,7 @@ import Register from "@/components/marketing/register";
 import Pricing from "@/components/marketing/pricing";
 import { Comparison } from "@/components/marketing/illustrations";
 import Showcase from "@/components/marketing/showcase";
-import Demo from "@/components/marketing/demo-link";
+import Demo, { GetStarted } from "@/components/marketing/demo-link";
 
 function Hero() {
   return (
@@ -183,6 +183,7 @@ export default function Home() {
               <br />
               <em>More time growing your institute.</em>
             </h2>
+            <GetStarted />
             <Demo>Explore MyFeeDesk</Demo>
           </div>
         </section>
