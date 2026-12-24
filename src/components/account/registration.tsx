@@ -92,6 +92,7 @@ export default function Registration() {
   const [checking, setChecking] = useState(true);
   const started = useRef(false);
   const lock = useRef(false);
+  const emailInput = useRef<HTMLInputElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -130,8 +131,12 @@ export default function Registration() {
     void check();
   }, []);
   useEffect(() => {
-    if (!checking) title.current?.focus();
-  }, [step, checking]);
+    if (checking) return;
+    if (step === 1 && email) {
+      emailInput.current?.focus();
+      emailInput.current?.select();
+    } else title.current?.focus();
+  }, [step, checking, email]);
   useEffect(() => {
     if (!wait) return;
     const timer = setTimeout(() => setWait(wait - 1), 1000);
@@ -150,7 +155,10 @@ export default function Registration() {
         return setError("Enter your full name.");
       if (data.get("password") !== data.get("confirmation"))
         return setError("Passwords do not match.");
-      setEmail(value("email"));
+      if (email && value("email").toLowerCase() === email.toLowerCase())
+        return setError(
+          "Enter a different email address or return to your inbox instructions.",
+        );
       setStep(2);
       return;
     }
@@ -162,7 +170,8 @@ export default function Registration() {
     setBusy(true);
     try {
       const options = { emailRedirectTo: location.origin + "/register/" };
-      const address = step === 3 && !email ? value("resend") : email;
+      // A correction starts a separate signup. Never mutate an unverified identity.
+      const address = step === 3 ? email || value("resend") : value("email");
       const result =
         step === 3
           ? await db.auth.resend({ type: "signup", email: address, options })
@@ -267,7 +276,15 @@ export default function Registration() {
                     ][step - 1]
                   }
                 </h1>
-                {step === 1 && <p>Free for up to 49 active students.</p>}
+                {step === 1 &&
+                  (email ? (
+                    <p id="correction">
+                      Enter the correct email and a new password. This starts a
+                      separate signup. The original link may still work.
+                    </p>
+                  ) : (
+                    <p>Free for up to 49 active students.</p>
+                  ))}
                 <form method="post" onSubmit={submit} aria-busy={busy}>
                   <fieldset hidden={step !== 1} disabled={step === 3}>
                     <label>
@@ -298,6 +315,8 @@ export default function Registration() {
                     <label>
                       Email address
                       <input
+                        ref={emailInput}
+                        aria-describedby={email ? "correction" : undefined}
                         name="email"
                         autoComplete="email"
                         type="email"
@@ -401,7 +420,17 @@ export default function Registration() {
                       "Resend email"
                     )}
                   </button>
-                  {step === 1 ? (
+                  {step === 1 && email ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError("");
+                        setStep(3);
+                      }}
+                    >
+                      Return to inbox instructions
+                    </button>
+                  ) : step === 1 ? (
                     <p>
                       Already registered? <Link href="/login/">Sign in</Link>
                     </p>
@@ -422,6 +451,8 @@ export default function Registration() {
                       type="button"
                       disabled={busy}
                       onClick={() => {
+                        if (emailInput.current)
+                          emailInput.current.value = email;
                         setStep(1);
                         setError("");
                       }}

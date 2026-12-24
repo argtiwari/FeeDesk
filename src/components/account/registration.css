@@ -167,6 +167,47 @@
     font-size: clamp(26px, 2.55vw, 36px);
   }
 }
+@media (min-width: 900px) and (max-height: 780px) {
+  .registration .login-story {
+    min-height: 0;
+  }
+  .signin.registration section {
+    padding-block: 10px;
+  }
+  .registration .reg-panel {
+    padding-block: 4px;
+  }
+  .registration .progress {
+    margin-bottom: 10px;
+  }
+  .registration h1 {
+    font-size: 28px;
+    margin-block: 4px;
+  }
+  .registration form {
+    margin-top: 5px;
+  }
+  .signin.registration label {
+    margin: 6px 0 3px;
+    font-size: 14px;
+  }
+  .registration label :is(input, select) {
+    margin-top: 3px;
+  }
+  .registration .sign-submit {
+    height: 46px;
+    margin-top: 12px;
+  }
+  .registration form > p {
+    margin: 8px 0 0;
+  }
+  .registration .envelope {
+    margin-block: 12px;
+  }
+  .registration .review-note {
+    margin-block: 14px;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .progress i {
     transition: background 0.18s;

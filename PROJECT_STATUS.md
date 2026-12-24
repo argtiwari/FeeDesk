@@ -65,4 +65,5 @@
 
 - [x] Add optional registration, email confirmation, pending status and owner-only approval. See [staging guide](docs/onboarding.md).
 - [x] Test onboarding in disposable PostgreSQL and with simulated Auth.
-- [ ] Review the new migration and email setup before staging changes. Hosted registration and delivery remain unverified. Leave production registration disabled.
+- [x] PR #8 merged at `650dfdf`. The owner verified real registration, email confirmation, pending approval, manual SQL approval and authenticated dashboard access in hosted staging.
+- Production registration stays disabled. Production migration and email setup require separate approval.
