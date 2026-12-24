@@ -42,6 +42,7 @@
 ## Phase 02A — Supabase foundation
 
 - [x] Add nine tables, tenant constraints, restricted grants, RLS, audit events and atomic student and role limits.
+- [x] Add independent student numbering, accountant admissions, tenant student keys and audited subscription terms with read-only expiry.
 - [x] Test two institutes and competing writers in disposable PostgreSQL and document future hosted setup and recovery.
 
 ## Pending

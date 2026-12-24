@@ -34,8 +34,14 @@ race() {
     sleep .02
   done
   wait "$first"
-  if wait "$second"; then echo "Unexpected second admission"; exit 1; fi
-  grep -qi 'limit exceeded' "$dir/second"
+  if [[ $label == numbering ]]; then
+    wait "$second"
+  elif wait "$second"; then
+    echo "Unexpected second admission"
+    exit 1
+  else
+    grep -qi "limit exceeded" "$dir/second"
+  fi
   [[ $blocked == yes && $(sql -c "$check") == t ]]
   echo "PASS concurrent $label"
 }
@@ -48,3 +54,7 @@ race accountants "set role service_role;" \
     lpad('CANDIDATE',32,'0')::uuid, 'accountant','active'
    from institute_subscriptions where plan_code='starter';" \
   "select count(*)=1 from institute_memberships where status='active' and role='accountant'"
+race numbering "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';" \
+  "insert into students(institute_id,name,guardian_name,mobile,batch_id)
+   select id,'Concurrent','Guardian','0000000000',id from batches;" \
+  "select array_agg(student_id order by student_id)=array['STU-0004','STU-0005'] from students where name='Concurrent'"

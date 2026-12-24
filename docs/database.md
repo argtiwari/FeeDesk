@@ -2,7 +2,7 @@
 
 ## Structure and access
 
-The website and demo continue to use static data. Only the SQL migration in `supabase/migrations` belongs on Supabase. Keep `fee_private` out of the Data API exposed schemas. All nine public tables have RLS and explicit grants. Anonymous users have no access.
+The website and demo continue to use static data. Only the SQL migrations in `supabase/migrations` belong on Supabase. Keep `fee_private` out of the Data API exposed schemas. All nine public tables have RLS and explicit grants. Anonymous users have no access.
 
 | Table                   | Relationship and policy                                                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -16,11 +16,25 @@ The website and demo continue to use static data. Only the SQL migration in `sup
 | students                | Each belongs to a batch in the same institute. The UUID and case-insensitive institute student code stay fixed. Deactivate to retain history. |
 | audit_logs              | Admins read their institute's events. Only triggers append records.                                                                           |
 
-Active admins can insert and edit sessions, batches and students. Accountants have read access to these three tables. Neither can delete records or change tenant keys. The private membership helper uses auth.uid() and the live membership row. Suspension removes tenant access on subsequent requests. The catalog and the caller's own profile remain independent of membership.
+Active admins can insert and edit sessions, batches and students. Active accountants can read these three tables and admit active students. They cannot edit or deactivate students, manage sessions or batches, or change memberships or subscriptions. Neither can delete records or change tenant keys. The private membership helper uses auth.uid() and the live membership row. Suspension removes tenant access on subsequent requests. The catalog and the caller's own profile remain independent of membership.
 
 For future provisioning, a trusted operator creates the institute and subscription, creates a profile for an existing Auth user, then creates and approves a pending membership. Use one transaction for related writes. The service role can provision these records and change membership status, role or plan. It has no direct grants on students, sessions, batches or audit logs. It bypasses RLS and can appoint admins, so never give that key to a human platform-owner account, browser or static build. A future owner interface should call narrowly authorized operations. No platform role automatically gains tenant access.
 
 Audit rows capture the entity, key, time, operation, Auth actor when available and relevant plan, membership or active state. Privileged work without a user subject has a null actor. Logs omit names and phone numbers. This is operational history, not a full row backup. Database owners remain trusted.
+
+## Admissions and imported codes
+
+Omit student_id or supply NULL for STU-0001, STU-0002 and so on. Codes grow beyond four digits. Each institute has an independent, locked row in fee_private.student_numbers. Imports and automatic admissions share the lock. Supplied codes retain their spelling. Automatic numbering skips existing codes regardless of case or active status. A failed transaction rolls back its allocation.
+
+Import existing codes before automatic admissions when possible. A conflicting explicit code fails with 23505. Resolve that conflict without overwriting the existing student. Include both institute_id and the internal UUID id when referencing students from future tables. The composite unique constraint supports tenant-safe foreign keys.
+
+## Subscription terms and renewal
+
+Only trusted provisioning can write terms. Free uses billing_interval = free and no expiry. Starter and Growth require monthly or yearly billing and a finite expires_at strictly later than the finite starts_at. Supply explicit timestamps with offsets. The interval labels the commercial arrangement and an operator supplies the actual end date.
+
+Member writes to students, sessions and batches require active status and a statement time at or after the start and strictly before any expiry. Suspended, explicitly expired and future terms are read-only. The stored status does not change automatically. Evaluate dates even if it still says active. Existing membership-based reads remain available for future export. Expiry never deletes data or automatically switches plans.
+
+A trusted operator renews by setting plan_code, billing_interval, status, starts_at and expires_at together. Extend the expiry while retaining the current start for early renewal to avoid a gap. For a lapsed term, set the new start and expiry and restore active status. Normal capacity checks still apply. Inserts and term changes append previous and new terms to audit_logs as JSON text, excluding internal quota revisions. Earlier plan-only history is plain text. No scheduler or billing service runs.
 
 ## Capacity and queries
 
@@ -42,6 +56,8 @@ order by id limit 50;
 ```
 
 ## Development and migration
+
+Apply both migrations in timestamp order. The second migration adds a private counter table, a composite student key, subscription terms and write policies. Counters initialize lazily and check existing codes. Existing Free rows receive the migration time as their start. If an intermediate database has paid rows, the migration stops before assigning any guessed terms. Prepare a reviewed backfill from verified billing records for that environment before proceeding. Never remove those rows to make the migration pass.
 
 Use PostgreSQL 17 server and client tools as an unprivileged OS user. From the repository root run
 
@@ -85,4 +101,4 @@ git rev-parse HEAD > "$snapshot/revision"
 npx supabase@2 migration list --linked > "$snapshot/migrations"
 ```
 
-Record the deployed migration commit and table counts alongside the export. A public data dump excludes managed Auth users and other service state. Arrange a supported complete recovery path for Auth identities before onboarding users. Prefer a provider snapshot restored into an isolated project. If using logical recovery, restore matching Auth UUIDs first, apply the recorded schema migrations on a fresh target and import with a trusted database operator. Reconcile the seeded plan catalog and temporarily suppress application triggers during the isolated import to avoid duplicate history. Verify sequences, foreign keys, tenant counts, active limits, audit history and authenticated isolation before allowing traffic. Never overwrite the source during recovery. Use a forward corrective migration for schema mistakes. Keep the old project intact until recovery is verified and cutover is approved.
+Record the deployed migration commit and table counts alongside the export. The private student counter is outside this public dump. On a fresh restore the allocator skips all restored codes, including inactive ones. A public data dump excludes managed Auth users and other service state. Arrange a supported complete recovery path for Auth identities before onboarding users. Prefer a provider snapshot restored into an isolated project. If using logical recovery, restore matching Auth UUIDs first, apply the recorded schema migrations on a fresh target and import with a trusted database operator. Reconcile the seeded plan catalog and temporarily suppress application triggers during the isolated import to avoid duplicate history. Verify sequences, foreign keys, tenant counts, active limits, audit history and authenticated isolation before allowing traffic. Never overwrite the source during recovery. Use a forward corrective migration for schema mistakes. Keep the old project intact until recovery is verified and cutover is approved.
