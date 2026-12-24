@@ -1,6 +1,13 @@
 # Changelog
 
-## Phase 01D.1 — MyFeeDesk marketing and brand (unreleased)
+## Phase 01D.2 — Interactive marketing (unreleased)
+
+- Added homepage-only sample payments, review, receipts, live fee totals and reset.
+- Added synchronized monthly and yearly prices with computed savings and a student-count calculator.
+- Added optional public WhatsApp enquiry links with editable drafts.
+- Added unit and browser coverage for payment reconciliation, pricing boundaries, keyboard interaction and enquiry configuration.
+
+## Phase 01D.1 — MyFeeDesk marketing and brand
 
 - Added a public homepage with a responsive HTML fee register, notebook comparison, actual demo previews, planned pricing and accessible FAQ.
 - Added the folded M, wordmarks, icons, social preview, local fonts and search metadata.

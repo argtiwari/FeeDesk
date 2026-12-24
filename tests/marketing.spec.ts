@@ -29,6 +29,7 @@ test("homepage, menu focus, anchor targets and touch sizes", async ({
           .filter(
             (h) =>
               h !== "/demo/" &&
+              !/^https:\/\/wa\.me\/[1-9]\d{7,14}\?text=.+$/.test(h ?? "") &&
               (!h?.startsWith("#") || !document.getElementById(h.slice(1))),
           ),
       ),

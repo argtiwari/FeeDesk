@@ -1,63 +1,6 @@
-import { ClipboardList, Check } from "lucide-react";
+import { Check } from "lucide-react";
 import { money } from "@/lib/demo";
 import Image from "next/image";
-
-const register = [
-  { name: "Aarav Singh", fee: 150000, paid: 0 },
-  { name: "Riya Patel", fee: 120000, paid: 120000 },
-  { name: "Kabir Shah", fee: 150000, paid: 100000 },
-  { name: "Ananya Rao", fee: 180000, paid: 180000 },
-];
-export function Register() {
-  const collected = register.reduce((sum, s) => sum + s.paid, 0);
-  const total = register.reduce((sum, s) => sum + s.fee, 0);
-  return (
-    <div className="register">
-      <div className="register-top">
-        <ClipboardList />
-        <h2>Fee Register</h2>
-        <span>Sample data</span>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Student</th>
-            <th>Fee amount</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {register.map(({ name, fee, paid }) => {
-            const status = paid === fee ? "Paid" : paid ? "Partial" : "Due";
-            return (
-              <tr key={name}>
-                <td>
-                  <span>{name[0]}</span>
-                  {name}
-                </td>
-                <td>{money(fee)}</td>
-                <td>
-                  <span data-state={status}>{status}</span>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      <div className="register-total">
-        <div>
-          Collected <strong>{money(collected)}</strong>
-        </div>
-        <div>
-          Pending <strong>{money(total - collected)}</strong>
-        </div>
-        <div className="progress">
-          <div style={{ width: (collected * 100) / total + "%" }} />
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export function Comparison() {
   const rows = [
