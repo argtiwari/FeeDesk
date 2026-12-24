@@ -2,7 +2,13 @@
 
 Registration defaults to closed. **Leave production disabled.** The public switch controls links and the form, not the Auth API. Keep new signups disabled in the production Supabase project until launch approval. Existing staff sign-in works independently.
 
-## Stage after approval
+## Verification and email corrections
+
+The owner verified registration, confirmation email delivery, pending review, SQL approval and dashboard access on hosted staging for PR #8. No need to reapply the migration there.
+
+**Change email** starts a separate signup with a corrected address. The form retains contact and institute details and clears passwords. Returning to the original inbox instructions preserves the resend cooldown. The browser cannot delete, rename or revoke the original account or link. The original link may still work. Review any duplicate or suspicious applications independently and approve only the verified intended applicant.
+
+## Set up a fresh staging environment after approval
 
 1. Use the PR branch and a separate staging project with the first two migrations applied. Check the project reference in Settings → General and take a [backup](database.md#backup-and-recovery). In PowerShell at the repository root, sign in locally and replace STAGING_REF with that reference.
 

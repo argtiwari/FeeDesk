@@ -1,8 +1,10 @@
 # Changelog
 
-## Phase 03B — Institute onboarding (unreleased)
+## Phase 03B — Institute onboarding
 
 - Added opt-in registration, PKCE email verification, pending review and atomic manual approval on the Free plan.
+
+- Clarified email corrections and tightened registration spacing on short desktop screens.
 
 ## Phase 03A — Staff sign-in and protected workspace
 

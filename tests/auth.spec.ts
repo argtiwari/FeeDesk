@@ -20,6 +20,7 @@ async function mock(page: Page) {
     logins: 0,
     applications: false,
     registrations: 0,
+    signupEmails: [] as string[],
     resends: 0,
     expired: false,
     institutes: 0,
@@ -44,6 +45,7 @@ async function mock(page: Page) {
       case "/auth/v1/signup": {
         scenario.registrations++;
         const body = request.postDataJSON();
+        scenario.signupEmails.push(body.email);
         expect(body.code_challenge_method).toBe("s256");
         expect(body.data.application.institute_name).toBe(institute.name);
         expect(JSON.stringify(body.data)).not.toContain("fixture-only");
@@ -315,6 +317,49 @@ if (configured && process.env.NEXT_PUBLIC_REGISTRATION_ENABLED === "true") {
       await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
     ).not.toContain("fixture-only");
     await capture("verification");
+    if (viewport!.width >= 900) {
+      await page.setViewportSize({ width: viewport!.width, height: 600 });
+      await page.evaluate(() => scrollTo(0, 0));
+      await expect(page.getByText("Change email")).toBeInViewport({ ratio: 1 });
+    }
+    await page.getByText("Change email").click();
+    const address = page.getByLabel("Email address");
+    await expect(address).toBeFocused();
+    await expect(address).toHaveValue(user.email);
+    await expect(page.locator("#new-password")).toHaveValue("");
+    await expect(page.locator("#confirm-password")).toHaveValue("");
+    if (viewport!.width >= 900) {
+      await page.evaluate(() => scrollTo(0, 0));
+      await expect(page.getByText("Continue")).toBeInViewport({ ratio: 1 });
+    }
+    await page.getByText("Return to inbox instructions").click();
+    await expect(
+      page.getByRole("button", { name: /Resend email in/ }),
+    ).toBeDisabled();
+    await page.getByText("Change email").click();
+    await page.locator("#new-password").fill("new-fixture-only");
+    await page.locator("#confirm-password").fill("new-fixture-only");
+    await page.getByText("Continue").click();
+    await expect(page.locator("form").getByRole("alert")).toContainText(
+      "different email",
+    );
+    await address.fill("corrected@example.com");
+    await page.getByText("Continue").click();
+    await expect(page.getByLabel("Institute name")).toHaveValue(institute.name);
+    if (viewport!.width >= 900) {
+      await page.evaluate(() => scrollTo(0, 0));
+      await expect(page.getByText("Send verification email")).toBeInViewport({
+        ratio: 1,
+      });
+    }
+    await page.getByText("Send verification email").click();
+    await expect(page.getByText("corrected@example.com")).toBeVisible();
+    expect(scenario.signupEmails).toEqual([
+      user.email,
+      "corrected@example.com",
+    ]);
+    expect(scenario.resends).toBe(0);
+    if (viewport!.width >= 900) await page.setViewportSize(viewport!);
     await page.goto("/register/?code=fixture-code");
     await expect(page.getByText("Awaiting approval")).toBeVisible();
     await expect(page.getByText(institute.name)).toBeVisible();
