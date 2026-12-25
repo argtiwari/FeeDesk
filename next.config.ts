@@ -14,5 +14,11 @@ const config: NextConfig = {
   output: "export",
   trailingSlash: true,
   images: { unoptimized: true },
+  // Prototype routes use *.dev.tsx so they run only in local development and
+  // are completely excluded from production static exports (no stub HTML).
+  pageExtensions:
+    process.env.NODE_ENV === "development"
+      ? ["tsx", "ts", "jsx", "js", "dev.tsx"]
+      : ["tsx", "ts", "jsx", "js"],
 };
 export default config;
