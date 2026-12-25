@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   CalendarDays,
   Check,
   Copy,
@@ -42,11 +43,13 @@ type Props = {
   role: UserRole;
   activeCount: number;
   planLimit: number;
+  reactivationBlockReason?: string;
   initialSection?: "overview" | "history";
   suspended?: boolean;
   onEdit: (s: StudentRecord) => void;
   onDeactivate: (s: StudentRecord, date: string, reason: string) => void;
   onReactivate: (s: StudentRecord) => void;
+  onTransfer?: (s: StudentRecord) => void;
   onPrint: (s: StudentRecord) => void;
   onSelectStudent: (s: StudentRecord) => void;
   onClose: () => void;
@@ -60,11 +63,13 @@ export function StudentProfile({
   role,
   activeCount,
   planLimit,
+  reactivationBlockReason,
   initialSection = "overview",
   suspended = false,
   onEdit,
   onDeactivate,
   onReactivate,
+  onTransfer,
   onPrint,
   onSelectStudent,
   onClose,
@@ -78,7 +83,8 @@ export function StudentProfile({
   const historyRef = useRef<HTMLElement>(null);
 
   const canManage = role === "admin";
-  const canReactivate = !student.active && activeCount < planLimit;
+  const canReactivate =
+    !student.active && activeCount < planLimit && !reactivationBlockReason;
   const waNumber = effectiveWhatsAppNumber(student);
 
   useEffect(() => {
@@ -230,6 +236,15 @@ export function StudentProfile({
             >
               <Printer size={16} /> Admission form
             </button>
+            {canManage && student.active && onTransfer && (
+              <button
+                type="button"
+                className="sm-btn sm-btn--secondary"
+                onClick={() => onTransfer(student)}
+              >
+                <ArrowLeftRight size={16} /> Transfer
+              </button>
+            )}
             {canManage && (
               <button
                 type="button"
@@ -240,7 +255,7 @@ export function StudentProfile({
                 disabled={!student.active && !canReactivate}
                 title={
                   !student.active && !canReactivate
-                    ? `Plan limit reached (${activeCount}/${planLimit})`
+                    ? reactivationBlockReason || `Plan limit reached (${activeCount}/${planLimit})`
                     : undefined
                 }
                 onClick={() =>

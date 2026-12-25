@@ -5,7 +5,13 @@ export type GuardianRelation = "Father" | "Mother" | "Guardian" | "Relative" | "
 export type EnrollmentEvent = {
   id: string;
   date: string; // YYYY-MM-DD (Asia/Kolkata) or ISO timestamp
-  action: "Admitted" | "Imported" | "Updated" | "Deactivated" | "Reactivated";
+  action:
+    | "Admitted"
+    | "Imported"
+    | "Updated"
+    | "Transferred"
+    | "Deactivated"
+    | "Reactivated";
   note: string;
   actor: string;
 };

@@ -20,8 +20,8 @@ import type { InstituteProfile, UserRole } from "@/lib/student-types";
 
 const navItems = [
   { id: "dashboard", label: "Dashboard", short: "Home", icon: LayoutDashboard, href: "/demo/" },
-  { id: "students", label: "Students", short: "Students", icon: Users, active: true, href: "#" },
-  { id: "classes", label: "Classes", short: "Classes", icon: Layers, href: "/demo/classes/" },
+  { id: "students", label: "Students", short: "Students", icon: Users, href: "/prototype/students/" },
+  { id: "classes", label: "Classes", short: "Classes", icon: Layers, href: "/prototype/classes/" },
   { id: "collect", label: "Collect Fees", short: "Collect", icon: Wallet, href: "/demo/collect/" },
   { id: "pending", label: "Pending Fees", short: "Dues", icon: Clock3, href: "/demo/pending/" },
   { id: "reports", label: "Reports", short: "Reports", icon: ChartColumn, href: "/demo/reports/" },
@@ -32,11 +32,13 @@ export function StudentShell({
   institute,
   role,
   onRoleChange,
+  activeSection = "students",
   children,
 }: {
   institute: InstituteProfile;
   role: UserRole;
   onRoleChange: (next: UserRole) => void;
+  activeSection?: "students" | "classes";
   children: React.ReactNode;
 }) {
   const [compact, setCompact] = useState(false);
@@ -52,8 +54,8 @@ export function StudentShell({
         </div>
 
         <nav aria-label="Sidebar">
-          {navItems.map(({ id, label, icon: Icon, active, href }) =>
-            active ? (
+          {navItems.map(({ id, label, icon: Icon, href }) =>
+            id === activeSection ? (
               <span key={id} className="sm-side-active" aria-current="page" title={label}>
                 <Icon size={20} />
                 <span>{label}</span>
@@ -133,17 +135,31 @@ export function StudentShell({
             <LayoutDashboard size={20} />
             <span>Home</span>
           </Link>
-          <span className="sm-mobile-active" aria-current="page">
-            <Users size={20} />
-            <span>Students</span>
-          </span>
+          {activeSection === "students" ? (
+            <span className="sm-mobile-active" aria-current="page">
+              <Users size={20} />
+              <span>Students</span>
+            </span>
+          ) : (
+            <Link href="/prototype/students/">
+              <Users size={20} />
+              <span>Students</span>
+            </Link>
+          )}
+          {activeSection === "classes" ? (
+            <span className="sm-mobile-active" aria-current="page">
+              <Layers size={20} />
+              <span>Classes</span>
+            </span>
+          ) : (
+            <Link href="/prototype/classes/">
+              <Layers size={20} />
+              <span>Classes</span>
+            </Link>
+          )}
           <Link href="/demo/collect/">
             <Wallet size={20} />
             <span>Collect</span>
-          </Link>
-          <Link href="/demo/pending/">
-            <Clock3 size={20} />
-            <span>Dues</span>
           </Link>
           <button
             type="button"
@@ -202,8 +218,11 @@ export function StudentShell({
                   </div>
                 </div>
                 <nav className="sm-more-links">
-                  <Link href="/demo/classes/" onClick={() => setMoreOpen(false)}>
-                    <Layers size={18} /> Classes & Fees
+                  <Link href="/prototype/classes/" onClick={() => setMoreOpen(false)}>
+                    <Layers size={18} /> Classes &amp; Batches
+                  </Link>
+                  <Link href="/demo/pending/" onClick={() => setMoreOpen(false)}>
+                    <Clock3 size={18} /> Pending Fees
                   </Link>
                   <Link href="/demo/reports/" onClick={() => setMoreOpen(false)}>
                     <ChartColumn size={18} /> Reports

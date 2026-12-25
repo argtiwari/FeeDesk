@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
@@ -25,11 +25,7 @@ import {
   X,
 } from "lucide-react";
 import {
-  createPrototypeStudents,
-  INITIAL_LAST_STUDENT_NUMBER,
-  PROTOTYPE_BATCHES,
   PROTOTYPE_INSTITUTE,
-  PROTOTYPE_PLAN,
 } from "@/lib/student-prototype";
 import {
   buildStudentsCsv,
@@ -37,13 +33,14 @@ import {
   effectiveWhatsAppNumber,
   formatDateIN,
   formatIndianMobile,
-  nextStudentCode,
   normalizeMobile,
   todayInKolkata,
   type StudentDraft,
   type StudentRecord,
-  type UserRole,
 } from "@/lib/student-types";
+import { usePrototypeStore } from "@/components/prototype/prototype-store";
+import { checkAdmissionCapacity } from "@/lib/classes-types";
+import { TransferDialog } from "@/components/classes/transfer-dialog";
 import { StudentShell } from "./student-shell";
 import { StudentAvatar } from "./student-avatar";
 import { AdmissionDrawer } from "./admission-drawer";
@@ -69,11 +66,21 @@ function downloadCsv(filename: string, content: string) {
 
 export function StudentManagementPrototype() {
   const params = useSearchParams();
-  const [students, setStudents] = useState<StudentRecord[]>(() =>
-    createPrototypeStudents(),
-  );
-  const [lastNumber, setLastNumber] = useState(INITIAL_LAST_STUDENT_NUMBER);
-  const [role, setRole] = useState<UserRole>("admin");
+  const store = usePrototypeStore();
+  const {
+    students,
+    role,
+    batchOptions,
+    batchMap,
+    classes: classRecords,
+    batches: batchRecords,
+    activeStudentCount: activeCount,
+    planLimit,
+    toast,
+    showToast,
+  } = store;
+  const [transferStudentObj, setTransferStudentObj] =
+    useState<StudentRecord | null>(null);
 
   const [query, setQuery] = useState(() => params.get("q") ?? "");
   const [narrowScreen, setNarrowScreen] = useState(false);
@@ -110,16 +117,12 @@ export function StudentManagementPrototype() {
     DEACTIVATION_REASONS[0],
   );
   const [quickDate, setQuickDate] = useState<string>(todayInKolkata());
-  const [toast, setToast] = useState<string>("");
 
   const lastTriggerRef = useRef<HTMLElement | null>(null);
   const savedScrollRef = useRef<{ workspace: number; win: number }>({
     workspace: 0,
     win: 0,
   });
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  );
 
   // Sync filters and pagination to URL query params without reloading.
   useEffect(() => {
@@ -136,20 +139,12 @@ export function StudentManagementPrototype() {
     window.history.replaceState(null, "", url);
   }, [query, classFilter, batchFilter, statusFilter, page]);
 
-  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
-
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 420px)");
     const sync = () => setNarrowScreen(mq.matches);
     sync();
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
-  }, []);
-
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(""), 3800);
   }, []);
 
   function captureReturnPoint(el?: EventTarget | null) {
@@ -170,32 +165,32 @@ export function StudentManagementPrototype() {
     });
   }
 
-  const batchMap = useMemo(
-    () => new Map(PROTOTYPE_BATCHES.map((b) => [b.id, b])),
-    [],
-  );
   const classes = useMemo(
-    () => [...new Set(PROTOTYPE_BATCHES.map((b) => b.className))],
-    [],
+    () => [...new Set(batchOptions.map((b) => b.className))],
+    [batchOptions],
   );
   const visibleBatchOptions = useMemo(
     () =>
       classFilter
-        ? PROTOTYPE_BATCHES.filter((b) => b.className === classFilter)
-        : PROTOTYPE_BATCHES,
-    [classFilter],
+        ? batchOptions.filter((b) => b.className === classFilter)
+        : batchOptions,
+    [classFilter, batchOptions],
+  );
+  const eligibleImportBatches = useMemo(
+    () =>
+      batchOptions.filter((opt) => {
+        const b = batchRecords.find((x) => x.id === opt.id);
+        if (!b || b.status !== "active") return false;
+        const c = classRecords.find((x) => x.id === b.class_id);
+        const s = store.sessionMap.get(b.session_id);
+        return c?.status === "active" && s?.status !== "archived";
+      }),
+    [batchOptions, batchRecords, classRecords, store.sessionMap],
   );
 
-  const activeCount = useMemo(
-    () => students.filter((s) => s.active).length,
-    [students],
-  );
   const inactiveCount = students.length - activeCount;
-  const seatsAvailable = Math.max(0, PROTOTYPE_PLAN.studentLimit - activeCount);
-  const capacityPct = Math.min(
-    100,
-    Math.round((activeCount / PROTOTYPE_PLAN.studentLimit) * 100),
-  );
+  const seatsAvailable = Math.max(0, planLimit - activeCount);
+  const capacityPct = Math.min(100, Math.round((activeCount / planLimit) * 100));
   const capacityTone =
     seatsAvailable === 0 ? "danger" : capacityPct >= 85 ? "warning" : "ok";
 
@@ -268,215 +263,24 @@ export function StudentManagementPrototype() {
     draft: StudentDraft,
     mode: "create" | "edit",
     targetId?: string,
-  ): StudentRecord {
-    const nowIso = new Date().toISOString();
-    const today = todayInKolkata();
-    if (mode === "edit" && targetId) {
-      let updated!: StudentRecord;
-      setStudents((prev) =>
-        prev.map((s) => {
-          if (s.id !== targetId) return s;
-          updated = {
-            ...s,
-            name: draft.name,
-            guardian_name: draft.guardian_name,
-            guardian_relation: draft.guardian_relation || undefined,
-            father_name: draft.father_name || undefined,
-            mother_name: draft.mother_name || undefined,
-            mobile: draft.mobile,
-            alternate_mobile: draft.alternate_mobile || undefined,
-            whatsapp_same: draft.whatsapp_same,
-            whatsapp_mobile:
-              !draft.whatsapp_same && draft.whatsapp_mobile
-                ? draft.whatsapp_mobile
-                : undefined,
-            batch_id: draft.batch_id,
-            admitted_on: draft.admitted_on,
-            admission_number: draft.admission_number || undefined,
-            roll_number: draft.roll_number || undefined,
-            photo_url: draft.photo_url || undefined,
-            date_of_birth: draft.date_of_birth || undefined,
-            gender: draft.gender || undefined,
-            previous_school: draft.previous_school || undefined,
-            address: draft.address || undefined,
-            remarks: draft.remarks || undefined,
-            updated_at: nowIso,
-            history: [
-              {
-                id: "evt-" + crypto.randomUUID().slice(0, 6),
-                date: today,
-                action: "Updated",
-                note: "Student details updated.",
-                actor: PROTOTYPE_INSTITUTE.userName,
-              },
-              ...(s.history ?? []),
-            ],
-          };
-          return updated;
-        }),
-      );
-      showToast(`Updated ${draft.name}’s profile.`);
-      return updated;
-    }
-
-    const { code, nextNumber } = nextStudentCode(students, lastNumber);
-    const created: StudentRecord = {
-      id: "proto-stu-" + crypto.randomUUID().slice(0, 8),
-      student_id: code,
-      name: draft.name,
-      guardian_name: draft.guardian_name,
-      guardian_relation: draft.guardian_relation || undefined,
-      father_name: draft.father_name || undefined,
-      mother_name: draft.mother_name || undefined,
-      mobile: draft.mobile,
-      alternate_mobile: draft.alternate_mobile || undefined,
-      whatsapp_same: draft.whatsapp_same,
-      whatsapp_mobile:
-        !draft.whatsapp_same && draft.whatsapp_mobile
-          ? draft.whatsapp_mobile
-          : undefined,
-      batch_id: draft.batch_id,
-      admitted_on: draft.admitted_on,
-      admission_number: draft.admission_number || undefined,
-      roll_number: draft.roll_number || undefined,
-      active: true,
-      photo_url: draft.photo_url || undefined,
-      date_of_birth: draft.date_of_birth || undefined,
-      gender: draft.gender || undefined,
-      previous_school: draft.previous_school || undefined,
-      address: draft.address || undefined,
-      remarks: draft.remarks || undefined,
-      created_at: nowIso,
-      updated_at: nowIso,
-      history: [
-        {
-          id: "evt-" + crypto.randomUUID().slice(0, 6),
-          date: draft.admitted_on,
-          action: "Admitted",
-          note: `Enrolled in ${batchMap.get(draft.batch_id)?.label ?? "batch"}.`,
-          actor: PROTOTYPE_INSTITUTE.userName,
-        },
-      ],
-    };
-    setStudents((prev) => [created, ...prev]);
-    setLastNumber(nextNumber);
-    setPage(1);
-    showToast(`Added ${created.name} (${created.student_id}).`);
-    return created;
+  ): StudentRecord | null {
+    const saved = store.saveStudent(draft, mode, targetId);
+    if (saved && mode === "create") setPage(1);
+    return saved;
   }
 
   function handleBulkImport(drafts: StudentDraft[]): number {
-    const nowIso = new Date().toISOString();
-    let seq = lastNumber;
-    const pool: Pick<StudentRecord, "student_id">[] = [...students];
-    const added: StudentRecord[] = [];
-    for (const draft of drafts) {
-      const next = nextStudentCode(pool, seq);
-      seq = next.nextNumber;
-      const rec: StudentRecord = {
-        id: "proto-imp-" + crypto.randomUUID().slice(0, 8),
-        student_id: next.code,
-        name: draft.name,
-        guardian_name: draft.guardian_name,
-        guardian_relation: draft.guardian_relation || undefined,
-        father_name: draft.father_name || undefined,
-        mother_name: draft.mother_name || undefined,
-        mobile: normalizeMobile(draft.mobile),
-        alternate_mobile: draft.alternate_mobile
-          ? normalizeMobile(draft.alternate_mobile)
-          : undefined,
-        whatsapp_same: true,
-        batch_id: draft.batch_id,
-        admitted_on: draft.admitted_on,
-        admission_number: draft.admission_number || undefined,
-        roll_number: draft.roll_number || undefined,
-        active: true,
-        date_of_birth: draft.date_of_birth || undefined,
-        gender: draft.gender || undefined,
-        previous_school: draft.previous_school || undefined,
-        address: draft.address || undefined,
-        remarks: draft.remarks || undefined,
-        created_at: nowIso,
-        updated_at: nowIso,
-        history: [
-          {
-            id: "evt-" + crypto.randomUUID().slice(0, 6),
-            date: draft.admitted_on,
-            action: "Imported",
-            note: `Imported via CSV preview into ${batchMap.get(draft.batch_id)?.label ?? "batch"}.`,
-            actor: PROTOTYPE_INSTITUTE.userName,
-          },
-        ],
-      };
-      pool.push(rec);
-      added.push(rec);
-    }
-    setStudents((prev) => [...added.reverse(), ...prev]);
-    setLastNumber(seq);
+    const count = store.bulkImportStudents(drafts);
     setPage(1);
-    showToast(`Imported ${added.length} student${added.length === 1 ? "" : "s"}.`);
-    return added.length;
+    return count;
   }
 
   function handleDeactivate(student: StudentRecord, date: string, reason: string) {
-    if (role !== "admin") return;
-    setStudents((prev) =>
-      prev.map((s) =>
-        s.id === student.id
-          ? {
-              ...s,
-              active: false,
-              deactivated_on: date,
-              deactivation_reason: reason,
-              updated_at: new Date().toISOString(),
-              history: [
-                {
-                  id: "evt-" + crypto.randomUUID().slice(0, 6),
-                  date,
-                  action: "Deactivated",
-                  note: reason,
-                  actor: PROTOTYPE_INSTITUTE.userName,
-                },
-                ...(s.history ?? []),
-              ],
-            }
-          : s,
-      ),
-    );
-    showToast(`${student.name} moved to Inactive. History retained.`);
+    store.deactivateStudent(student, date, reason);
   }
 
   function handleReactivate(student: StudentRecord) {
-    if (role !== "admin") return;
-    if (activeCount >= PROTOTYPE_PLAN.studentLimit) {
-      showToast("Plan limit reached. Cannot reactivate right now.");
-      return;
-    }
-    const today = todayInKolkata();
-    setStudents((prev) =>
-      prev.map((s) =>
-        s.id === student.id
-          ? {
-              ...s,
-              active: true,
-              deactivated_on: undefined,
-              deactivation_reason: undefined,
-              updated_at: new Date().toISOString(),
-              history: [
-                {
-                  id: "evt-" + crypto.randomUUID().slice(0, 6),
-                  date: today,
-                  action: "Reactivated",
-                  note: "Returned to active enrollment.",
-                  actor: PROTOTYPE_INSTITUTE.userName,
-                },
-                ...(s.history ?? []),
-              ],
-            }
-          : s,
-      ),
-    );
-    showToast(`${student.name} reactivated.`);
+    store.reactivateStudent(student);
   }
 
   function handleExportCsv() {
@@ -490,21 +294,35 @@ export function StudentManagementPrototype() {
   const canAdmin = role === "admin";
   const atCapacity = seatsAvailable === 0;
   const moreWa = moreStudent ? effectiveWhatsAppNumber(moreStudent) : null;
+  const getReactivationBlock = (student: StudentRecord): string | undefined => {
+    const b = batchRecords.find((x) => x.id === student.batch_id);
+    const c = b ? classRecords.find((x) => x.id === b.class_id) : undefined;
+    const s = b ? store.sessionMap.get(b.session_id) : undefined;
+    const res = checkAdmissionCapacity(b, c, s, students, activeCount, planLimit);
+    return res.ok ? undefined : res.reason;
+  };
+  const profileReactivationBlock =
+    profileStudent && !profileStudent.active
+      ? getReactivationBlock(profileStudent)
+      : undefined;
+  const moreReactivationBlock =
+    moreStudent && !moreStudent.active
+      ? getReactivationBlock(moreStudent)
+      : undefined;
 
   return (
     <StudentShell
+      activeSection="students"
       institute={PROTOTYPE_INSTITUTE}
       role={role}
       onRoleChange={(next) => {
-        setRole(next);
+        store.setRole(next);
         if (next === "accountant") {
           setImportOpen(false);
           setQuickDeactivate(null);
+          setTransferStudentObj(null);
           if (admissionState?.mode === "edit") setAdmissionState(null);
         }
-        showToast(
-          `Viewing as ${next === "admin" ? "Institute Admin" : "Accountant (view & admit only)"}.`,
-        );
       }}
     >
       {/* Page header */}
@@ -514,7 +332,7 @@ export function StudentManagementPrototype() {
           <div className="sm-capacity">
             <span className="sm-capacity-text">
               <strong>
-                {activeCount}/{PROTOTYPE_PLAN.studentLimit}
+                {activeCount}/{planLimit}
               </strong>{" "}
               active students ·{" "}
               <span
@@ -541,7 +359,7 @@ export function StudentManagementPrototype() {
               aria-label="Active student plan capacity"
               aria-valuenow={activeCount}
               aria-valuemin={0}
-              aria-valuemax={PROTOTYPE_PLAN.studentLimit}
+              aria-valuemax={planLimit}
             >
               <span style={{ width: `${capacityPct}%` }} />
             </div>
@@ -581,7 +399,7 @@ export function StudentManagementPrototype() {
             disabled={atCapacity}
             title={
               atCapacity
-                ? `Plan limit (${PROTOTYPE_PLAN.studentLimit} active students) reached`
+                ? `Plan limit (${planLimit} active students) reached`
                 : "Add a new student"
             }
             onClick={(e) => {
@@ -1246,7 +1064,8 @@ export function StudentManagementPrototype() {
               {canAdmin && !moreStudent.active && (
                 <button
                   type="button"
-                  disabled={atCapacity}
+                  disabled={Boolean(moreReactivationBlock)}
+                  title={moreReactivationBlock}
                   onClick={() => {
                     const s = moreStudent;
                     setMoreStudent(null);
@@ -1282,7 +1101,7 @@ export function StudentManagementPrototype() {
             <p>
               Record ({quickDeactivate.student_id}) is retained for history.
               Active seats drop from {activeCount} to {activeCount - 1} of{" "}
-              {PROTOTYPE_PLAN.studentLimit}.
+              {planLimit}.
             </p>
             <div className="sm-field sm-confirm-field">
               <label htmlFor="q-reason">Reason</label>
@@ -1339,10 +1158,13 @@ export function StudentManagementPrototype() {
             admissionState.mode === "edit" ? admissionState.student : undefined
           }
           institutePrefix={PROTOTYPE_INSTITUTE.codePrefix}
-          batches={PROTOTYPE_BATCHES}
+          batches={batchOptions}
+          classRecords={classRecords}
+          batchRecords={batchRecords}
+          sessionRecords={store.sessions}
           existingStudents={students}
           activeCount={activeCount}
-          planLimit={PROTOTYPE_PLAN.studentLimit}
+          planLimit={planLimit}
           onSave={handleSaveStudent}
           onClose={() => {
             setAdmissionState(null);
@@ -1360,15 +1182,17 @@ export function StudentManagementPrototype() {
           institutePrefix={PROTOTYPE_INSTITUTE.codePrefix}
           role={role}
           activeCount={activeCount}
-          planLimit={PROTOTYPE_PLAN.studentLimit}
+          planLimit={planLimit}
+          reactivationBlockReason={profileReactivationBlock}
           initialSection={profileState?.section ?? "overview"}
-          suspended={Boolean(printStudent)}
+          suspended={Boolean(printStudent || transferStudentObj)}
           onEdit={(s) => {
             setProfileState(null);
             setAdmissionState({ mode: "edit", student: s });
           }}
           onDeactivate={handleDeactivate}
           onReactivate={handleReactivate}
+          onTransfer={(s) => setTransferStudentObj(s)}
           onPrint={(s) => setPrintStudent(s)}
           onSelectStudent={(s) =>
             setProfileState({ id: s.id, section: "overview" })
@@ -1380,13 +1204,27 @@ export function StudentManagementPrototype() {
         />
       )}
 
+      {transferStudentObj && (
+        <TransferDialog
+          student={transferStudentObj}
+          classes={classRecords}
+          batches={batchRecords}
+          sessions={store.sessions}
+          students={students}
+          onConfirm={store.transferStudent}
+          onClose={() => setTransferStudentObj(null)}
+        />
+      )}
+
       {/* Bulk CSV Import Preview */}
       {importOpen && canAdmin && (
         <BulkImportDialog
-          batches={PROTOTYPE_BATCHES}
+          batches={eligibleImportBatches}
+          batchRecords={batchRecords}
+          classRecords={classRecords}
           existingStudents={students}
           activeCount={activeCount}
-          planLimit={PROTOTYPE_PLAN.studentLimit}
+          planLimit={planLimit}
           onImport={handleBulkImport}
           onClose={() => {
             setImportOpen(false);

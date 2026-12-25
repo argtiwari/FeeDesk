@@ -24,9 +24,16 @@ import {
   type StudentDraft,
   type StudentRecord,
 } from "@/lib/student-types";
+import {
+  checkBulkBatchCapacity,
+  type BatchRecord,
+  type ClassProgram,
+} from "@/lib/classes-types";
 
 type Props = {
   batches: BatchOption[];
+  batchRecords?: BatchRecord[];
+  classRecords?: ClassProgram[];
   existingStudents: StudentRecord[];
   activeCount: number;
   planLimit: number;
@@ -48,6 +55,8 @@ function downloadCsv(filename: string, content: string) {
 
 export function BulkImportDialog({
   batches,
+  batchRecords,
+  classRecords,
   existingStudents,
   activeCount,
   planLimit,
@@ -141,11 +150,25 @@ export function BulkImportDialog({
   );
   const seatsLeft = Math.max(0, planLimit - activeCount);
   const projectedTotal = activeCount + readyRows.length;
-  const exceedsCapacity = projectedTotal > planLimit;
+  const capacityCheck = useMemo(
+    () =>
+      checkBulkBatchCapacity(
+        readyRows.map((r) => r.draft.batch_id),
+        batchRecords ?? [],
+        classRecords ?? [],
+        existingStudents,
+        activeCount,
+        planLimit,
+      ),
+    [readyRows, batchRecords, classRecords, existingStudents, activeCount, planLimit],
+  );
+  const exceedsCapacity = capacityCheck.exceedsPlanLimit;
+  const hasBatchOverflow = capacityCheck.batchOverflows.length > 0;
   const needsPartialAck = errorRows.length > 0;
   const canConfirmImport =
     readyRows.length > 0 &&
     !exceedsCapacity &&
+    !hasBatchOverflow &&
     (!needsPartialAck || acknowledgePartial);
 
   const visibleRows = validated.filter((r) => {
@@ -447,11 +470,29 @@ export function BulkImportDialog({
                   </strong>
                   <p>
                     {exceedsCapacity
-                      ? `Exceeds plan limit by ${projectedTotal - planLimit} seat(s). Only ${seatsLeft} place(s) are currently available.`
-                      : `${planLimit - projectedTotal} place(s) will remain available after import.`}
+                      ? `Exceeds institute plan limit by ${projectedTotal - planLimit} seat(s). Only ${seatsLeft} place(s) are currently available.`
+                      : `${planLimit - projectedTotal} institute plan place(s) will remain available after import.`}
                   </p>
                 </div>
               </div>
+
+              {hasBatchOverflow && (
+                <div className="sm-banner sm-banner--danger" role="alert">
+                  <AlertTriangle size={18} />
+                  <div>
+                    <strong>Batch capacity exceeded</strong>
+                    <p>
+                      {capacityCheck.batchOverflows
+                        .map(
+                          (o) =>
+                            `${o.batchLabel}: ${o.current} enrolled + ${o.adding} importing = ${o.current + o.adding}/${o.capacity} (over by ${o.overflow})`,
+                        )
+                        .join(" · ")}
+                      . Increase batch capacity or reassign rows before importing.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {needsPartialAck && (
                 <div className="sm-banner sm-banner--warning" role="alert">
