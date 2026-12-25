@@ -21,6 +21,7 @@ export async function loadWorkspace(
   db: SupabaseClient,
   userId: string,
   signal: AbortSignal,
+  email: string,
 ) {
   // An admin can also see other memberships. Always constrain by verified UID.
   const result = await db
@@ -63,6 +64,19 @@ export async function loadWorkspace(
     ];
   });
   if (!profile.data || !offices.length) return null;
-  return { name: String(profile.data.display_name), offices };
+  return { userId, email, name: String(profile.data.display_name), offices };
 }
 export type Workspace = NonNullable<Awaited<ReturnType<typeof loadWorkspace>>>;
+
+// Recovery and reauthentication must never replace the workspace session.
+export function temporaryAuth() {
+  if (!url || !key || typeof window === "undefined") return null;
+  return createClient(url, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      storageKey: "mfd-temporary-" + crypto.randomUUID(),
+    },
+  }).auth;
+}

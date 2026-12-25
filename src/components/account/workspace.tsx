@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -10,12 +10,14 @@ import {
   ChartColumn,
   ChevronDown,
   LogOut,
-  School,
+  Settings as Gear,
   ArrowLeft,
   ShieldCheck,
 } from "lucide-react";
 import type { Workspace } from "@/lib/supabase";
 
+import Settings from "./settings";
+import { Logo, useLogo } from "./branding";
 const sections = [
   { title: "Dashboard", icon: LayoutDashboard, description: "" },
   {
@@ -28,11 +30,13 @@ const sections = [
     icon: ChartColumn,
     description: "Reporting isn’t available yet.",
   },
+
   {
     title: "Classes",
     icon: Layers,
     description: "Class management isn’t available yet.",
   },
+  { title: "Settings", icon: Gear, description: "" },
 ];
 export default function WorkspaceView({
   workspace,
@@ -45,25 +49,48 @@ export default function WorkspaceView({
   const [page, go] = useState(0);
   const [menu, open] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const office = workspace.offices[choice];
+  const [dirty, mark] = useState(false);
+  const [profileName, setName] = useState(workspace.name);
+  const [names, rename] = useState<Record<string, string>>({});
+  const selected = workspace.offices[choice];
+  const office = { ...selected, name: names[selected.id] ?? selected.name };
+  const logo = useLogo(office.id);
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  function leave() {
+    if (dirty && !window.confirm("Discard unsaved changes?")) return false;
+    mark(false);
+    return true;
+  }
   const role = office.admin ? "Institute Admin" : "Accountant";
-  const links = sections
-    .slice(0, office.admin ? 4 : 3)
-    .map(({ title, icon: Icon }, index) => (
-      <a
-        key={title}
-        href="#workspace"
-        aria-current={page === index ? "page" : undefined}
-        onClick={() => {
-          go(index);
-          open(false);
-        }}
-      >
-        <Icon size={21} />
-        {title}
-      </a>
-    ));
-  const { title, description, icon: Icon } = sections[page];
+  const available = sections.filter(
+    (item) => office.admin || item.title !== "Classes",
+  );
+  const links = available.map(({ title, icon: Icon }, index) => (
+    <a
+      key={title}
+      href="#workspace"
+      aria-current={page === index ? "page" : undefined}
+      onClick={(e) => {
+        e.preventDefault();
+        if (index === page || !leave()) return;
+        go(index);
+        document.getElementById("workspace")?.scrollIntoView();
+        open(false);
+      }}
+    >
+      <Icon size={21} />
+      {title}
+    </a>
+  ));
+  const { title, description, icon: Icon } = available[page];
   return (
     <div className="app real">
       <aside>
@@ -72,16 +99,20 @@ export default function WorkspaceView({
           MyFeeDesk
         </div>
         <nav aria-label="Workspace">{links}</nav>
-        <Link href="/" className="collapse-btn mb-4">
+        <Link
+          onClick={(e) => {
+            if (!leave()) e.preventDefault();
+          }}
+          href="/"
+          className="collapse-btn mb-4"
+        >
           <ArrowLeft size={18} />
           Back to website
         </Link>
       </aside>
       <div className="workspace flex-1">
         <header>
-          <span className="office-icon">
-            <School size={23} />
-          </span>
+          <Logo name={office.name} url={logo.url} />
           <strong>{office.name}</strong>
           <div
             className="account-menu"
@@ -105,17 +136,17 @@ export default function WorkspaceView({
               }}
             >
               <span className="avatar">
-                {Array.from(workspace.name.trim())[0]?.toUpperCase()}
+                {Array.from(profileName.trim())[0]?.toUpperCase()}
               </span>
               <span>
-                {workspace.name}
+                {profileName}
                 <small>{role}</small>
               </span>
               <ChevronDown size={17} />
             </button>
             {menu && (
               <div className="account-options panel">
-                <strong>{workspace.name}</strong>
+                <strong>{profileName}</strong>
                 <small>{role}</small>
                 {workspace.offices.length > 1 && (
                   <label>
@@ -123,6 +154,7 @@ export default function WorkspaceView({
                     <select
                       value={choice}
                       onChange={(e) => {
+                        if (!leave()) return;
                         go(0);
                         choose(Number(e.target.value));
                         open(false);
@@ -130,19 +162,26 @@ export default function WorkspaceView({
                     >
                       {workspace.offices.map((item, i) => (
                         <option value={i} key={item.id}>
-                          {item.name}
+                          {names[item.id] ?? item.name}
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
-                <Link href="/">
+                <Link
+                  onClick={(e) => {
+                    if (!leave()) e.preventDefault();
+                  }}
+                  href="/"
+                >
                   <ArrowLeft size={18} />
                   Back to website
                 </Link>
                 <button
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={logout}
+                  onClick={() => {
+                    if (leave()) logout();
+                  }}
                 >
                   <LogOut size={18} />
                   Sign out
@@ -153,11 +192,25 @@ export default function WorkspaceView({
         </header>
         <main id="workspace" tabIndex={-1}>
           <h1 className="pagehead">{title}</h1>
-          {page === 0 ? (
+          {title === "Settings" ? (
+            <Settings
+              key={office.id}
+              office={office}
+              role={role}
+              userId={workspace.userId}
+              email={workspace.email}
+              name={profileName}
+              setName={setName}
+              rename={(name) => rename({ ...names, [office.id]: name })}
+              dirty={dirty}
+              mark={mark}
+              logo={logo}
+            />
+          ) : page === 0 ? (
             <>
               <section className="panel welcome-panel">
                 <div>
-                  <h2>Welcome, {workspace.name}</h2>
+                  <h2>Welcome, {profileName}</h2>
                   <p>You’re signed in to your institute workspace.</p>
                 </div>
                 <dl>

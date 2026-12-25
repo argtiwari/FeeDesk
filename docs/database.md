@@ -7,15 +7,15 @@ The website and demo continue to use static data. Only the SQL migrations in `su
 | Table                   | Relationship and policy                                                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | institute_applications  | One per confirmed applicant. Own status only. See [manual provisioning](onboarding.md).                                                       |
-| profiles                | One per Auth user, keyed by auth.users.id. Authenticated users can read only themselves.                                                      |
-| institutes              | Root of each tenant. Only active members can read their institute.                                                                            |
+| profiles                | One per Auth user, keyed by auth.users.id. Users can read their own profile and edit only their name and mobile.                              |
+| institutes              | Root of each tenant. Active members can read. Active admins with a current term can update settings.                                          |
 | institute_memberships   | One role per institute and profile. Admins see the roster. Accountants see their own active membership.                                       |
 | subscription_plans      | Shared read-only catalog for authenticated users. Change through reviewed migrations.                                                         |
 | institute_subscriptions | One current plan per institute. Active members can read it.                                                                                   |
 | academic_sessions       | Dated terms owned by an institute.                                                                                                            |
 | batches                 | Each belongs to one session in the same institute.                                                                                            |
 | students                | Each belongs to a batch in the same institute. The UUID and case-insensitive institute student code stay fixed. Deactivate to retain history. |
-| audit_logs              | Admins read their institute's events. Only triggers append records.                                                                           |
+| audit_logs              | Admins read their institute's events. Triggers and the privileged logo audit function append records.                                         |
 
 Active admins can insert and edit sessions, batches and students. Active accountants can read these three tables and admit active students. They cannot edit or deactivate students, manage sessions or batches, or change memberships or subscriptions. Neither can delete records or change tenant keys. The private membership helper uses auth.uid() and the live membership row. Suspension removes tenant access on subsequent requests. The catalog and the caller's own profile remain independent of membership.
 
@@ -107,3 +107,5 @@ Record the deployed migration commit and table counts alongside the export. The 
 ## Hosted access checks
 
 Use the [Phase 02C staging procedure](../supabase/verification/README.md) after separate approval. The existing local database tests remain responsible for concurrency and expiry regression coverage.
+
+See [account settings](account-settings.md) for profile backfill, private Storage, logo audit and aggregate subscription access.

@@ -67,3 +67,9 @@
 - [x] Test onboarding in disposable PostgreSQL and with simulated Auth.
 - [x] PR #8 merged at `650dfdf`. The owner verified real registration, email confirmation, pending approval, manual SQL approval and authenticated dashboard access in hosted staging.
 - Production registration stays disabled. Production migration and email setup require separate approval.
+
+## Phase 03C — Account security, profile and institute settings
+
+- [x] Start from merged PR #9. Add recovery and password management, profile and institute details, branding and plan usage.
+- [x] Prepare migration 00400 and the private logo Edge Function. Validate locally with PostgreSQL and simulated services.
+- [ ] Review [staging instructions](docs/account-settings.md) before hosted migration, function deployment, email configuration and verification. Keep production registration disabled. Signature images are deferred.

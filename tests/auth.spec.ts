@@ -1,3 +1,4 @@
+import { checkedPng } from "../supabase/functions/institute-logo";
 import { expect, test, type Page } from "@playwright/test";
 
 const fixture = "https://myfeedeskfixtureonly.supabase.co";
@@ -5,6 +6,7 @@ const configured = process.env.NEXT_PUBLIC_SUPABASE_URL === fixture;
 const user = {
   id: "05b8fbf5-d40b-49c1-a8c2-554dd5c4e902",
   email: "staff@example.com",
+  email_confirmed_at: "2026-12-01T00:00:00Z",
   user_metadata: { role: "admin" },
 };
 const institute = {
@@ -15,6 +17,17 @@ const institute = {
 async function mock(page: Page) {
   const scenario = {
     role: "admin",
+    verified: false,
+    updates: 0,
+    globalLogout: false,
+    logoWrites: 0,
+    profile: { display_name: "Anika Shah", mobile: "9876543210" },
+    details: {
+      ...institute,
+      institute_type: "Sports Academy",
+      region: "Bihar",
+      city: "Jamui",
+    },
     refreshes: 0,
     valid: true,
     logins: 0,
@@ -37,7 +50,7 @@ async function mock(page: Page) {
         headers: {
           "access-control-allow-origin": "*",
           "access-control-allow-headers": "*",
-          "access-control-allow-methods": "GET,POST,OPTIONS",
+          "access-control-allow-methods": "GET,POST,OPTIONS,PUT,PATCH,DELETE",
         },
       });
     if (request.method() === "OPTIONS") return send({});
@@ -57,6 +70,28 @@ async function mock(page: Page) {
       case "/auth/v1/resend":
         scenario.resends++;
         return send({});
+      case "/auth/v1/recover":
+        expect(url.searchParams.get("redirect_to")).toBe(
+          "http://127.0.0.1:4173/reset-password/",
+        );
+        return page.viewportSize()!.width === 390
+          ? send({ message: "private delivery error" }, 500)
+          : send({});
+      case "/auth/v1/verify":
+        if (
+          scenario.verified ||
+          request.postDataJSON().token_hash !== "simulated" ||
+          request.postDataJSON().type !== "recovery"
+        )
+          return send({ message: "expired" }, 403);
+        scenario.verified = true;
+        return send({
+          user,
+          access_token: "reset-access",
+          refresh_token: "reset-refresh",
+          expires_in: 3600,
+          token_type: "bearer",
+        });
       case "/auth/v1/token":
         if (url.searchParams.get("grant_type") === "refresh_token")
           scenario.refreshes++;
@@ -74,10 +109,16 @@ async function mock(page: Page) {
           token_type: "bearer",
         });
       case "/auth/v1/user":
+        if (request.method() === "PUT") {
+          scenario.updates++;
+          expect(request.postDataJSON().password).toBeTruthy();
+        }
         return scenario.expired
           ? send({ message: "invalid token" }, 401)
           : send(user);
       case "/auth/v1/logout":
+        if (url.searchParams.get("scope") === "global")
+          scenario.globalLogout = true;
         return send({});
       case "/rest/v1/institute_memberships":
         if (
@@ -95,10 +136,50 @@ async function mock(page: Page) {
           scenario.applications ? [{ institute_name: institute.name }] : [],
         );
       case "/rest/v1/profiles":
-        return send([{ display_name: "Anika Shah" }]);
+        if (request.method() === "PATCH") {
+          expect(url.searchParams.get("id")).toBe("eq." + user.id);
+          Object.assign(scenario.profile, request.postDataJSON());
+        }
+        return send(
+          url.searchParams.get("select") === "display_name"
+            ? [scenario.profile]
+            : scenario.profile,
+        );
+      case "/rest/v1/rpc/plan_usage":
+        expect(request.postDataJSON().tenant).toBe(institute.id);
+        return send({
+          plan: "starter",
+          status: "active",
+          interval: "yearly",
+          expires: "2027-10-22T20:00:00Z",
+          students: 34,
+          student_limit: 250,
+          admins: 1,
+          admin_limit: 1,
+          accountants: 0,
+          accountant_limit: 1,
+        });
+      case "/functions/v1/institute-logo":
+        expect(url.searchParams.get("tenant")).toBe(institute.id);
+        if (request.method() === "POST") {
+          const bytes = request.postDataBuffer()!;
+          await checkedPng(new Blob([new Uint8Array(bytes)]).stream());
+          expect(bytes.readUInt32BE(16)).toBe(512);
+          expect(bytes.readUInt32BE(20)).toBe(256);
+        }
+        scenario.logoWrites++;
+        return send({ ok: true });
+      case "/storage/v1/object/institute-logos/" + institute.id + "/logo.png":
+        return send({ message: "Object not found" }, 404);
       case "/rest/v1/institutes":
         scenario.institutes++;
-        return send([institute]);
+        if (request.method() === "PATCH")
+          Object.assign(scenario.details, request.postDataJSON());
+        return send(
+          url.searchParams.get("select") === "id,name"
+            ? [institute]
+            : scenario.details,
+        );
       default:
         return route.abort();
     }
@@ -382,5 +463,173 @@ if (configured && process.env.NEXT_PUBLIC_REGISTRATION_ENABLED === "true") {
       page.getByRole("button", { name: /Resend email in/ }),
     ).toBeDisabled();
     expect(scenario.resends).toBe(1);
+  });
+}
+
+async function screenshot(page: Page, name: string) {
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - innerWidth,
+    ),
+  ).toBe(0);
+  if (process.env.SETTINGS_SHOTS)
+    await page.screenshot({
+      path:
+        process.env.SETTINGS_SHOTS +
+        "/" +
+        name +
+        "-" +
+        page.viewportSize()!.width +
+        ".png",
+      fullPage: true,
+    });
+}
+async function openSettings(page: Page) {
+  const scenario = await mock(page);
+  await page.goto("/login/");
+  await submit(page);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  return scenario;
+}
+async function panel(page: Page, name: string) {
+  const back = page.getByText("All settings", { exact: true });
+  if (await back.isVisible()) await back.click();
+  await page.getByRole("button", { name, exact: true }).click();
+}
+if (configured) {
+  test("settings profile, admin details, branding and live limits", async ({
+    page,
+    viewport,
+  }) => {
+    const scenario = await openSettings(page);
+    const mobile = viewport!.width < 768;
+    if (mobile) {
+      await expect(
+        page.getByRole("button", { name: "My Profile" }),
+      ).toBeVisible();
+      await screenshot(page, "settings");
+      await panel(page, "My Profile");
+    }
+    await expect(page.getByText(user.email)).toBeVisible();
+    await screenshot(page, mobile ? "profile" : "settings");
+    await page.getByText("Edit profile").click();
+    await page.getByLabel("Mobile number").fill("123");
+    await page.getByText("Save changes").click();
+    await expect(page.locator("input:invalid")).toHaveCount(1);
+    await page.getByLabel("Mobile number").fill("9988776655");
+    page.once("dialog", (d) => d.dismiss());
+    await page.getByRole("link", { name: "Dashboard" }).click();
+    await expect(page.getByText("Save changes")).toBeVisible();
+    await page.getByText("Save changes").click();
+    await expect(page.getByText("Changes saved.")).toBeVisible();
+    expect(scenario.profile.mobile).toBe("9988776655");
+    await panel(page, "Institute Details");
+    await page.getByText("Edit institute").click();
+    await expect(page.getByLabel("City")).toHaveValue("Jamui");
+    await page.getByLabel("City").fill("Patna");
+    await page.getByText("Save changes").click();
+    await expect(page.getByText("Changes saved.")).toBeVisible();
+    expect(scenario.details.city).toBe("Patna");
+    await panel(page, "Plan & Usage");
+    await expect(page.getByText("34 / 250")).toBeVisible();
+    await screenshot(page, "usage");
+    await panel(page, "Branding");
+    const input = page.locator("input[type=file]");
+    await expect(input).toBeEnabled();
+    await input.setInputFiles({
+      name: "fake.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("not a picture"),
+    });
+    await expect(page.locator(".branding [role=alert]")).toBeVisible();
+    const logo = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 1024;
+      c.height = 512;
+      return c.toDataURL("image/jpeg").split(",")[1];
+    });
+    await input.setInputFiles({
+      name: "logo.jpg",
+      mimeType: "image/jpeg",
+      buffer: Buffer.from(logo, "base64"),
+    });
+    await page.getByText("Save logo").click();
+    await expect(page.locator("header img.org-logo")).toBeVisible();
+    await page.getByText("Remove logo").click();
+    await page.getByText("Confirm removal").click();
+    await expect(page.getByText("Logo removed.")).toBeVisible();
+    expect(scenario.logoWrites).toBe(2);
+    scenario.role = "accountant";
+    await page.reload();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await panel(page, "Institute Details");
+    await expect(
+      page.getByText(/Only an institute admin can edit/),
+    ).toBeVisible();
+    await expect(page.getByText("Edit institute")).toHaveCount(0);
+    await panel(page, "Branding");
+    await expect(input).toHaveCount(0);
+    await panel(page, "Security");
+    page.once("dialog", (d) => d.accept());
+    await page.getByText("Sign out on all devices").click();
+    await expect(page).toHaveURL(/\/login\/$/);
+    expect(scenario.globalLogout).toBe(true);
+  });
+  test("settings password requires reauthentication", async ({ page }) => {
+    const scenario = await openSettings(page);
+    await panel(page, "Security");
+    await page.locator("#current").fill("old-fixture");
+    await page.locator("#password").fill("new-fixture");
+    await page.locator("#repeat").fill("new-fixture");
+    scenario.valid = false;
+    await page.getByRole("button", { name: "Change password" }).click();
+    await expect(page.locator("form [role=alert]")).toBeVisible();
+    expect(scenario.updates).toBe(0);
+    scenario.valid = true;
+    await page.getByRole("button", { name: "Change password" }).click();
+    await expect(page).toHaveURL(/\/login\/$/);
+    expect(scenario.updates).toBe(1);
+    expect(scenario.globalLogout).toBe(true);
+  });
+  test("recovery request, one-time confirmation and invalid links", async ({
+    page,
+  }) => {
+    const scenario = await mock(page);
+    await page.goto("/login/");
+    await page.getByText("Forgot password?").click();
+    await expect(page.getByText("Send reset link")).toBeVisible();
+    await screenshot(page, "forgot");
+    await page.getByLabel("Email address").fill(user.email);
+    await page.getByText("Send reset link").click();
+    await expect(page.getByText(/If an account matches/)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Resend in/ }),
+    ).toBeDisabled();
+    await page.goto("/reset-password/#error=expired");
+    await expect(page.getByText("Link unavailable")).toBeVisible();
+    const verify = async () => {
+      await page.goto("/forgot-password/");
+      await page.goto("/reset-password/#token_hash=simulated");
+      await page.getByText("Continue", { exact: true }).click();
+      await expect(page).toHaveURL(/\/reset-password\/$/);
+    };
+    await verify();
+    await expect(page.locator("#password")).toBeVisible();
+    await screenshot(page, "reset");
+    await page.locator("#password").fill("reset-fixture");
+    await page.locator("#repeat").fill("different");
+    await page.getByText("Reset password", { exact: true }).click();
+    await expect(page.getByText(/don’t match/)).toBeVisible();
+    await page.locator("#repeat").fill("reset-fixture");
+    await page.getByText("Reset password", { exact: true }).click();
+    await expect(page.getByText("Password updated")).toBeVisible();
+    expect(scenario.globalLogout).toBe(true);
+    expect(
+      await page.evaluate(() => JSON.stringify(localStorage)),
+    ).not.toContain("reset-access");
+    await verify();
+    await expect(page.getByText("Link unavailable")).toBeVisible();
+    expect(scenario.updates).toBe(1);
   });
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## Phase 03C — Account security and settings (unreleased)
+
+- Added recovery, reauthenticated password changes, global sign-out and personal settings.
+- Added admin institute details, private logos and authorized subscription usage. Signature images remain deferred.
+
 ## Phase 03B — Institute onboarding
 
 - Added opt-in registration, PKCE email verification, pending review and atomic manual approval on the Free plan.

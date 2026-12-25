@@ -64,4 +64,4 @@ race approval "" \
    from institute_applications a join institute_memberships m using(institute_id,user_id)
    join institute_subscriptions s using(institute_id) join subscription_plans p on p.code=s.plan_code
    join audit_logs l using(institute_id) where l.operation='APPROVE' and m.role='admin'
-   and m.status='active' and s.plan_code='free' and p.student_limit=49 and a.approved_at is not null"
+   and m.status='active' and s.plan_code='free' and p.student_limit=49 and a.approved_at is not null and exists(select from profiles where id=a.user_id and mobile='9876543210') and exists(select from institutes where id=a.institute_id and city='Jamui')"

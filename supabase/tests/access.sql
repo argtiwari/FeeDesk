@@ -164,6 +164,7 @@ insert into students(institute_id,name,guardian_name,mobile,batch_id)
   select id,'Accountant admission','Guardian','0000000000',id from batches;
 select pg_temp.expect((select student_id='STU-0003' from students where name='Accountant admission'),
   'accountant admission skips inactive and imported codes');
+\ir settings.sql
 with changed as (update students set name='Edit' returning id)
   select pg_temp.expect(count(*)=0,'accountant edit denied') from changed;
 select pg_temp.reject($q$insert into students(institute_id,name,guardian_name,mobile,batch_id)
