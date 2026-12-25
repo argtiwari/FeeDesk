@@ -68,7 +68,7 @@ export async function loadWorkspace(
 }
 export type Workspace = NonNullable<Awaited<ReturnType<typeof loadWorkspace>>>;
 
-// Recovery and reauthentication must never replace the workspace session.
+// Reauthentication must never replace the workspace session.
 export function temporaryAuth() {
   if (!url || !key || typeof window === "undefined") return null;
   return createClient(url, key, {

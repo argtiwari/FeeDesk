@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { checkedPng } from "../supabase/functions/institute-logo";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -18,6 +19,9 @@ async function mock(page: Page) {
   const scenario = {
     role: "admin",
     verified: false,
+    challenge: "",
+    exchanges: 0,
+    deliveryError: false,
     updates: 0,
     globalLogout: false,
     logoWrites: 0,
@@ -74,7 +78,9 @@ async function mock(page: Page) {
         expect(url.searchParams.get("redirect_to")).toBe(
           "http://127.0.0.1:4173/reset-password/",
         );
-        return page.viewportSize()!.width === 390
+        scenario.challenge = request.postDataJSON().code_challenge;
+        expect(request.postDataJSON().code_challenge_method).toBe("s256");
+        return scenario.deliveryError
           ? send({ message: "private delivery error" }, 500)
           : send({});
       case "/auth/v1/verify":
@@ -93,6 +99,27 @@ async function mock(page: Page) {
           token_type: "bearer",
         });
       case "/auth/v1/token":
+        if (
+          url.searchParams.get("grant_type") === "pkce" &&
+          scenario.challenge
+        ) {
+          scenario.exchanges++;
+          const body = request.postDataJSON();
+          const matches =
+            createHash("sha256")
+              .update(body.code_verifier)
+              .digest("base64url") === scenario.challenge;
+          if (!matches || body.auth_code !== "valid-code" || scenario.verified)
+            return send({ message: "invalid" }, 400);
+          scenario.verified = true;
+          return send({
+            user,
+            access_token: "reset-access",
+            refresh_token: "reset-refresh",
+            expires_in: 3600,
+            token_type: "bearer",
+          });
+        }
         if (url.searchParams.get("grant_type") === "refresh_token")
           scenario.refreshes++;
         else scenario.logins++;
@@ -597,6 +624,7 @@ if (configured) {
   }) => {
     const scenario = await mock(page);
     await page.goto("/login/");
+    scenario.deliveryError = page.viewportSize()!.width === 390;
     await page.getByText("Forgot password?").click();
     await expect(page.getByText("Send reset link")).toBeVisible();
     await screenshot(page, "forgot");
@@ -631,5 +659,80 @@ if (configured) {
     await verify();
     await expect(page.getByText("Link unavailable")).toBeVisible();
     expect(scenario.updates).toBe(1);
+  });
+}
+
+if (configured) {
+  test("PKCE recovery crosses tabs without replacing a workspace session", async ({
+    page,
+    context,
+  }) => {
+    const scenario = await mock(page);
+    await page.goto("/login/");
+    await submit(page);
+    await expect(
+      page.getByRole("heading", { name: "Dashboard" }),
+    ).toBeVisible();
+    const snapshot = () =>
+      page.evaluate(() => JSON.stringify(Object.entries(localStorage).sort()));
+    const before = await snapshot();
+    await page.goto("/forgot-password/");
+    await page.getByLabel("Email address").fill(user.email);
+    await page.getByText("Send reset link").click();
+    await expect(page.getByText(/If an account matches/)).toBeVisible();
+    expect(Boolean(scenario.challenge)).toBe(true);
+    const tab = await context.newPage();
+    const callback = await mock(tab);
+    callback.challenge = scenario.challenge;
+    await tab.goto("/reset-password/?code=valid-code&next=https://example.org");
+    await expect(tab.getByText("Link unavailable")).toBeVisible();
+    await expect(tab).toHaveURL(/\/reset-password\/$/);
+    await tab.goto("/reset-password/?code=valid-code");
+    await tab.getByText("Continue", { exact: true }).click();
+    await expect(tab.getByLabel("New password", { exact: true })).toBeVisible();
+    await expect(tab).toHaveURL(/\/reset-password\/$/);
+    expect((await snapshot()) === before).toBe(true);
+    await tab.locator("#password").fill("reset-fixture");
+    await tab.locator("#repeat").fill("reset-fixture");
+    await tab.getByText("Reset password", { exact: true }).click();
+    await expect(tab.getByText("Password updated")).toBeVisible();
+    expect(callback.updates).toBe(1);
+    await tab.goto("/reset-password/?code=valid-code");
+    await tab.getByText("Continue", { exact: true }).click();
+    await expect(tab.getByText("Link unavailable")).toBeVisible();
+    expect(callback.exchanges).toBe(1);
+  });
+  test("PKCE rejects ambiguous callbacks and expired codes", async ({
+    page,
+  }) => {
+    const scenario = await mock(page);
+    await page.goto("/forgot-password/");
+    await page.getByLabel("Email address").fill(user.email);
+    await page.getByText("Send reset link").click();
+    await expect(page.getByText(/If an account matches/)).toBeVisible();
+    for (const bad of [
+      "?code=a&code=b",
+      "?code=a#token_hash=simulated",
+      "?error=expired&code=a",
+      "#access_token=test",
+    ]) {
+      await page.goto("/reset-password/" + bad);
+      await expect(page.getByText("Link unavailable")).toBeVisible();
+      await expect(page).toHaveURL(/\/reset-password\/$/);
+    }
+    await page.goto("/reset-password/?code=expired");
+    await page.getByText("Continue", { exact: true }).click();
+    await expect(page.getByText("Link unavailable")).toBeVisible();
+    expect(scenario.exchanges).toBe(1);
+    expect(scenario.updates).toBe(0);
+    await page.goto("/forgot-password/");
+    await page.getByLabel("Email address").fill(user.email);
+    await page.getByText("Send reset link").click();
+    await expect(page.getByText(/If an account matches/)).toBeVisible();
+    await page.clock.setFixedTime(new Date(Date.now() + 61 * 60 * 1000));
+    await page.goto("/reset-password/?code=valid-code");
+    await page.getByText("Continue", { exact: true }).click();
+    await expect(page.getByText("Link unavailable")).toBeVisible();
+    expect(scenario.exchanges).toBe(1);
   });
 }

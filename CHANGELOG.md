@@ -2,6 +2,7 @@
 
 ## Phase 03C — Account security and settings (unreleased)
 
+- Support the default Supabase recovery email with PKCE across tabs and retain optional token hash recovery.
 - Added recovery, reauthenticated password changes, global sign-out and personal settings.
 - Added admin institute details, private logos and authorized subscription usage. Signature images remain deferred.
 

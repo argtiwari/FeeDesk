@@ -3,7 +3,11 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { KeyRound, MailCheck, ShieldCheck } from "lucide-react";
-import { temporaryAuth } from "@/lib/supabase";
+import {
+  recoveryClient,
+  readRecoveryLink,
+  type RecoveryLink,
+} from "@/lib/recovery";
 import Passwords from "./passwords";
 import Story from "./story";
 
@@ -21,32 +25,39 @@ export default function Recovery({ reset }: { reset: boolean }) {
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [failed, fail] = useState(false);
-  const auth = useRef<ReturnType<typeof temporaryAuth>>(null);
-  const [verified, allow] = useState<ReturnType<typeof temporaryAuth>>(null);
-  const hash = useRef("");
+  const client = useRef<ReturnType<typeof recoveryClient>>(null);
+  const [verified, allow] =
+    useState<NonNullable<ReturnType<typeof recoveryClient>>["auth"]>();
+  const link = useRef<RecoveryLink | null>(null);
   useEffect(() => {
-    if (!auth.current) {
-      auth.current = temporaryAuth();
+    if (!client.current) {
       if (reset) {
-        hash.current =
-          new URLSearchParams(location.hash.slice(1)).get("token_hash") ?? "";
+        link.current = readRecoveryLink(new URL(location.href));
         history.replaceState(null, "", "/reset-password/");
       }
+      client.current = recoveryClient();
     }
     const timer = setTimeout(
       () =>
         setState(
-          !auth.current
+          !client.current
             ? "off"
             : !reset
               ? "request"
-              : hash.current
+              : link.current
                 ? "confirm"
                 : "invalid",
         ),
       0,
     );
-    return () => clearTimeout(timer);
+    // A fragment-only navigation can reuse this document. Start a clean
+    // recovery client instead of retaining a previously verified session.
+    const restart = () => location.reload();
+    if (reset) window.addEventListener("hashchange", restart);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("hashchange", restart);
+    };
   }, [reset]);
   useEffect(() => {
     if (seconds === 0) return;
@@ -55,11 +66,11 @@ export default function Recovery({ reset }: { reset: boolean }) {
   }, [seconds]);
   async function send(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!auth.current || busy || seconds) return;
+    if (!client.current || busy || seconds) return;
     setBusy(true);
     fail(false);
     try {
-      const { error } = await auth.current.resetPasswordForEmail(
+      const { error } = await client.current.auth.resetPasswordForEmail(
         String(new FormData(e.currentTarget).get("email")).trim(),
         { redirectTo: location.origin + "/reset-password/" },
       );
@@ -74,20 +85,16 @@ export default function Recovery({ reset }: { reset: boolean }) {
     }
   }
   async function verify() {
-    if (!auth.current || busy || !hash.current) return;
+    if (!client.current || busy || !link.current) return;
     setBusy(true);
     try {
-      const { data, error } = await auth.current.verifyOtp({
-        type: "recovery",
-        token_hash: hash.current,
-      });
-      if (error || !data.session) throw Error();
-      allow(auth.current);
+      await client.current.verify(link.current);
+      allow(client.current.auth);
       setState("password");
     } catch {
       setState("invalid");
     } finally {
-      hash.current = "";
+      link.current = null;
       setBusy(false);
     }
   }
@@ -125,7 +132,7 @@ export default function Recovery({ reset }: { reset: boolean }) {
             <>
               <p>
                 {state === "sent"
-                  ? "If an account matches this email, we’ll send a password reset link. Check your spam folder too."
+                  ? "If an account matches this email, we’ll send a password reset link. Open the latest link in this browser."
                   : "Enter your account email to receive a secure password reset link."}
               </p>
               <form method="post" onSubmit={send}>

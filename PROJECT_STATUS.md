@@ -70,6 +70,7 @@
 
 ## Phase 03C — Account security, profile and institute settings
 
+- [x] Support the unmodified Supabase reset email via PKCE and keep optional custom template support.
 - [x] Start from merged PR #9. Add recovery and password management, profile and institute details, branding and plan usage.
 - [x] Prepare migration 00400 and the private logo Edge Function. Validate locally with PostgreSQL and simulated services.
 - [ ] Review [staging instructions](docs/account-settings.md) before hosted migration, function deployment, email configuration and verification. Keep production registration disabled. Signature images are deferred.
