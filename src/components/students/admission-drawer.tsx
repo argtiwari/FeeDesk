@@ -31,6 +31,13 @@ import {
   type StudentDraft,
   type StudentRecord,
 } from "@/lib/student-types";
+import {
+  getBatchOccupancy,
+  pickDefaultBatch,
+  type AcademicSession,
+  type BatchRecord,
+  type ClassProgram,
+} from "@/lib/classes-types";
 import { StudentAvatar } from "./student-avatar";
 
 type Props = {
@@ -38,6 +45,11 @@ type Props = {
   student?: StudentRecord;
   institutePrefix: string;
   batches: BatchOption[];
+  classRecords?: ClassProgram[];
+  batchRecords?: BatchRecord[];
+  sessionRecords?: AcademicSession[];
+  initialClassId?: string;
+  initialBatchId?: string;
   existingStudents: StudentRecord[];
   activeCount: number;
   planLimit: number;
@@ -45,7 +57,7 @@ type Props = {
     draft: StudentDraft,
     mode: "create" | "edit",
     targetId?: string,
-  ) => StudentRecord;
+  ) => StudentRecord | null;
   onClose: () => void;
 };
 
@@ -54,6 +66,11 @@ export function AdmissionDrawer({
   student,
   institutePrefix,
   batches,
+  classRecords,
+  batchRecords,
+  sessionRecords,
+  initialClassId,
+  initialBatchId,
   existingStudents,
   activeCount,
   planLimit,
@@ -61,13 +78,21 @@ export function AdmissionDrawer({
   onClose,
 }: Props) {
   const isEdit = mode === "edit" && Boolean(student);
-  const initialDraft = useMemo(
-    () =>
-      isEdit && student
-        ? studentToDraft(student)
-        : emptyDraft(todayInKolkata()),
-    [isEdit, student],
-  );
+  const initialDraft = useMemo(() => {
+    if (isEdit && student) return studentToDraft(student);
+    const d = emptyDraft(todayInKolkata());
+    if (initialBatchId) d.batch_id = initialBatchId;
+    return d;
+  }, [isEdit, student, initialBatchId]);
+  const [selectedClassId, setSelectedClassId] = useState<string>(() => {
+    if (initialClassId) return initialClassId;
+    if (batchRecords && student?.batch_id) {
+      return (
+        batchRecords.find((b) => b.id === student.batch_id)?.class_id ?? ""
+      );
+    }
+    return "";
+  });
   const [draft, setDraft] = useState<StudentDraft>(initialDraft);
   const [initialSnapshot, setInitialSnapshot] = useState(() =>
     JSON.stringify(initialDraft),
@@ -136,6 +161,44 @@ export function AdmissionDrawer({
     () => new Map(batches.map((b) => [b.id, b])),
     [batches],
   );
+  const sessionStatusMap = useMemo(
+    () => new Map((sessionRecords ?? []).map((s) => [s.id, s.status])),
+    [sessionRecords],
+  );
+  const activeClassOptions = useMemo(
+    () =>
+      classRecords
+        ? classRecords.filter((c) => {
+            if (c.status !== "active") return false;
+            if (sessionStatusMap.get(c.session_id) === "archived") return false;
+            return (
+              !batchRecords ||
+              batchRecords.some(
+                (b) => b.class_id === c.id && b.status === "active",
+              )
+            );
+          })
+        : [],
+    [classRecords, batchRecords, sessionStatusMap],
+  );
+  const dependentBatches = useMemo(() => {
+    if (!batchRecords) return [];
+    return batchRecords.filter((b) => {
+      if (isEdit && student && b.id === student.batch_id)
+        return b.class_id === selectedClassId;
+      if (b.status !== "active") return false;
+      if (sessionStatusMap.get(b.session_id) === "archived") return false;
+      return selectedClassId ? b.class_id === selectedClassId : true;
+    });
+  }, [batchRecords, selectedClassId, isEdit, student, sessionStatusMap]);
+  const selectedBatchRecord = batchRecords?.find(
+    (b) => b.id === draft.batch_id,
+  );
+  const selectedBatchOcc = selectedBatchRecord
+    ? getBatchOccupancy(selectedBatchRecord, existingStudents)
+    : null;
+  const batchAtCapacity = !isEdit && Boolean(selectedBatchOcc?.isFull);
+  const saveBlocked = atCapacity || batchAtCapacity;
   const selectedBatch = batchMap.get(draft.batch_id);
   const hasQuickSummary =
     Boolean(draft.name.trim()) && Boolean(selectedBatch) && expanded;
@@ -221,7 +284,7 @@ export function AdmissionDrawer({
   }
 
   function commit(addAnother: boolean) {
-    if (lockRef.current || busy || atCapacity) return;
+    if (lockRef.current || busy || saveBlocked) return;
     setSubmitAttempted(true);
     const hasErrors = Object.keys(errors).length > 0;
     if (hasErrors) {
@@ -286,6 +349,7 @@ export function AdmissionDrawer({
         remarks: draft.remarks.trim(),
       };
       const saved = onSave(cleaned, isEdit ? "edit" : "create", student?.id);
+      if (!saved) return;
 
       if (addAnother && !isEdit) {
         const fresh = emptyDraft(cleaned.admitted_on);
@@ -448,6 +512,9 @@ export function AdmissionDrawer({
 
             {/* Core Quick Admission fields */}
             <div className="sm-field-stack">
+              {isEdit && student?.active && (
+                <p>Use Transfer in the student profile to change batch.</p>
+              )}
               <div className="sm-field">
                 <label htmlFor="adm-name">
                   Student name{" "}
@@ -658,66 +725,197 @@ export function AdmissionDrawer({
                 )}
               </div>
 
-              <div className="sm-field-row">
-                <div className="sm-field">
-                  <label htmlFor="adm-batch">
-                    Class / Batch{" "}
-                    <span aria-hidden="true" className="sm-req">
-                      *
-                    </span>
-                  </label>
-                  <select
-                    id="adm-batch"
-                    data-field="batch_id"
-                    value={draft.batch_id}
-                    aria-invalid={Boolean(fieldError("batch_id"))}
-                    aria-describedby={
-                      fieldError("batch_id") ? "err-batch" : undefined
-                    }
-                    onChange={(e) => update("batch_id", e.target.value)}
-                    onBlur={() => touch("batch_id")}
-                  >
-                    <option value="">Select class / batch</option>
-                    {batches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.label}
-                      </option>
-                    ))}
-                  </select>
-                  {fieldError("batch_id") && (
-                    <p id="err-batch" className="sm-field-error" role="alert">
-                      {fieldError("batch_id")}
-                    </p>
-                  )}
-                </div>
+              {classRecords && batchRecords ? (
+                <div className="sm-field-stack">
+                  <div className="sm-field-row">
+                    <div className="sm-field">
+                      <label htmlFor="adm-class">
+                        Class / program{" "}
+                        <span aria-hidden="true" className="sm-req">
+                          *
+                        </span>
+                      </label>
+                      <select
+                        id="adm-class"
+                        disabled={isEdit && student?.active}
+                        value={selectedClassId}
+                        onChange={(e) => {
+                          const nextClass = e.target.value;
+                          setSelectedClassId(nextClass);
+                          const def = nextClass
+                            ? pickDefaultBatch(nextClass, batchRecords)
+                            : undefined;
+                          update("batch_id", def?.id ?? "");
+                        }}
+                      >
+                        <option value="">Select class</option>
+                        {activeClassOptions.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                <div className="sm-field">
-                  <label htmlFor="adm-date">
-                    Admission date{" "}
-                    <span aria-hidden="true" className="sm-req">
-                      *
-                    </span>
-                  </label>
-                  <input
-                    id="adm-date"
-                    data-field="admitted_on"
-                    type="date"
-                    max={todayInKolkata()}
-                    value={draft.admitted_on}
-                    aria-invalid={Boolean(fieldError("admitted_on"))}
-                    aria-describedby={
-                      fieldError("admitted_on") ? "err-date" : undefined
-                    }
-                    onChange={(e) => update("admitted_on", e.target.value)}
-                    onBlur={() => touch("admitted_on")}
-                  />
-                  {fieldError("admitted_on") && (
-                    <p id="err-date" className="sm-field-error" role="alert">
-                      {fieldError("admitted_on")}
-                    </p>
-                  )}
+                    <div className="sm-field">
+                      <label htmlFor="adm-batch">
+                        Batch{" "}
+                        <span aria-hidden="true" className="sm-req">
+                          *
+                        </span>
+                      </label>
+                      <select
+                        id="adm-batch"
+                        disabled={isEdit && student?.active}
+                        data-field="batch_id"
+                        value={draft.batch_id}
+                        aria-invalid={Boolean(fieldError("batch_id"))}
+                        aria-describedby={
+                          fieldError("batch_id") ? "err-batch" : undefined
+                        }
+                        onChange={(e) => {
+                          const bid = e.target.value;
+                          update("batch_id", bid);
+                          const match = batchRecords.find((b) => b.id === bid);
+                          if (match) setSelectedClassId(match.class_id);
+                        }}
+                        onBlur={() => touch("batch_id")}
+                      >
+                        <option value="">
+                          {selectedClassId
+                            ? "Select batch"
+                            : "Choose class first"}
+                        </option>
+                        {dependentBatches.map((b) => {
+                          const occ = getBatchOccupancy(b, existingStudents);
+                          const fullNote =
+                            !isEdit && occ.isFull ? " · Full" : "";
+                          const capNote =
+                            occ.capacity !== undefined
+                              ? ` (${occ.activeCount}/${occ.capacity}${fullNote})`
+                              : "";
+                          return (
+                            <option
+                              key={b.id}
+                              value={b.id}
+                              disabled={!isEdit && occ.isFull}
+                            >
+                              {b.name}
+                              {b.is_default ? " · Default" : ""}
+                              {capNote}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {fieldError("batch_id") && (
+                        <p
+                          id="err-batch"
+                          className="sm-field-error"
+                          role="alert"
+                        >
+                          {fieldError("batch_id")}
+                        </p>
+                      )}
+                      {batchAtCapacity && (
+                        <p className="sm-field-error" role="alert">
+                          This batch is full ({selectedBatchOcc?.activeCount}/
+                          {selectedBatchOcc?.capacity}). Choose another batch or
+                          increase its capacity.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm-field">
+                    <label htmlFor="adm-date">
+                      Admission date{" "}
+                      <span aria-hidden="true" className="sm-req">
+                        *
+                      </span>
+                    </label>
+                    <input
+                      id="adm-date"
+                      data-field="admitted_on"
+                      type="date"
+                      max={todayInKolkata()}
+                      value={draft.admitted_on}
+                      aria-invalid={Boolean(fieldError("admitted_on"))}
+                      aria-describedby={
+                        fieldError("admitted_on") ? "err-date" : undefined
+                      }
+                      onChange={(e) => update("admitted_on", e.target.value)}
+                      onBlur={() => touch("admitted_on")}
+                    />
+                    {fieldError("admitted_on") && (
+                      <p id="err-date" className="sm-field-error" role="alert">
+                        {fieldError("admitted_on")}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="sm-field-row">
+                  <div className="sm-field">
+                    <label htmlFor="adm-batch">
+                      Class / Batch{" "}
+                      <span aria-hidden="true" className="sm-req">
+                        *
+                      </span>
+                    </label>
+                    <select
+                      id="adm-batch"
+                      disabled={isEdit && student?.active}
+                      data-field="batch_id"
+                      value={draft.batch_id}
+                      aria-invalid={Boolean(fieldError("batch_id"))}
+                      aria-describedby={
+                        fieldError("batch_id") ? "err-batch" : undefined
+                      }
+                      onChange={(e) => update("batch_id", e.target.value)}
+                      onBlur={() => touch("batch_id")}
+                    >
+                      <option value="">Select class / batch</option>
+                      {batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                    {fieldError("batch_id") && (
+                      <p id="err-batch" className="sm-field-error" role="alert">
+                        {fieldError("batch_id")}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="sm-field">
+                    <label htmlFor="adm-date">
+                      Admission date{" "}
+                      <span aria-hidden="true" className="sm-req">
+                        *
+                      </span>
+                    </label>
+                    <input
+                      id="adm-date"
+                      data-field="admitted_on"
+                      type="date"
+                      max={todayInKolkata()}
+                      value={draft.admitted_on}
+                      aria-invalid={Boolean(fieldError("admitted_on"))}
+                      aria-describedby={
+                        fieldError("admitted_on") ? "err-date" : undefined
+                      }
+                      onChange={(e) => update("admitted_on", e.target.value)}
+                      onBlur={() => touch("admitted_on")}
+                    />
+                    {fieldError("admitted_on") && (
+                      <p id="err-date" className="sm-field-error" role="alert">
+                        {fieldError("admitted_on")}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Expandable Additional Details Accordion */}
@@ -1027,7 +1225,7 @@ export function AdmissionDrawer({
               <button
                 type="button"
                 className="sm-btn sm-btn--secondary sm-btn-add-another"
-                disabled={busy || atCapacity}
+                disabled={busy || saveBlocked}
                 onClick={() => commit(true)}
               >
                 Save &amp; add another
@@ -1036,7 +1234,7 @@ export function AdmissionDrawer({
             <button
               type="submit"
               className="sm-btn sm-btn--primary sm-btn-save"
-              disabled={busy || atCapacity}
+              disabled={busy || saveBlocked}
             >
               {busy ? "Saving…" : isEdit ? "Save changes" : "Save student"}
             </button>

@@ -31,15 +31,14 @@ const navItems = [
     label: "Students",
     short: "Students",
     icon: Users,
-    active: true,
-    href: "#",
+    href: "/prototype/students/",
   },
   {
     id: "classes",
     label: "Classes",
     short: "Classes",
     icon: Layers,
-    href: "/demo/classes/",
+    href: "/prototype/classes/",
   },
   {
     id: "collect",
@@ -75,11 +74,13 @@ export function StudentShell({
   institute,
   role,
   onRoleChange,
+  activeSection = "students",
   children,
 }: {
   institute: InstituteProfile;
   role: UserRole;
   onRoleChange: (next: UserRole) => void;
+  activeSection?: "students" | "classes";
   children: React.ReactNode;
 }) {
   const [compact, setCompact] = useState(false);
@@ -100,8 +101,8 @@ export function StudentShell({
         </div>
 
         <nav aria-label="Sidebar">
-          {navItems.map(({ id, label, icon: Icon, active, href }) =>
-            active ? (
+          {navItems.map(({ id, label, icon: Icon, href }) =>
+            id === activeSection ? (
               <span
                 key={id}
                 className="sm-side-active"
@@ -193,17 +194,31 @@ export function StudentShell({
             <LayoutDashboard size={20} />
             <span>Home</span>
           </Link>
-          <span className="sm-mobile-active" aria-current="page">
-            <Users size={20} />
-            <span>Students</span>
-          </span>
+          {activeSection === "students" ? (
+            <span className="sm-mobile-active" aria-current="page">
+              <Users size={20} />
+              <span>Students</span>
+            </span>
+          ) : (
+            <Link href="/prototype/students/">
+              <Users size={20} />
+              <span>Students</span>
+            </Link>
+          )}
+          {activeSection === "classes" ? (
+            <span className="sm-mobile-active" aria-current="page">
+              <Layers size={20} />
+              <span>Classes</span>
+            </span>
+          ) : (
+            <Link href="/prototype/classes/">
+              <Layers size={20} />
+              <span>Classes</span>
+            </Link>
+          )}
           <Link href="/demo/collect/">
             <Wallet size={20} />
             <span>Collect</span>
-          </Link>
-          <Link href="/demo/pending/">
-            <Clock3 size={20} />
-            <span>Dues</span>
           </Link>
           <button
             type="button"
@@ -268,10 +283,16 @@ export function StudentShell({
                 </div>
                 <nav className="sm-more-links">
                   <Link
-                    href="/demo/classes/"
+                    href="/prototype/classes/"
                     onClick={() => setMoreOpen(false)}
                   >
-                    <Layers size={18} /> Classes & Fees
+                    <Layers size={18} /> Classes &amp; Batches
+                  </Link>
+                  <Link
+                    href="/demo/pending/"
+                    onClick={() => setMoreOpen(false)}
+                  >
+                    <Clock3 size={18} /> Pending Fees
                   </Link>
                   <Link
                     href="/demo/reports/"
