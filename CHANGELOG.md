@@ -1,5 +1,9 @@
 # Changelog
 
+## Classes and batches database (draft)
+
+- Added tenant-scoped hierarchy RPCs, protected enrollment and legacy backfill checks. Updated the staging verifier for RPC-only hierarchy management and added PostgreSQL 17 coverage.
+
 ## Classes and batches preview
 
 - Added a shared development-only roster with class, batch, archive, admission and transfer controls. Added short-screen and cross-route regression coverage.

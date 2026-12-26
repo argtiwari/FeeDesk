@@ -2,7 +2,7 @@
 
 ## Structure and access
 
-The website and demo continue to use static data. Only the SQL migrations in `supabase/migrations` belong on Supabase. Keep `fee_private` out of the Data API exposed schemas. All ten public tables have RLS and explicit grants. Anonymous users have no access.
+The website and demo continue to use static data. Only the SQL migrations in `supabase/migrations` belong on Supabase. Keep `fee_private` out of the Data API exposed schemas. After 00500 all eleven public tables have RLS and explicit grants. Anonymous users have no access.
 
 | Table                   | Relationship and policy                                                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -12,12 +12,13 @@ The website and demo continue to use static data. Only the SQL migrations in `su
 | institute_memberships   | One role per institute and profile. Admins see the roster. Accountants see their own active membership.                                       |
 | subscription_plans      | Shared read-only catalog for authenticated users. Change through reviewed migrations.                                                         |
 | institute_subscriptions | One current plan per institute. Active members can read it.                                                                                   |
-| academic_sessions       | Dated terms owned by an institute.                                                                                                            |
-| batches                 | Each belongs to one session in the same institute.                                                                                            |
+| academic_sessions       | Dated or ongoing enrollment within an institute.                                                                                              |
+| classes                 | One parent institute and session. Optional monthly default in integer paise.                                                                  |
+| batches                 | Belongs to a class in the same institute and session.                                                                                         |
 | students                | Each belongs to a batch in the same institute. The UUID and case-insensitive institute student code stay fixed. Deactivate to retain history. |
 | audit_logs              | Admins read their institute's events. Only triggers append records.                                                                           |
 
-Active admins can insert and edit sessions, batches and students. Active accountants can read these three tables and admit active students. They cannot edit or deactivate students, manage sessions or batches, or change memberships or subscriptions. Neither can delete records or change tenant keys. The private membership helper uses auth.uid() and the live membership row. Suspension removes tenant access on subsequent requests. The catalog and the caller's own profile remain independent of membership.
+Active admins manage the hierarchy through RPCs and can insert and edit students. Active accountants can read the hierarchy and roster and admit active students. They cannot edit or deactivate students, manage sessions or batches, or change memberships or subscriptions. Neither can delete records or change tenant keys. The private membership helper uses auth.uid() and the live membership row. Suspension removes tenant access on subsequent requests. The catalog and the caller's own profile remain independent of membership.
 
 For future provisioning, a trusted operator creates the institute and subscription, creates a profile for an existing Auth user, then creates and approves a pending membership. Use one transaction for related writes. The service role can provision these records and change membership status, role or plan. It has no direct grants on students, sessions, batches or audit logs. It bypasses RLS and can appoint admins, so never give that key to a human platform-owner account, browser or static build. A future owner interface should call narrowly authorized operations. No platform role automatically gains tenant access.
 
@@ -33,7 +34,7 @@ Import existing codes before automatic admissions when possible. A conflicting e
 
 Only trusted provisioning can write terms. Free uses billing_interval = free and no expiry. Starter and Growth require monthly or yearly billing and a finite expires_at strictly later than the finite starts_at. Supply explicit timestamps with offsets. The interval labels the commercial arrangement and an operator supplies the actual end date.
 
-Member writes to students, sessions and batches require active status and a statement time at or after the start and strictly before any expiry. Suspended, explicitly expired and future terms are read-only. The stored status does not change automatically. Evaluate dates even if it still says active. Existing membership-based reads remain available for future export. Expiry never deletes data or automatically switches plans.
+Member writes to students and the hierarchy require active status and a statement time at or after the start and strictly before any expiry. Suspended, explicitly expired and future terms are read-only. The stored status does not change automatically. Evaluate dates even if it still says active. Existing membership-based reads remain available for future export. Expiry never deletes data or automatically switches plans.
 
 A trusted operator renews by setting plan_code, billing_interval, status, starts_at and expires_at together. Extend the expiry while retaining the current start for early renewal to avoid a gap. For a lapsed term, set the new start and expiry and restore active status. Normal capacity checks still apply. Inserts and term changes append previous and new terms to audit_logs as JSON text, excluding internal quota revisions. Earlier plan-only history is plain text. No scheduler or billing service runs.
 
@@ -56,9 +57,17 @@ where institute_id = $1 and active and id > $2
 order by id limit 50;
 ```
 
+## Classes and batches (00500)
+
+- Use the public create, update and set-status functions for each of session, class and batch. Direct hierarchy mutations are denied. Bind every edit argument, including explicit nulls to clear optional defaults. A class can have zero or one active default batch. Check for conflicts when restoring. An archived ancestor closes admissions without rewriting descendant statuses. Explicitly archived children stay archived on parent restore.
+- New active enrollments, transfers and reactivations require an open destination. Dated sessions include both endpoints in Asia/Kolkata. Ongoing sessions have no bounds. Ending a term never deactivates students. Admission dates may predate the current session but cannot be newly set in the future.
+- Existing student column grants still support imported codes. Each student has one current batch. The audit trail is not an enrollment ledger. Before wiring the preview to real transfers, provide atomic history and restrict direct writes accordingly. Never recompute historical charges from editable defaults.
+- At the default READ COMMITTED isolation level, hierarchy and enrollment writes lock the subscription, then recheck authority and term validity. Inserts take that lock before numbering. UPDATE already holds a student row before row triggers run. Keep hierarchy operations free of roster row locks. Use one tenant and deterministic row order per transaction. Retry the whole transaction on serialization failure or deadlock.
+- Before release reconcile the ledger with the earlier 20261224000400 settings migration (PR #10). Run the [read-only preflight](../supabase/verification/preflight_05b1.sql) before 00500, review closed terms, resolve invalid names, duplicate groups and nonfinite dates with the owner, and inspect actual grants and function owners. Verify a restorable backup, rehearse on staging and apply the migration transactionally only with approval. Each session with batches gets one General class. Only a sole legacy batch becomes default. Compare keys, counts and counters after upgrade. Allow a maintenance window for table locks and index creation.
+
 ## Development and migration
 
-Apply both migrations in timestamp order. The second migration adds a private counter table, a composite student key, subscription terms and write policies. Counters initialize lazily and check existing codes. Existing Free rows receive the migration time as their start. If an intermediate database has paid rows, the migration stops before assigning any guessed terms. Prepare a reviewed backfill from verified billing records for that environment before proceeding. Never remove those rows to make the migration pass.
+Apply approved migrations in timestamp order. The second migration adds a private counter table, a composite student key, subscription terms and write policies. Counters initialize lazily and check existing codes. Existing Free rows receive the migration time as their start. If an intermediate database has paid rows, the migration stops before assigning any guessed terms. Prepare a reviewed backfill from verified billing records for that environment before proceeding. Never remove those rows to make the migration pass.
 
 Use PostgreSQL 17 server and client tools as an unprivileged OS user. From the repository root run
 

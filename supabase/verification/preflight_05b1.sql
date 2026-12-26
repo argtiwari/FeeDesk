@@ -9,37 +9,41 @@ from supabase_migrations.schema_migrations
 order by version;
 
 -- 2. Legacy academic_sessions name lengths outside [2, 80] (trimmed)
-select institute_id, id, name, length(btrim(name)) as trimmed_len
+select institute_id, id, name, length(lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))) as trimmed_len
 from public.academic_sessions
-where length(btrim(name)) < 2 or length(btrim(name)) > 80
+where length(lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))) < 2 or length(lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))) > 80
 order by institute_id, id;
 
 -- 3. Legacy batches name lengths outside [2, 60] (trimmed)
-select institute_id, session_id, id, name, length(btrim(name)) as trimmed_len
+select institute_id, session_id, id, name, length(lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))) as trimmed_len
 from public.batches
-where length(btrim(name)) < 2 or length(btrim(name)) > 60
+where length(lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))) < 2 or length(lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))) > 60
 order by institute_id, session_id, id;
+
+-- Dated sessions require actual calendar dates.
+select institute_id, id from public.academic_sessions
+where not isfinite(starts_on) or not isfinite(ends_on);
 
 -- 4. Duplicate normalized session names per institute (must be 0 rows before unique index)
 select institute_id,
-       lower(regexp_replace(btrim(name), '\s+', ' ', 'g')) as normalized_name,
+       lower(btrim(regexp_replace(name, '\s+', ' ', 'g'))) as normalized_name,
        array_agg(id order by id) as session_ids,
        array_agg(name order by id) as raw_names,
        count(*) as dup_count
 from public.academic_sessions
-group by institute_id, lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
+group by institute_id, lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))
 having count(*) > 1;
 
 -- 5. Duplicate normalized batch names per (institute_id, session_id)
 -- (Must be 0 rows when backfilling one General class per session.)
 select institute_id,
        session_id,
-       lower(regexp_replace(btrim(name), '\s+', ' ', 'g')) as normalized_name,
+       lower(btrim(regexp_replace(name, '\s+', ' ', 'g'))) as normalized_name,
        array_agg(id order by id) as batch_ids,
        array_agg(name order by id) as raw_names,
        count(*) as dup_count
 from public.batches
-group by institute_id, session_id, lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
+group by institute_id, session_id, lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))
 having count(*) > 1;
 
 -- 6. Existing sessions & batches summary with student counts (for backfill review)
@@ -50,7 +54,8 @@ select s.institute_id,
        s.ends_on,
        count(distinct b.id) as batch_count,
        count(st.id) filter (where st.active) as active_students,
-       count(st.id) filter (where not st.active) as inactive_students
+       count(st.id) filter (where not st.active) as inactive_students,
+       (statement_timestamp() at time zone 'Asia/Kolkata')::date between s.starts_on and s.ends_on as open_today
 from public.academic_sessions s
 left join public.batches b
   on b.institute_id = s.institute_id and b.session_id = s.id
@@ -67,9 +72,7 @@ group by institute_id;
 
 -- 8. Case-insensitive student_id collisions (CORRECTED from 05B.0 query #8)
 select institute_id,
-       lower(student_id) as normalized_code,
        array_agg(id order by id) as student_uuids,
-       array_agg(student_id order by id) as raw_codes,
        count(*) as collision_count
 from public.students
 group by institute_id, lower(student_id)

@@ -38,7 +38,7 @@ select pg_temp.reject($q$update institute_memberships set status='active' where 
 select pg_temp.reject('select * from students','42501','service role lacks default student access');
 reset role;
 
-insert into academic_sessions select id,id,'Spring','2026-01-01','2026-06-30' from institutes;
+insert into academic_sessions select id,id,'Spring',current_date-30,current_date+30 from institutes;
 insert into classes (institute_id,id,session_id,name) select id,id,id,'General' from institutes;
 insert into batches (institute_id,id,session_id,class_id,name,is_default) select id,id,id,id,'Morning',true from institutes;
 set role anon;

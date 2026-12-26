@@ -10,21 +10,26 @@ pg_ctl -D "$dir/data" -l "$dir/server.log" -o "-k $dir -h ''" -w start
 trap 'pg_ctl -D "$dir/data" -m immediate -w stop; rm -rf -- "$dir"' EXIT
 sql() { psql -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 echo "PostgreSQL: $(sql -c 'select version()')"
-for file in tests/bootstrap.sql migrations/*.sql tests/access.sql tests/classes.sql; do
+migration=migrations/20261226000500_classes_batches_foundation.sql
+sql -1 -f tests/bootstrap.sql
+for file in migrations/*.sql; do
+  if [[ $file == "$migration" ]]; then source tests/upgrade.sh; fi
+  sql -1 -f "$file"
+done
+for file in tests/access.sql tests/classes.sql tests/defense.sql; do
   sql -1 -f "$file" >/dev/null
 done
 
 # Verify the competing backend blocks while the first transaction is open.
-race() {
-  local label=$1 setup=$2 insert=$3 check=$4
-  sql -c "begin; $setup ${insert//CANDIDATE/5}
-    select pg_sleep(3); commit;" >"$dir/first" &
+race_pair() {
+  local label=$1 stmt1=$2 stmt2=$3 expect_err=$4 check=$5
+  sql -c "begin; $stmt1 select pg_sleep(3); commit;" >"$dir/first" &
   local first=$!
   for i in {1..100}; do
     if [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]; then break; fi
     sleep .02
   done
-  sql -c "$setup ${insert//CANDIDATE/6}" 2>"$dir/second" &
+  sql -c "$stmt2" 2>"$dir/second" &
   local second=$!
   local blocked=no
   for i in {1..100}; do
@@ -35,16 +40,22 @@ race() {
     sleep .02
   done
   wait "$first"
-  if [[ $label == numbering || $label == approval ]]; then
+  if [[ -z $expect_err ]]; then
     wait "$second"
   elif wait "$second"; then
-    echo "Unexpected second admission"
+    echo "Unexpected success in $label"
     exit 1
   else
-    grep -qiE "(limit|capacity) exceeded" "$dir/second"
+    grep -qiE "$expect_err" "$dir/second" || { cat "$dir/second"; exit 1; }
   fi
   [[ $blocked == yes && $(sql -c "$check") == t ]]
   echo "PASS concurrent $label"
+}
+
+race() {
+  local label=$1 setup=$2 insert=$3 check=$4 expected='(limit|capacity) exceeded'
+  if [[ $label == numbering || $label == approval ]]; then expected=''; fi
+  race_pair "$label" "$setup ${insert//CANDIDATE/5}" "$setup ${insert//CANDIDATE/6}" "$expected" "$check"
 }
 race admissions "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';" \
   "insert into students(institute_id,student_id,name,guardian_name,mobile,batch_id)
@@ -74,35 +85,6 @@ race batch_capacity "set role authenticated; set request.jwt.claim.sub='00000000
    values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','BR-'||'CANDIDATE','BatchRace','Parent','9876543210','$cap_batch');" \
   "select count(*)=2 from public.students where active and batch_id='$cap_batch'"
 
-# Helper for two-distinct-statement races (e.g. admission vs archive).
-race_pair() {
-  local label=$1 stmt1=$2 stmt2=$3 expect_err=$4 check=$5
-  sql -c "begin; $stmt1 select pg_sleep(3); commit;" >"$dir/first" &
-  local first=$!
-  for i in {1..100}; do
-    if [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]; then break; fi
-    sleep .02
-  done
-  sql -c "$stmt2" 2>"$dir/second" &
-  local second=$!
-  local blocked=no
-  for i in {1..100}; do
-    if [[ $(sql -c 'select count(*) from pg_stat_activity where cardinality(pg_blocking_pids(pid))>0') == 1 ]]; then
-      blocked=yes
-      break
-    fi
-    sleep .02
-  done
-  wait "$first"
-  if wait "$second"; then
-    echo "Unexpected success in $label"
-    exit 1
-  fi
-  grep -qi "$expect_err" "$dir/second"
-  [[ $blocked == yes && $(sql -c "$check") == t ]]
-  echo "PASS concurrent $label"
-}
-
 cls_b=$(sql -c "select id from public.classes where institute_id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' and name='Senior Youth'")
 arch_a=$(sql -c "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; select (public.create_batch('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','$cls_b','ArchRace1')).id;" | tail -n1)
 arch_b=$(sql -c "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; select (public.create_batch('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','$cls_b','ArchRace2')).id;" | tail -n1)
@@ -118,3 +100,47 @@ race_pair archive_then_admit \
   "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; insert into public.students(institute_id,student_id,name,guardian_name,mobile,batch_id) values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','AR-002','ArchRace','Parent','9876543210','$arch_b');" \
   "archived batch" \
   "select (select status='archived' from public.batches where id='$arch_b') and (select count(*)=0 from public.students where active and batch_id='$arch_b')"
+
+tenant=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+admin="set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';"
+resize=$(sql -c "$admin select (create_batch('$tenant','$tenant','$cls_b','Resize',false,null,null,null,2)).id")
+admit="$admin insert into students(institute_id,name,guardian_name,mobile,batch_id)
+ values ('$tenant','Enrolled','Parent','9876543210','$resize');"
+shrink="$admin select update_batch('$tenant','$resize','Resize',false,null,null,null,1,null);"
+sql -c "$admit"
+race_pair admit_then_shrink "$admit" "$shrink" 'Capacity cannot be less' \
+  "select capacity=2 and (select count(*)=2 from students where batch_id='$resize' and active) from batches where id='$resize'"
+sql -c "$admin update students set active=false where batch_id='$resize' and student_id='STU-0007';"
+race_pair shrink_then_admit "$shrink" "$admit" 'Batch capacity exceeded' \
+  "select capacity=1 and (select count(*)=1 from students where batch_id='$resize' and active) from batches where id='$resize'"
+
+# Competing subscription and membership decisions must be observed after lock wait.
+race_pair suspend_then_manage \
+ "set role service_role; update institute_subscriptions set status='suspended' where institute_id='$tenant';" \
+ "$admin select create_session('$tenant','Stale term','ongoing');" 'Access denied' \
+ "select not exists(select from academic_sessions where name='Stale term')"
+sql -c "set role service_role; update institute_subscriptions set status='active' where institute_id='$tenant'"
+race_pair revoke_then_admit \
+ "update institute_subscriptions set quota_revision=quota_revision+1 where institute_id='$tenant';
+  update institute_memberships set status='suspended' where institute_id='$tenant' and role='admin';" \
+ "$admin insert into students(institute_id,name,guardian_name,mobile,batch_id)
+   values ('$tenant','Stale member','Parent','9876543210','$tenant');" 'Access denied' \
+ "select not exists(select from students where name='Stale member')"
+sql -c "update institute_memberships set status='active' where institute_id='$tenant' and role='admin'"
+
+# B must commit while A still holds its subscription and numbering locks.
+sql -c "begin; set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
+ insert into students(institute_id,name,guardian_name,mobile,batch_id,active)
+ select id,'Parallel A','Parent','9876543210',id,false from batches where name='Morning';
+ select pg_sleep(3); commit;" >"$dir/first" &
+first=$!
+for i in {1..100}; do
+  if [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]; then break; fi
+  sleep .02
+done
+sql -c "$admin set lock_timeout='1s'; insert into students(institute_id,name,guardian_name,mobile,batch_id)
+ values ('$tenant','Parallel B','Parent','9876543210','$tenant');"
+[[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]
+wait "$first"
+[[ $(sql -c "select count(distinct institute_id) from students where name in ('Parallel A','Parallel B')") == 2 ]]
+echo 'PASS concurrent independent institutes'

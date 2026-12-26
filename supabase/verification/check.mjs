@@ -53,6 +53,11 @@ function client(token) {
       body,
       token,
     );
+    // PostgREST returns 200 for RPCs, including singleton composites.
+    if (path.startsWith("rpc/") && status === 200 && expected === "rows") {
+      check(data && typeof data === "object", "Missing RPC result");
+      return Array.isArray(data) ? data : [data];
+    }
     const rows =
       status === (method === "POST" ? 201 : 200) && Array.isArray(data);
     const denied =
@@ -103,18 +108,39 @@ function one(rows, label) {
   return rows[0];
 }
 async function academic(api, institute_id) {
-  const row = { institute_id, name };
+  const args = { p_institute_id: institute_id, p_name: name };
   const session = one(
-    await api("academic_sessions", "POST", {
-      ...row,
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
-    }),
+    await api("rpc/create_session", "POST", { ...args, p_kind: "ongoing" }),
     "session",
   );
+  const program = one(
+    await api("rpc/create_class", "POST", {
+      ...args,
+      p_session_id: session.id,
+      p_default_batch_name: name,
+    }),
+    "class",
+  );
   const batch = one(
-    await api("batches", "POST", { ...row, session_id: session.id }),
+    await api("batches?select=id,institute_id,class_id,session_id,is_default"),
     "batch",
+  );
+  check(
+    uuid(session.id) &&
+      session.institute_id === institute_id &&
+      uuid(program.id) &&
+      program.institute_id === institute_id &&
+      program.session_id === session.id &&
+      batch.class_id === program.id &&
+      batch.session_id === session.id &&
+      batch.is_default,
+    "hierarchy ownership",
+  );
+  await api(
+    "academic_sessions",
+    "POST",
+    { institute_id, name, kind: "ongoing" },
+    "denied",
   );
   check(
     uuid(batch.id) && batch.institute_id === institute_id,
@@ -187,6 +213,7 @@ async function main() {
     "institute_memberships",
     "institute_subscriptions",
     "academic_sessions",
+    "classes",
     "batches",
     "audit_logs",
   ];
@@ -194,6 +221,14 @@ async function main() {
     await anon(table + "?limit=1", "GET", undefined, "denied");
   const ra = await academic(A, a),
     rb = await academic(B, b);
+  for (const api of [C, S, B]) {
+    await api(
+      "rpc/create_session",
+      "POST",
+      { p_institute_id: a, p_name: name, p_kind: "ongoing" },
+      "denied",
+    );
+  }
   const first = await admit(A, ra, "STU-0001");
   const other = await admit(B, rb, "STU-0001");
   const second = await admit(C, ra, "STU-0002");

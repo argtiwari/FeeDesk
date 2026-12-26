@@ -4,30 +4,13 @@
 -- role/tenant/term authorization, archive/restore guards, capacity enforcement,
 -- future-session admission blocking, rollback atomicity, and audit snapshots.
 
-create function pg_temp.expect(ok boolean, label text) returns void language plpgsql as $$
-begin
-  if ok is not true then raise exception 'Failed: %', label; end if;
-  raise notice 'PASS %', label;
-end $$;
-create function pg_temp.reject(statement text, state text, label text) returns void language plpgsql as $$
-begin
-  begin
-    execute statement;
-  exception when others then
-    if sqlstate <> state then raise; end if;
-    raise notice 'PASS %', label;
-    return;
-  end;
-  raise exception 'Unexpected success: %', label;
-end $$;
+\ir assertions.sql
 
 reset role;
 reset request.jwt.claim.sub;
 
 -- ---------------------------------------------------------------------------
--- 1. Backfill compatibility check (simulate pre-05B.1 populated session/batch)
---    Already exercised during tests/access.sql fixture creation: confirm
---    batches.class_id is populated and composite FK holds with 0 orphans.
+-- 1. Post-migration fixture relationships. upgrade.sql tests the actual backfill.
 -- ---------------------------------------------------------------------------
 select pg_temp.expect(
   not exists (

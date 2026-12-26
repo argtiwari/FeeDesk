@@ -9,17 +9,17 @@
 -- ---------------------------------------------------------------------------
 create function fee_private.normalize_label(input text) returns text
 language sql immutable strict set search_path = '' as $$
-  select lower(regexp_replace(btrim(input), '\s+', ' ', 'g'))
+  select lower(btrim(regexp_replace(input, '\s+', ' ', 'g')))
 $$;
 
 create function fee_private.valid_weekdays(d text[]) returns boolean
 language sql immutable set search_path = '' as $$
-  select d is null or (
+  select case when d is null then true when array_ndims(d) is distinct from 1 then false else (
     cardinality(d) between 1 and 7
     and array_position(d, null) is null
     and d <@ array['Mon','Tue','Wed','Thu','Fri','Sat','Sun']::text[]
     and cardinality(d) = (select count(distinct x) from unnest(d) as x)
-  )
+  ) end
 $$;
 
 revoke all on function fee_private.normalize_label(text) from public, anon, authenticated, service_role;
@@ -32,14 +32,14 @@ do $$
 begin
   if exists (
     select 1 from public.academic_sessions
-    where length(btrim(name)) < 2 or length(btrim(name)) > 80
+    where length(fee_private.normalize_label(name)) < 2 or length(fee_private.normalize_label(name)) > 80
   ) then
     raise exception 'Preflight failed: academic_sessions contains names outside 2..80 trimmed characters';
   end if;
 
   if exists (
     select 1 from public.batches
-    where length(btrim(name)) < 2 or length(btrim(name)) > 60
+    where length(fee_private.normalize_label(name)) < 2 or length(fee_private.normalize_label(name)) > 60
   ) then
     raise exception 'Preflight failed: batches contains names outside 2..60 trimmed characters';
   end if;
@@ -60,6 +60,9 @@ begin
     raise exception 'Preflight failed: duplicate normalized batch names exist within an institute session; resolve mapping before backfill';
   end if;
 
+  if exists (select from public.academic_sessions where not isfinite(starts_on) or not isfinite(ends_on)) then
+    raise exception 'Preflight failed: non-finite academic session dates';
+  end if;
   if exists (
     select 1 from public.students
     group by institute_id, lower(student_id)
@@ -80,10 +83,10 @@ alter table public.academic_sessions
   add column updated_at timestamptz not null default now(),
   alter column starts_on drop not null,
   alter column ends_on drop not null,
-  add constraint academic_sessions_name_len check (length(btrim(name)) between 2 and 80),
+  add constraint academic_sessions_name_len check (length(fee_private.normalize_label(name)) between 2 and 80),
   add constraint academic_sessions_dates_valid check (
     (kind = 'ongoing' and starts_on is null and ends_on is null)
-    or (kind = 'dated' and starts_on is not null and ends_on is not null and ends_on >= starts_on)
+    or (kind = 'dated' and starts_on is not null and ends_on is not null and isfinite(starts_on) and isfinite(ends_on) and ends_on >= starts_on)
   ),
   add constraint academic_sessions_archive_state check ((status = 'archived') = (archived_at is not null));
 
@@ -97,7 +100,7 @@ create table public.classes (
   institute_id uuid not null references public.institutes,
   id uuid not null default gen_random_uuid(),
   session_id uuid not null,
-  name text not null check (length(btrim(name)) between 2 and 80),
+  name text not null check (length(fee_private.normalize_label(name)) between 2 and 80),
   description text check (description is null or length(description) <= 240),
   monthly_fee_paise integer check (monthly_fee_paise is null or monthly_fee_paise >= 0),
   status text not null default 'active' check (status in ('active', 'archived')),
@@ -136,7 +139,7 @@ alter table public.batches
   add column archived_at timestamptz,
   add column created_at timestamptz not null default now(),
   add column updated_at timestamptz not null default now(),
-  add constraint batches_name_len check (length(btrim(name)) between 2 and 60),
+  add constraint batches_name_len check (length(fee_private.normalize_label(name)) between 2 and 60),
   add constraint batches_times_valid check (
     (start_time is null and end_time is null)
     or (start_time is not null and end_time is not null and end_time > start_time)
@@ -148,28 +151,17 @@ alter table public.batches
 -- Does NOT fabricate student enrollment history or movement dates.
 insert into public.classes (institute_id, session_id, name, status)
 select distinct b.institute_id, b.session_id, 'General', 'active'
-from public.batches b
-on conflict do nothing;
+from public.batches b;
 
+-- One update per legacy row, including its existing audit trigger.
+with populated as (
+  select institute_id, session_id, count(*) = 1 as single_batch
+  from public.batches group by institute_id, session_id
+)
 update public.batches b
-set class_id = c.id
-from public.classes c
-where c.institute_id = b.institute_id
-  and c.session_id = b.session_id
-  and fee_private.normalize_label(c.name) = 'general'
-  and b.class_id is null;
-
--- Only mark is_default when a backfilled session has exactly one batch.
-update public.batches b
-set is_default = true
-from (
-  select institute_id, class_id
-  from public.batches
-  group by institute_id, class_id
-  having count(*) = 1
-) single_batch
-where b.institute_id = single_batch.institute_id
-  and b.class_id = single_batch.class_id;
+set class_id = c.id, is_default = p.single_batch
+from populated p join public.classes c using (institute_id, session_id)
+where b.institute_id = p.institute_id and b.session_id = p.session_id;
 
 do $$
 begin
@@ -258,6 +250,13 @@ begin
       jsonb_strip_nulls(jsonb_build_object(
         'status', before_row->'status',
         'kind', before_row->'kind',
+        'session_id', before_row->'session_id',
+        'class_id', before_row->'class_id',
+        'starts_on', before_row->'starts_on',
+        'ends_on', before_row->'ends_on',
+        'days', before_row->'days',
+        'start_time', before_row->'start_time',
+        'end_time', before_row->'end_time',
         'capacity', before_row->'capacity',
         'is_default', before_row->'is_default',
         'monthly_fee_paise', before_row->'monthly_fee_paise'
@@ -265,6 +264,13 @@ begin
     next_state := jsonb_strip_nulls(jsonb_build_object(
       'status', after_row->'status',
       'kind', after_row->'kind',
+      'session_id', after_row->'session_id',
+      'class_id', after_row->'class_id',
+      'starts_on', after_row->'starts_on',
+      'ends_on', after_row->'ends_on',
+      'days', after_row->'days',
+      'start_time', after_row->'start_time',
+      'end_time', after_row->'end_time',
       'capacity', after_row->'capacity',
       'is_default', after_row->'is_default',
       'monthly_fee_paise', after_row->'monthly_fee_paise'
@@ -289,17 +295,31 @@ create trigger history after insert or update on public.classes
   for each row execute function fee_private.record_change();
 
 -- ---------------------------------------------------------------------------
--- 7. Canonical lock order & student guard triggers (compatible with existing
---    student admission flows; eliminates student_numbers <-> subscription inversion)
---
---    Strict lock order across ALL writes:
---      1. public.institute_subscriptions (FOR UPDATE)
---      2. public.academic_sessions       (FOR SHARE / FOR UPDATE)
---      3. public.classes                 (FOR SHARE / FOR UPDATE, ORDER BY id)
---      4. public.batches                 (FOR UPDATE, ORDER BY id)
---      5. public.students                (FOR UPDATE, ORDER BY id)
---      6. fee_private.student_numbers    (FOR UPDATE — inside assign_student_id ONLY)
--- ---------------------------------------------------------------------------
+-- 7. Serialize hierarchy and enrollment operations on one subscription row.
+-- An UPDATE has already locked its student before any row trigger fires.
+-- Hierarchy RPCs must never lock roster rows while holding the tenant lock.
+-- Insert (including inactive imports) must lock the subscription before numbering.
+-- Multi-row clients should use one tenant and stable row order per transaction.
+create function fee_private.lock_tenant_write(p_institute_id uuid, admin_only boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  term public.institute_subscriptions;
+begin
+  -- Do not let non-members take another institute's subscription lock.
+  if auth.uid() is null or not fee_private.member(p_institute_id, admin_only) then
+    raise exception 'Access denied' using errcode = '42501';
+  end if;
+  select * into term from public.institute_subscriptions
+    where institute_id = p_institute_id for update;
+  -- Membership and the term can change while waiting. Check the locked version.
+  if not found or not fee_private.member(p_institute_id, admin_only)
+     or term.status <> 'active' or term.starts_at > statement_timestamp()
+     or (term.expires_at is not null and term.expires_at <= clock_timestamp()) then
+    raise exception 'Access denied' using errcode = '42501';
+  end if;
+end $$;
+revoke all on function fee_private.lock_tenant_write(uuid, boolean) from public, anon, authenticated, service_role;
+
 create function fee_private.guard_student_enrollment() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -307,33 +327,22 @@ declare
   v_class public.classes;
   v_session public.academic_sessions;
   v_check_dest boolean;
-  v_today date := (now() at time zone 'Asia/Kolkata')::date;
+  v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
 begin
-  -- BEFORE triggers run before RLS. Let unauthorized or expired callers fall through
-  -- to RLS rejection without acquiring row locks.
   if current_setting('role') = 'authenticated' then
-    if not fee_private.member(new.institute_id) or not fee_private.current_term(new.institute_id) then
-      return new;
-    end if;
-    -- Non-admin updates are denied by RLS; avoid locking on unauthorized UPDATEs.
-    if tg_op = 'UPDATE' and not fee_private.member(new.institute_id, true) then
-      return new;
-    end if;
+    perform fee_private.lock_tenant_write(new.institute_id, tg_op = 'UPDATE' or not new.active);
+  else
+    -- Trusted fixture/backfill operators have no Auth identity.
+    perform 1 from public.institute_subscriptions where institute_id = new.institute_id for update;
   end if;
-
+  if (tg_op = 'INSERT' or new.admitted_on is distinct from old.admitted_on)
+      and (not isfinite(new.admitted_on) or new.admitted_on > v_today) then
+    raise exception 'Invalid admission date' using errcode = '23514';
+  end if;
   v_check_dest := new.active and (
-    tg_op = 'INSERT'
-    or not old.active
-    or new.batch_id is distinct from old.batch_id
+    tg_op = 'INSERT' or not old.active or new.batch_id is distinct from old.batch_id
     or new.institute_id is distinct from old.institute_id
   );
-
-  -- Step 1: serialize per-institute writes BEFORE assign_student_id touches student_numbers.
-  if new.active or v_check_dest then
-    perform 1 from public.institute_subscriptions
-      where institute_id = new.institute_id
-      for update;
-  end if;
 
   if not v_check_dest then
     return new;
@@ -376,8 +385,8 @@ begin
   if v_session.status <> 'active' then
     raise exception 'Admissions are closed for archived session' using errcode = '23514';
   end if;
-  if v_session.kind = 'dated' and v_session.starts_on > v_today then
-    raise exception 'Admissions are closed until session starts' using errcode = '23514';
+  if v_session.kind = 'dated' and v_today not between v_session.starts_on and v_session.ends_on then
+    raise exception 'Admissions are closed outside session dates' using errcode = '23514';
   end if;
   if v_class.status <> 'active' then
     raise exception 'Admissions are closed for archived class' using errcode = '23514';
@@ -392,8 +401,14 @@ revoke all on function fee_private.guard_student_enrollment() from public, anon,
 
 -- Name starts with '01_' so it always fires BEFORE 'assign_student_id' (alphabetical order).
 create trigger "01_guard_student_enrollment"
-  before insert or update of active, batch_id, institute_id on public.students
+  before insert or update of active, batch_id, institute_id, admitted_on on public.students
   for each row execute function fee_private.guard_student_enrollment();
+
+-- Publish active transfers to concurrent snapshot transactions as well.
+-- FOR UPDATE alone leaves no new row version for a stale capacity reader.
+drop trigger student_capacity on public.students;
+create trigger student_capacity after insert or update of active, institute_id, batch_id on public.students
+  for each row when (new.active) execute function fee_private.reserve_capacity();
 
 -- Enforce batch seat capacity in AFTER trigger so multi-row INSERTs see all rows in the statement.
 create function fee_private.enforce_batch_capacity() returns trigger
@@ -432,28 +447,6 @@ drop policy edit_admin on public.academic_sessions;
 drop policy add_admin on public.batches;
 drop policy edit_admin on public.batches;
 
--- Helper verifying active admin + active subscription term, then locking step 1.
-create function fee_private.lock_admin_tenant(p_institute_id uuid) returns void
-language plpgsql security definer set search_path = '' as $$
-begin
-  if auth.uid() is null then
-    raise exception 'Authentication required' using errcode = '42501';
-  end if;
-  if p_institute_id is null or not fee_private.member(p_institute_id, true) then
-    raise exception 'Admin access required' using errcode = '42501';
-  end if;
-  if not fee_private.current_term(p_institute_id) then
-    raise exception 'Active subscription term required' using errcode = '42501';
-  end if;
-  perform 1 from public.institute_subscriptions
-    where institute_id = p_institute_id
-    for update;
-  if not found then
-    raise exception 'Missing subscription' using errcode = '23514';
-  end if;
-end $$;
-revoke all on function fee_private.lock_admin_tenant(uuid) from public, anon, authenticated, service_role;
-
 -- ---------------------------------------------------------------------------
 -- 9. Transactional Admin Management RPCs (sessions, classes, batches)
 -- ---------------------------------------------------------------------------
@@ -468,7 +461,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   v_row public.academic_sessions;
 begin
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   insert into public.academic_sessions (institute_id, name, kind, starts_on, ends_on, status)
   values (p_institute_id, btrim(p_name), p_kind, p_starts_on, p_ends_on, 'active')
   returning * into v_row;
@@ -487,7 +480,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   v_row public.academic_sessions;
 begin
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_row from public.academic_sessions
     where institute_id = p_institute_id and id = p_session_id
     for update;
@@ -495,13 +488,14 @@ begin
     raise exception 'Session not found' using errcode = 'P0002';
   end if;
   if p_kind = 'dated'
-     and p_starts_on > (now() at time zone 'Asia/Kolkata')::date
+     and (p_kind,p_starts_on,p_ends_on) is distinct from (v_row.kind,v_row.starts_on,v_row.ends_on)
+     and (statement_timestamp() at time zone 'Asia/Kolkata')::date not between p_starts_on and p_ends_on
      and exists (
        select 1 from public.batches b
        join public.students s on s.institute_id = b.institute_id and s.batch_id = b.id
        where b.institute_id = p_institute_id and b.session_id = p_session_id and s.active
      ) then
-    raise exception 'Cannot move session start date into the future while active students are enrolled'
+    raise exception 'Cannot move session dates outside today while active students are enrolled'
       using errcode = '23514';
   end if;
   update public.academic_sessions
@@ -523,7 +517,7 @@ begin
   if p_status not in ('active', 'archived') then
     raise exception 'Invalid status' using errcode = '22023';
   end if;
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_row from public.academic_sessions
     where institute_id = p_institute_id and id = p_session_id
     for update;
@@ -561,7 +555,7 @@ declare
   v_class public.classes;
   v_batch_name text;
 begin
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_session from public.academic_sessions
     where institute_id = p_institute_id and id = p_session_id
     for share;
@@ -588,14 +582,14 @@ create function public.update_class(
   p_institute_id uuid,
   p_class_id uuid,
   p_name text,
-  p_description text default null,
-  p_monthly_fee_paise integer default null
+  p_description text,
+  p_monthly_fee_paise integer
 ) returns public.classes
 language plpgsql security definer set search_path = '' as $$
 declare
   v_class public.classes;
 begin
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_class from public.classes
     where institute_id = p_institute_id and id = p_class_id
     for update;
@@ -624,7 +618,7 @@ begin
   if p_status not in ('active', 'archived') then
     raise exception 'Invalid status' using errcode = '22023';
   end if;
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_class from public.classes
     where institute_id = p_institute_id and id = p_class_id;
   if not found then
@@ -676,7 +670,7 @@ declare
   v_class public.classes;
   v_batch public.batches;
 begin
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_session from public.academic_sessions
     where institute_id = p_institute_id and id = p_session_id
     for share;
@@ -712,19 +706,19 @@ create function public.update_batch(
   p_institute_id uuid,
   p_batch_id uuid,
   p_name text,
-  p_is_default boolean default false,
-  p_days text[] default null,
-  p_start_time time default null,
-  p_end_time time default null,
-  p_capacity integer default null,
-  p_monthly_fee_paise integer default null
+  p_is_default boolean,
+  p_days text[],
+  p_start_time time,
+  p_end_time time,
+  p_capacity integer,
+  p_monthly_fee_paise integer
 ) returns public.batches
 language plpgsql security definer set search_path = '' as $$
 declare
   v_batch public.batches;
   v_active bigint;
 begin
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_batch from public.batches
     where institute_id = p_institute_id and id = p_batch_id;
   if not found then
@@ -752,7 +746,7 @@ begin
 
   update public.batches
   set name = btrim(p_name),
-      is_default = coalesce(p_is_default, false),
+      is_default = p_is_default,
       days = p_days,
       start_time = p_start_time,
       end_time = p_end_time,
@@ -778,7 +772,7 @@ begin
   if p_status not in ('active', 'archived') then
     raise exception 'Invalid status' using errcode = '22023';
   end if;
-  perform fee_private.lock_admin_tenant(p_institute_id);
+  perform fee_private.lock_tenant_write(p_institute_id, true);
   select * into v_batch from public.batches
     where institute_id = p_institute_id and id = p_batch_id;
   if not found then

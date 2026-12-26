@@ -41,3 +41,8 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           bash supabase/tests/run.sh
+      - name: Verify Supabase target PostgreSQL 17 in an isolated container
+        run: |
+          docker run --rm --network none --user postgres \
+            --mount type=bind,source="$PWD/supabase",target=/suite,readonly \
+            postgres:17-bookworm bash /suite/tests/run.sh
