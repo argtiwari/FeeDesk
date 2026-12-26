@@ -225,6 +225,9 @@ if (configured)
       page.getByRole("heading", { name: "Dashboard" }),
     ).toBeVisible();
     expect(scenario.logins).toBe(1);
+    // Expire the persisted session on a page without an active Auth client.
+    // Otherwise the SDK can refresh during unload as well as on the next load.
+    await page.goto("/demo/");
     await page.evaluate(() => {
       const key = "sb-myfeedeskfixtureonly-auth-token";
       const old = JSON.parse(localStorage.getItem(key)!);
@@ -236,7 +239,7 @@ if (configured)
         }),
       );
     });
-    await page.reload();
+    await page.goto("/app/");
     await expect(
       page.getByRole("heading", { name: "Dashboard" }),
     ).toBeVisible();
