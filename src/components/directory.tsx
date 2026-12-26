@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { MessageCircle, SlidersHorizontal, UserPlus } from "lucide-react";
@@ -31,14 +31,28 @@ import { Button } from "./ui/button";
 
 export function useFilters() {
   const params = useSearchParams();
+  // Next updates search params in a transition. A controlled search field
+  // must reflect each keystroke synchronously, even during rapid input.
+  const [query, setQuery] = useState(params.get("q") ?? "");
+  useEffect(() => {
+    function restore() {
+      setQuery(new URLSearchParams(location.search).get("q") ?? "");
+    }
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, []);
   function change(key: string, value: string, clear: string[] = []) {
     const url = new URL(location.href);
     clear.forEach((k) => url.searchParams.delete(k));
     if (value) url.searchParams.set(key, value);
     else url.searchParams.delete(key);
+    setQuery(url.searchParams.get("q") ?? "");
     history.replaceState(null, "", url);
   }
-  return { get: (key: string) => params.get(key) || "", change };
+  return {
+    get: (key: string) => (key === "q" ? query : params.get(key) || ""),
+    change,
+  };
 }
 function CollectLink({ student: s }: { student: Student }) {
   return s.balance ? (
