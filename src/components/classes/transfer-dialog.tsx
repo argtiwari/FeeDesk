@@ -1,4 +1,5 @@
 "use client";
+import { useDialogFocus } from "./dialog-focus";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, AlertTriangle, X } from "lucide-react";
 import {
@@ -91,6 +92,7 @@ export function TransferDialog({
   );
 
   // Require intentional destination selection — never pre-select a batch automatically.
+  const dialogRef = useDialogFocus();
   const [targetId, setTargetId] = useState("");
   const [effectiveDate, setEffectiveDate] = useState(todayInKolkata());
   const [reasonChoice, setReasonChoice] = useState<string>(TRANSFER_REASONS[0]);
@@ -154,6 +156,8 @@ export function TransferDialog({
     >
       <div
         className="sm-confirm-card cb-transfer-card"
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="transfer-title"

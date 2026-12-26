@@ -26,7 +26,7 @@ import {
   type ClassDraft,
   type ClassProgram,
 } from "@/lib/classes-types";
-import type { BatchOptionLike } from "./store-helpers";
+
 import {
   createPrototypeStudents,
   INITIAL_LAST_STUDENT_NUMBER,
@@ -135,23 +135,24 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
   );
 
   const batchOptions = useMemo<BatchOption[]>(() => {
+    const counts = new Map<string, number>();
+    for (const batch of batches) {
+      const key = batch.name.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
     return batches.map((b) => {
       const cls = classMap.get(b.class_id);
       const sess = sessionMap.get(b.session_id);
-      const opt: BatchOptionLike = {
+      return {
         id: b.id,
         className: cls?.name ?? "Unassigned",
         name: b.name,
         sessionName: sess?.name ?? "—",
-        label: batches.some(
-          (other) =>
-            other.id !== b.id &&
-            other.name.toLowerCase() === b.name.toLowerCase(),
-        )
-          ? formatBatchTransferLabel(cls, b, sess)
-          : b.name,
+        label:
+          counts.get(b.name.toLowerCase()) !== 1
+            ? formatBatchTransferLabel(cls, b, sess)
+            : b.name,
       };
-      return opt;
     });
   }, [batches, classMap, sessionMap]);
 

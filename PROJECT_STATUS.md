@@ -71,3 +71,9 @@
 ## Student management preview
 
 - Development only at `/prototype/students/`. Fictional in-memory records, initials and a printable physical photo box. Never enter real student details. No student image handling or backend writes.
+
+## Classes and batches preview
+
+- Development only at `/prototype/classes/`. Admissions and transfers share the student directory's in-memory store. One current batch per active student. Transfer preserves identity and records history. Role switches are fictional previews, never authorization.
+- With Playwright Chromium installed, run `npm run dev -- --hostname 127.0.0.1 --port 4312` and in another terminal run `node scripts/check-prototypes.mjs`. This exercises the two development routes. The normal Playwright suite uses only the production export.
+- Before production wiring, require tenant-scoped constraints, transactional capacity and history checks, and server-enforced permissions. Reconcile Starter's existing 250 with the intended 199 separately across data, existing terms and pricing.

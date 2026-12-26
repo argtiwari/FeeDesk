@@ -1,4 +1,5 @@
 "use client";
+import { useDialogFocus } from "./dialog-focus";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -91,6 +92,7 @@ export function ClassesWorkspace() {
   >(null);
 
   const selectedSession = store.sessionMap.get(sessionId);
+  const archiveRef = useDialogFocus(Boolean(archiveConfirm));
   const sessionClasses = useMemo(
     () => store.classes.filter((c) => c.session_id === sessionId),
     [store.classes, sessionId],
@@ -923,6 +925,11 @@ export function ClassesWorkspace() {
           <div
             className="sm-confirm-card"
             role="alertdialog"
+            ref={archiveRef}
+            tabIndex={-1}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setArchiveConfirm(null);
+            }}
             aria-modal="true"
             aria-labelledby="archive-title"
           >
