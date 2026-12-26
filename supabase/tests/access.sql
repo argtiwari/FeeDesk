@@ -39,7 +39,8 @@ select pg_temp.reject('select * from students','42501','service role lacks defau
 reset role;
 
 insert into academic_sessions select id,id,'Spring','2026-01-01','2026-06-30' from institutes;
-insert into batches select id,id,id,'Morning' from institutes;
+insert into classes (institute_id,id,session_id,name) select id,id,id,'General' from institutes;
+insert into batches (institute_id,id,session_id,class_id,name,is_default) select id,id,id,id,'Morning',true from institutes;
 set role anon;
 select pg_temp.reject('select * from students','42501','anonymous read');
 select pg_temp.reject('insert into students default values','42501','anonymous write');
@@ -61,7 +62,9 @@ select pg_temp.reject($q$insert into students(institute_id,student_id,name,guard
   select id,'S2','Other','Guardian','0000000000',id from (values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'::uuid)) b(id)$q$,
   '42501','A cannot insert into B');
 select pg_temp.reject($q$insert into batches(institute_id,session_id,name)
-  select id,'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','Bad' from institutes$q$,'23503','foreign session');
+  select id,'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','Bad' from institutes$q$,'42501','direct batch insert revoked');
+select pg_temp.reject($q$select public.create_batch(id,'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',id,'Bad') from institutes$q$,
+  '23503','foreign session');
 select pg_temp.reject($q$insert into students(institute_id,student_id,name,guardian_name,mobile,batch_id)
   select id,'X','Bad','Guardian','0000000000','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' from institutes$q$,
   '23503','foreign batch');
