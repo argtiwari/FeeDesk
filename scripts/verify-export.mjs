@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 function read(file) {
   const data = readFileSync("out/" + file);
@@ -79,3 +79,14 @@ for (const screen of ["dashboard", "pending", "collect"]) {
 console.log(
   "Verified homepage, login and app shells, 8 noindex demo routes, 7 bookmark redirects, 404, metadata and brand and preview assets.",
 );
+
+for (const path of readdirSync("out", { recursive: true, encoding: "utf8" })) {
+  assert.doesNotMatch(path, /(^|[\\/])prototype([\\/]|$)/, path);
+  if (/\.(html|txt|js|css|json)$/.test(path)) {
+    assert.doesNotMatch(
+      readFileSync("out/" + path, "utf8"),
+      /\/prototype\/(students|classes)|office@huntacademy\.example|sm-a4-photo-box|proto-stu-/,
+      "Prototype leaked into " + path,
+    );
+  }
+}

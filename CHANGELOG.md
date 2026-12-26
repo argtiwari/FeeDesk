@@ -1,5 +1,13 @@
 # Changelog
 
+## Classes and batches preview
+
+- Added a shared development-only roster with class, batch, archive, admission and transfer controls. Added short-screen and cross-route regression coverage.
+
+## Student management preview
+
+- Added development-only admissions, directory, CSV and print previews. Reject ambiguous CSV batch assignments.
+
 ## Phase 03C — Account security and settings (unreleased)
 
 - Support the default Supabase recovery email with PKCE across tabs and retain optional token hash recovery.
