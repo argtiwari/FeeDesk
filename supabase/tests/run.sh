@@ -9,6 +9,7 @@ initdb -D "$dir/data" -U postgres -A trust --no-locale -E UTF8 >/dev/null
 pg_ctl -D "$dir/data" -l "$dir/server.log" -o "-k $dir -h ''" -w start
 trap 'pg_ctl -D "$dir/data" -m immediate -w stop; rm -rf -- "$dir"' EXIT
 sql() { psql -X -qAt -v ON_ERROR_STOP=1 "$@"; }
+echo "PostgreSQL: $(sql -c 'select version()')"
 for file in tests/bootstrap.sql migrations/*.sql tests/access.sql tests/classes.sql; do
   sql -1 -f "$file" >/dev/null
 done
