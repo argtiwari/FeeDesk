@@ -70,13 +70,6 @@ race numbering "set role authenticated; set request.jwt.claim.sub='00000000-0000
   "insert into students(institute_id,name,guardian_name,mobile,batch_id)
    select institute_id,'Concurrent','Guardian','0000000000',id from batches where id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';" \
   "select array_agg(student_id order by student_id)=array['STU-0004','STU-0005'] from students where name='Concurrent'"
-race approval "" \
-  "select fee_private.approve_application(lpad('8',32,'0')::uuid,'8@example.com');" \
-  "select count(*)=1 and (select count(*) from institutes where name='Test School')=1
-   from institute_applications a join institute_memberships m using(institute_id,user_id)
-   join institute_subscriptions s using(institute_id) join subscription_plans p on p.code=s.plan_code
-   join audit_logs l using(institute_id) where l.operation='APPROVE' and m.role='admin'
-   and m.status='active' and s.plan_code='free' and p.student_limit=49 and a.approved_at is not null"
 
 # Phase 05B.1 concurrency checks: last batch seat + admission vs archive (both orders).
 cap_batch=$(sql -c "select id from public.batches where institute_id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' and name='Cap Two'")
@@ -144,3 +137,11 @@ sql -c "$admin set lock_timeout='1s'; insert into students(institute_id,name,gua
 wait "$first"
 [[ $(sql -c "select count(distinct institute_id) from students where name in ('Parallel A','Parallel B')") == 2 ]]
 echo 'PASS concurrent independent institutes'
+
+race approval "" \
+  "select fee_private.approve_application(lpad('8',32,'0')::uuid,'8@example.com');" \
+  "select count(*)=1 and (select count(*) from institutes where name='Test School')=1
+   from institute_applications a join institute_memberships m using(institute_id,user_id)
+   join institute_subscriptions s using(institute_id) join subscription_plans p on p.code=s.plan_code
+   join audit_logs l using(institute_id) where l.operation='APPROVE' and m.role='admin'
+   and m.status='active' and s.plan_code='free' and p.student_limit=49 and a.approved_at is not null"
