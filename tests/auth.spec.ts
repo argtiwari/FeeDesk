@@ -25,6 +25,7 @@ async function mock(page: Page) {
     updates: 0,
     globalLogout: false,
     logoWrites: 0,
+    checkedUploads: 0,
     profile: { display_name: "Anika Shah", mobile: "9876543210" },
     details: {
       ...institute,
@@ -189,10 +190,8 @@ async function mock(page: Page) {
       case "/functions/v1/institute-logo":
         expect(url.searchParams.get("tenant")).toBe(institute.id);
         if (request.method() === "POST") {
-          const bytes = request.postDataBuffer()!;
-          await checkedPng(new Blob([new Uint8Array(bytes)]).stream());
-          expect(bytes.readUInt32BE(16)).toBe(512);
-          expect(bytes.readUInt32BE(20)).toBe(256);
+          expect(request.headers()["content-type"]).toBe("image/png");
+          expect(scenario.checkedUploads).toBe(1);
         }
         scenario.logoWrites++;
         return send({ ok: true });
@@ -333,6 +332,9 @@ if (configured)
       page.getByRole("heading", { name: "Dashboard" }),
     ).toBeVisible();
     expect(scenario.logins).toBe(1);
+    // Expire the persisted session on a page without an active Auth client.
+    // Otherwise the SDK can refresh during unload as well as on the next load.
+    await page.goto("/demo/");
     await page.evaluate(() => {
       const key = "sb-myfeedeskfixtureonly-auth-token";
       const old = JSON.parse(localStorage.getItem(key)!);
@@ -344,7 +346,7 @@ if (configured)
         }),
       );
     });
-    await page.reload();
+    await page.goto("/app/");
     await expect(
       page.getByRole("heading", { name: "Dashboard" }),
     ).toBeVisible();
@@ -562,6 +564,35 @@ if (configured) {
     await expect(page.getByText("34 / 250")).toBeVisible();
     await screenshot(page, "usage");
     await panel(page, "Branding");
+    // WebKit does not expose Blob bodies via route.request().postDataBuffer().
+    // Capture the exact outgoing request before Playwright intercepts it.
+    await page.exposeFunction("inspectUpload", async (payload: number[]) => {
+      const bytes = Buffer.from(payload);
+      await checkedPng(new Blob([new Uint8Array(bytes)]).stream());
+      expect(bytes.readUInt32BE(16)).toBe(512);
+      expect(bytes.readUInt32BE(20)).toBe(256);
+      scenario.checkedUploads++;
+    });
+    await page.evaluate(() => {
+      const original = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (
+          new URL(request.url).pathname === "/functions/v1/institute-logo" &&
+          request.method === "POST"
+        ) {
+          const inspect = (
+            window as Window & {
+              inspectUpload?: (bytes: number[]) => Promise<void>;
+            }
+          ).inspectUpload!;
+          await inspect(
+            Array.from(new Uint8Array(await request.clone().arrayBuffer())),
+          );
+        }
+        return original(request);
+      };
+    });
     const input = page.locator("input[type=file]");
     await expect(input).toBeEnabled();
     await input.setInputFiles({
