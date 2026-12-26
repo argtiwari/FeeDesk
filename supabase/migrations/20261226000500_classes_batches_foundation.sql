@@ -216,14 +216,19 @@ create trigger batch_timestamp before update on public.batches
 -- Prevent parent reassignment even for privileged roles.
 create function fee_private.immutable_parent_links() returns trigger
 language plpgsql set search_path = '' as $$
+declare
+  before_row jsonb := to_jsonb(old);
+  after_row jsonb := to_jsonb(new);
 begin
-  if new.institute_id is distinct from old.institute_id then
+  if (after_row->>'institute_id') is distinct from (before_row->>'institute_id') then
     raise exception 'Tenant key is immutable' using errcode = '23514';
   end if;
-  if tg_table_name in ('classes', 'batches') and new.session_id is distinct from old.session_id then
+  if tg_table_name in ('classes', 'batches')
+     and (after_row->>'session_id') is distinct from (before_row->>'session_id') then
     raise exception 'Parent session cannot be changed' using errcode = '23514';
   end if;
-  if tg_table_name = 'batches' and new.class_id is distinct from old.class_id then
+  if tg_table_name = 'batches'
+     and (after_row->>'class_id') is distinct from (before_row->>'class_id') then
     raise exception 'Parent class cannot be changed' using errcode = '23514';
   end if;
   return new;
