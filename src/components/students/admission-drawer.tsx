@@ -9,7 +9,6 @@ import {
   Info,
   Pencil,
   Plus,
-  Trash2,
   UserCheck,
   Users,
   X,
