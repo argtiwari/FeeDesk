@@ -3,14 +3,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  Camera,
   Check,
   ChevronDown,
   ChevronUp,
   Info,
   Pencil,
   Plus,
-  Trash2,
   UserCheck,
   Users,
   X,
@@ -42,8 +40,6 @@ import {
 } from "@/lib/classes-types";
 import { StudentAvatar } from "./student-avatar";
 
-const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
-const ALLOWED_PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 type Props = {
   mode: "create" | "edit";
@@ -100,7 +96,6 @@ export function AdmissionDrawer({
     () =>
       isEdit &&
       Boolean(
-        initialDraft.photo_url ||
           initialDraft.guardian_relation ||
           initialDraft.father_name ||
           initialDraft.mother_name ||
@@ -117,7 +112,6 @@ export function AdmissionDrawer({
   );
   const [touched, setTouched] = useState<Partial<Record<keyof StudentDraft, boolean>>>({});
   const [submitAttempted, setSubmitAttempted] = useState(false);
-  const [photoError, setPhotoError] = useState("");
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [dismissedMobile, setDismissedMobile] = useState<string>("");
   const [appliedGuardianKey, setAppliedGuardianKey] = useState<string>("");
@@ -129,7 +123,6 @@ export function AdmissionDrawer({
 
   const nameRef = useRef<HTMLInputElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
-  const photoInputRef = useRef<HTMLInputElement>(null);
   const lockRef = useRef(false);
 
   const dirty = JSON.stringify(draft) !== initialSnapshot;
@@ -275,27 +268,6 @@ export function AdmissionDrawer({
     setAppliedGuardianKey(suggestion.key);
   }
 
-  function handlePhotoPick(file?: File) {
-    setPhotoError("");
-    if (!file) return;
-    if (!ALLOWED_PHOTO_TYPES.includes(file.type)) {
-      setPhotoError("Choose a JPG, PNG or WebP image.");
-      return;
-    }
-    if (file.size > MAX_PHOTO_BYTES) {
-      setPhotoError("Photo must be 2 MB or smaller.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        update("photo_url", reader.result);
-      }
-    };
-    reader.onerror = () => setPhotoError("Couldn’t read the selected image.");
-    reader.readAsDataURL(file);
-  }
-
   function commit(addAnother: boolean) {
     if (lockRef.current || busy || saveBlocked) return;
     setSubmitAttempted(true);
@@ -391,7 +363,6 @@ export function AdmissionDrawer({
         setAllowDuplicate(false);
         setAppliedGuardianKey(reuseGuardian ? "reused" : "");
         setDismissedMobile("");
-        setPhotoError("");
         setSavedBanner(
           `${saved.name} saved (${saved.student_id}). Ready for next admission.`,
         );
@@ -511,7 +482,6 @@ export function AdmissionDrawer({
                 <StudentAvatar
                   name={draft.name}
                   seed={draft.name}
-                  photoUrl={draft.photo_url || undefined}
                   size="sm"
                 />
                 <div className="sm-summary-chip-text">
@@ -942,64 +912,6 @@ export function AdmissionDrawer({
 
               {expanded && (
                 <div id="additional-details" className="sm-accordion-panel">
-                  {/* Photo upload */}
-                  <div className="sm-photo-row">
-                    <button
-                      type="button"
-                      className="sm-photo-circle"
-                      aria-label="Upload student photo"
-                      onClick={() => photoInputRef.current?.click()}
-                    >
-                      {draft.photo_url ? (
-                        /* eslint-disable-next-line @next/next/no-img-element */
-                        <img src={draft.photo_url} alt="Student preview" />
-                      ) : (
-                        <Camera size={24} />
-                      )}
-                    </button>
-                    <div className="sm-photo-meta">
-                      <strong>
-                        {draft.photo_url
-                          ? "Student photo ready"
-                          : "Upload student photo"}
-                      </strong>
-                      <p>Clear face photo (JPG, PNG or WebP · max 2 MB)</p>
-                      <div className="sm-photo-actions">
-                        <button
-                          type="button"
-                          className="sm-text-btn"
-                          onClick={() => photoInputRef.current?.click()}
-                        >
-                          {draft.photo_url ? "Change photo" : "Choose photo"}
-                        </button>
-                        {draft.photo_url && (
-                          <button
-                            type="button"
-                            className="sm-text-btn sm-text-btn--danger"
-                            onClick={() => update("photo_url", "")}
-                          >
-                            <Trash2 size={14} /> Remove
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        ref={photoInputRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        hidden
-                        onChange={(e) => {
-                          handlePhotoPick(e.target.files?.[0]);
-                          e.target.value = "";
-                        }}
-                      />
-                      {photoError && (
-                        <p className="sm-field-error" role="alert">
-                          {photoError}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
                   {/* Identifiers clearly distinguished */}
                   <div className="sm-id-legend">
                     <Info size={14} aria-hidden="true" />

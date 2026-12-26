@@ -67,3 +67,7 @@
 - [x] Test onboarding in disposable PostgreSQL and with simulated Auth.
 - [x] PR #8 merged at `650dfdf`. The owner verified real registration, email confirmation, pending approval, manual SQL approval and authenticated dashboard access in hosted staging.
 - Production registration stays disabled. Production migration and email setup require separate approval.
+
+## Student management preview
+
+- Development only at `/prototype/students/`. Fictional in-memory records, initials and a printable physical photo box. Never enter real student details. No student image handling or backend writes.

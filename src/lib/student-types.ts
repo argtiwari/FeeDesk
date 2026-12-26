@@ -1,6 +1,7 @@
 export type UserRole = "admin" | "accountant";
 export type Gender = "Male" | "Female" | "Other" | "";
-export type GuardianRelation = "Father" | "Mother" | "Guardian" | "Relative" | "";
+export type GuardianRelation =
+  "Father" | "Mother" | "Guardian" | "Relative" | "";
 
 export type EnrollmentEvent = {
   id: string;
@@ -52,7 +53,6 @@ export type StudentRecord = {
   batch_id: string;
   admitted_on: string; // YYYY-MM-DD in Asia/Kolkata
   active: boolean;
-  photo_url?: string; // Local preview Data URL in prototype
   date_of_birth?: string;
   gender?: Gender;
   previous_school?: string;
@@ -79,7 +79,6 @@ export type StudentDraft = {
   admitted_on: string;
   admission_number: string;
   roll_number: string;
-  photo_url: string;
   date_of_birth: string;
   gender: Gender;
   previous_school: string;
@@ -225,7 +224,6 @@ export function emptyDraft(defaultDate = todayInKolkata()): StudentDraft {
     admitted_on: defaultDate,
     admission_number: "",
     roll_number: "",
-    photo_url: "",
     date_of_birth: "",
     gender: "",
     previous_school: "",
@@ -249,7 +247,6 @@ export function studentToDraft(s: StudentRecord): StudentDraft {
     admitted_on: s.admitted_on,
     admission_number: s.admission_number ?? "",
     roll_number: s.roll_number ?? "",
-    photo_url: s.photo_url ?? "",
     date_of_birth: s.date_of_birth ?? "",
     gender: s.gender ?? "",
     previous_school: s.previous_school ?? "",
@@ -289,13 +286,16 @@ export function validateStudentDraft(
     errors.mobile = "Enter a valid 10-digit number starting with 6–9.";
 
   if (draft.alternate_mobile.trim() && !/^[6-9]\d{9}$/.test(alt))
-    errors.alternate_mobile = "Enter a valid 10-digit number starting with 6–9.";
+    errors.alternate_mobile =
+      "Enter a valid 10-digit number starting with 6–9.";
   else if (alt && alt === mobile)
-    errors.alternate_mobile = "Alternate number must differ from primary mobile.";
+    errors.alternate_mobile =
+      "Alternate number must differ from primary mobile.";
 
   if (!draft.whatsapp_same && draft.whatsapp_mobile.trim()) {
     if (!/^[6-9]\d{9}$/.test(wa))
-      errors.whatsapp_mobile = "Enter a valid 10-digit WhatsApp number starting with 6–9.";
+      errors.whatsapp_mobile =
+        "Enter a valid 10-digit WhatsApp number starting with 6–9.";
   }
 
   if (!draft.batch_id) errors.batch_id = "Select a class / batch.";
@@ -410,9 +410,11 @@ export function checkDuplicates(
 
 // --- Formula-injection-safe CSV export helpers ---
 
-const FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const FORMULA_PREFIX = /^(?:\s*[=+\-@]|[\t\r\n])/;
 
-export function escapeCsvCell(raw: string | number | boolean | null | undefined): string {
+export function escapeCsvCell(
+  raw: string | number | boolean | null | undefined,
+): string {
   const str = raw == null ? "" : String(raw);
   const safe = FORMULA_PREFIX.test(str) ? "'" + str : str;
   if (/[",\r\n]/.test(safe)) {
@@ -556,7 +558,8 @@ export function parseCsv(text: string): string[][] {
 const headerHints: Record<ImportFieldKey, RegExp> = {
   name: /^(student(\s*name)?|full\s*name|name)$/i,
   guardian_name: /^(guardian(\s*name)?|parent(\s*name)?)$/i,
-  mobile: /^(mobile(\s*number)?|phone(\s*number)?|contact(\s*number)?|primary\s*mobile)$/i,
+  mobile:
+    /^(mobile(\s*number)?|phone(\s*number)?|contact(\s*number)?|primary\s*mobile)$/i,
   batch: /^(batch|class(\s*\/?\s*batch)?|group|section)$/i,
   admitted_on: /^(admission\s*date|admitted(\s*on)?|join(ing)?\s*date)$/i,
   admission_number: /^(admission(\s*no\.?|\s*number)|adm\.?\s*no\.?)$/i,
@@ -645,13 +648,14 @@ export function validateCsvRows(
     };
 
     const batchText = read("batch");
-    const matchedBatch = batches.find(
+    const matches = batches.filter(
       (b) =>
         b.label.toLowerCase() === batchText.toLowerCase() ||
         b.name.toLowerCase() === batchText.toLowerCase() ||
         b.id.toLowerCase() === batchText.toLowerCase(),
     );
 
+    const matchedBatch = matches.length === 1 ? matches[0] : undefined;
     const admittedRaw = read("admitted_on");
     const dobRaw = read("date_of_birth");
     const genderRaw = read("gender");
@@ -671,7 +675,6 @@ export function validateCsvRows(
       admitted_on: admittedRaw ? normalizeDate(admittedRaw) : defaultDate,
       admission_number: read("admission_number"),
       roll_number: read("roll_number"),
-      photo_url: "",
       date_of_birth: dobRaw ? normalizeDate(dobRaw) : "",
       gender: normalizeGender(genderRaw),
       previous_school: read("previous_school"),
@@ -683,7 +686,10 @@ export function validateCsvRows(
     const errors = Object.values(fieldErrors).filter(Boolean);
     if (batchText && !matchedBatch) {
       const idx = errors.indexOf("Select a class / batch.");
-      const msg = `Unknown batch "${batchText}".`;
+      const msg =
+        matches.length > 1
+          ? `Ambiguous batch "${batchText}". Use a unique batch label or ID.`
+          : `Unknown batch "${batchText}".`;
       if (idx >= 0) errors[idx] = msg;
       else errors.push(msg);
     }
@@ -699,8 +705,7 @@ export function validateCsvRows(
       : checkDuplicates(draft, seenBatchPool);
 
     const firstDup = dup.exactMatches[0] as
-      | (StudentRecord & { _source?: "file" })
-      | undefined;
+      (StudentRecord & { _source?: "file" }) | undefined;
     const isFileDup = firstDup?._source === "file";
 
     const row: CsvImportRow = {
@@ -770,18 +775,18 @@ export function buildImportErrorCsv(rows: CsvImportRow[]): string {
 export function buildTemplateCsv(): string {
   return [
     "Student Name,Guardian Name,Mobile Number,Class / Batch,Admission Date,Admission Number,Roll Number,Guardian Relation,Father Name,Mother Name,Date of Birth,Gender,Previous School,Address,Remarks",
-    "Kunal Tiwari,Sunil Tiwari,9811122233,U-16 Boys,2026-12-25,ADM-2026-040,R-109,Father,Sunil Tiwari,Meena Tiwari,2010-05-14,Male,DPS Noida,\"Sector 18, Noida\",Morning slot",
+    'Kunal Tiwari,Sunil Tiwari,9811122233,U-16 Boys,2026-12-25,ADM-2026-040,R-109,Father,Sunil Tiwari,Meena Tiwari,2010-05-14,Male,DPS Noida,"Sector 18, Noida",Morning slot',
   ].join("\n");
 }
 
 export function buildSampleCsv(): string {
   return [
     "Student Name,Guardian Name,Mobile Number,Class / Batch,Admission Date,Admission Number,Roll Number,Guardian Relation,Father Name,Mother Name,Date of Birth,Gender,Previous School,Address,Remarks",
-    "Nikhil Pandey,Suresh Pandey,9820111222,U-16 Boys,2026-12-20,ADM-2026-041,R-041,Father,Suresh Pandey,Anita Pandey,2010-07-09,Male,Ryan International,\"Indirapuram, Ghaziabad\",Trial selected",
-    "Nikhil Pandey,Suresh Pandey,9820111222,U-16 Boys,2026-12-20,ADM-2026-041,R-041,Father,Suresh Pandey,Anita Pandey,2010-07-09,Male,Ryan International,\"Indirapuram, Ghaziabad\",Duplicate row in CSV",
-    "Tanvi Singh,Rakesh Singh,9876543210,U-13 Girls,2026-12-22,ADM-2026-042,R-042,Father,Rakesh Singh,Kavita Singh,2013-03-18,Female,Amity Public School,\"Sector 62, Noida\",Same family mobile",
-    "Aarav Singh,Rakesh Singh,9876543210,U-16 Boys,2026-12-10,ADM-2026-001,R-001,Father,Rakesh Singh,Kavita Singh,2010-08-14,Male,Amity Public School,\"Sector 62, Noida\",Matches existing student",
-    "Kavita Sharma,Manoj Sharma,12345,U-13 Girls,2026-02-31,,,Father,Manoj Sharma,,2014-01-05,Female,,\"Vaishali, Ghaziabad\",Invalid phone and date",
-    "Siddharth Bose,Anil Bose,9899001122,U-19 Senior,2026-12-22,,,Father,Anil Bose,,2008-11-21,Male,,\"Noida Extension\",Unknown batch row",
+    'Nikhil Pandey,Suresh Pandey,9820111222,U-16 Boys,2026-12-20,ADM-2026-041,R-041,Father,Suresh Pandey,Anita Pandey,2010-07-09,Male,Ryan International,"Indirapuram, Ghaziabad",Trial selected',
+    'Nikhil Pandey,Suresh Pandey,9820111222,U-16 Boys,2026-12-20,ADM-2026-041,R-041,Father,Suresh Pandey,Anita Pandey,2010-07-09,Male,Ryan International,"Indirapuram, Ghaziabad",Duplicate row in CSV',
+    'Tanvi Singh,Rakesh Singh,9876543210,U-13 Girls,2026-12-22,ADM-2026-042,R-042,Father,Rakesh Singh,Kavita Singh,2013-03-18,Female,Amity Public School,"Sector 62, Noida",Same family mobile',
+    'Aarav Singh,Rakesh Singh,9876543210,U-16 Boys,2026-12-10,ADM-2026-001,R-001,Father,Rakesh Singh,Kavita Singh,2010-08-14,Male,Amity Public School,"Sector 62, Noida",Matches existing student',
+    'Kavita Sharma,Manoj Sharma,12345,U-13 Girls,2026-02-31,,,Father,Manoj Sharma,,2014-01-05,Female,,"Vaishali, Ghaziabad",Invalid phone and date',
+    'Siddharth Bose,Anil Bose,9899001122,U-19 Senior,2026-12-22,,,Father,Anil Bose,,2008-11-21,Male,,"Noida Extension",Unknown batch row',
   ].join("\n");
 }

@@ -209,7 +209,6 @@ export function BatchRosterDrawer({
                     <StudentAvatar
                       name={s.name}
                       seed={s.student_id}
-                      photoUrl={s.photo_url}
                       size="sm"
                     />
                     <span>

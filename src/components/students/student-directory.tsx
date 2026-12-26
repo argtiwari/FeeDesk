@@ -623,7 +623,6 @@ export function StudentManagementPrototype() {
                             <StudentAvatar
                               name={s.name}
                               seed={s.student_id}
-                              photoUrl={s.photo_url}
                             />
                             <span>
                               <strong>{s.name}</strong>
@@ -754,7 +753,6 @@ export function StudentManagementPrototype() {
                       <StudentAvatar
                         name={s.name}
                         seed={s.student_id}
-                        photoUrl={s.photo_url}
                         size="md"
                       />
                       <div className="sm-card-info">

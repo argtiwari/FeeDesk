@@ -137,7 +137,7 @@ describe("student-types", () => {
     expect(escapeCsvCell("Normal Name")).toBe("Normal Name");
 
     const csv = buildStudentsCsv(
-      [{ ...existing[0], remarks: "=HYPERLINK(\"https://evil.example\")" }],
+      [{ ...existing[0], remarks: '=HYPERLINK("https://evil.example")' }],
       new Map(batches.map((b) => [b.id, b])),
     );
     expect(csv).toContain("'=HYPERLINK");
@@ -175,4 +175,22 @@ describe("student-types", () => {
     expect(errCsv).toContain("Bad Row");
     expect(errCsv).toContain("Duplicate of another row in this CSV");
   });
+});
+
+it("requires a unique batch match for CSV admissions", () => {
+  const options = batches.map((b) => ({
+    ...b,
+    name: "Morning",
+    label: b.className + " · Morning",
+  }));
+  const rows = validateCsvRows(
+    [["Morning"], ["b2"]],
+    { batch: 0 },
+    options,
+    [],
+  );
+  expect(rows[0].errors.join()).toMatch(/Ambiguous batch/);
+  expect(rows[0].draft.batch_id).toBe("");
+  expect(rows[1].draft.batch_id).toBe("b2");
+  expect(escapeCsvCell("  =1+1")).toContain("'  =1+1");
 });

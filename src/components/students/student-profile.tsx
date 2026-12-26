@@ -21,7 +21,6 @@ import {
   UserX,
   Users,
   X,
-  ZoomIn,
 } from "lucide-react";
 import {
   DEACTIVATION_REASONS,
@@ -74,12 +73,15 @@ export function StudentProfile({
   onSelectStudent,
   onClose,
 }: Props) {
-  const [confirmMode, setConfirmMode] = useState<"deactivate" | "reactivate" | null>(null);
-  const [deactReason, setDeactReason] = useState<string>(DEACTIVATION_REASONS[0]);
+  const [confirmMode, setConfirmMode] = useState<
+    "deactivate" | "reactivate" | null
+  >(null);
+  const [deactReason, setDeactReason] = useState<string>(
+    DEACTIVATION_REASONS[0],
+  );
   const [deactDate, setDeactDate] = useState<string>(todayInKolkata());
   const [customNote, setCustomNote] = useState("");
   const [copied, setCopied] = useState(false);
-  const [zoomPhoto, setZoomPhoto] = useState(false);
   const historyRef = useRef<HTMLElement>(null);
 
   const canManage = role === "admin";
@@ -90,7 +92,10 @@ export function StudentProfile({
   useEffect(() => {
     if (initialSection === "history") {
       setTimeout(() => {
-        historyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        historyRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
       }, 120);
     }
   }, [initialSection, student.id]);
@@ -99,14 +104,13 @@ export function StudentProfile({
     if (suspended) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (zoomPhoto) setZoomPhoto(false);
-        else if (confirmMode) setConfirmMode(null);
+        if (confirmMode) setConfirmMode(null);
         else onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmMode, zoomPhoto, onClose, suspended]);
+  }, [confirmMode, onClose, suspended]);
 
   async function copyStudentId() {
     try {
@@ -157,31 +161,11 @@ export function StudentProfile({
         <div className="sm-drawer-body">
           {/* Hero identity card */}
           <div className="sm-profile-hero">
-            {student.photo_url ? (
-              <button
-                type="button"
-                className="sm-photo-zoom-trigger"
-                aria-label={`Enlarge photo of ${student.name}`}
-                onClick={() => setZoomPhoto(true)}
-              >
-                <StudentAvatar
-                  name={student.name}
-                  seed={student.student_id}
-                  photoUrl={student.photo_url}
-                  size="xl"
-                />
-                <span className="sm-zoom-badge" aria-hidden="true">
-                  <ZoomIn size={12} />
-                </span>
-              </button>
-            ) : (
-              <StudentAvatar
-                name={student.name}
-                seed={student.student_id}
-                size="xl"
-              />
-            )}
-
+            <StudentAvatar
+              name={student.name}
+              seed={student.student_id}
+              size="xl"
+            />
             <div className="sm-profile-hero-info">
               <div className="sm-profile-badges">
                 <span
@@ -250,7 +234,9 @@ export function StudentProfile({
                 type="button"
                 className={
                   "sm-btn " +
-                  (student.active ? "sm-btn--ghost-danger" : "sm-btn--secondary")
+                  (student.active
+                    ? "sm-btn--ghost-danger"
+                    : "sm-btn--secondary")
                 }
                 disabled={!student.active && !canReactivate}
                 title={
@@ -317,8 +303,8 @@ export function StudentProfile({
                 </strong>
                 <p>
                   Reason: {student.deactivation_reason || "Not specified"}.
-                  Record history is preserved and excluded from active capacity (
-                  {activeCount} / {planLimit}).
+                  Record history is preserved and excluded from active capacity
+                  ({activeCount} / {planLimit}).
                 </p>
               </div>
             </div>
@@ -529,33 +515,6 @@ export function StudentProfile({
           </section>
         </div>
 
-        {/* Photo Enlargement Lightbox */}
-        {zoomPhoto && student.photo_url && (
-          <div
-            className="sm-confirm-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Enlarged photo of ${student.name}`}
-            onClick={() => setZoomPhoto(false)}
-          >
-            <div className="sm-lightbox" onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="sm-icon-btn sm-lightbox-close"
-                aria-label="Close photo preview"
-                onClick={() => setZoomPhoto(false)}
-              >
-                <X size={20} />
-              </button>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={student.photo_url} alt={student.name} />
-              <p>
-                <strong>{student.name}</strong> · {student.student_id}
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* Deactivate / Reactivate Confirmation Dialog */}
         {confirmMode && (
           <div className="sm-confirm-backdrop" role="presentation">
@@ -573,9 +532,9 @@ export function StudentProfile({
               {confirmMode === "deactivate" ? (
                 <>
                   <p>
-                    Their record ({student.student_id}) is preserved for history.
-                    Active usage drops from {activeCount} to {activeCount - 1} of{" "}
-                    {planLimit}.
+                    Their record ({student.student_id}) is preserved for
+                    history. Active usage drops from {activeCount} to{" "}
+                    {activeCount - 1} of {planLimit}.
                   </p>
                   <div className="sm-field sm-confirm-field">
                     <label htmlFor="deact-reason">Reason</label>
