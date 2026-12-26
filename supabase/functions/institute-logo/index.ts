@@ -155,7 +155,7 @@ export async function handle(
         apikey: secret,
         authorization: "Bearer " + secret,
         "Content-Type": upload ? "image/png" : "application/json",
-        "x-upsert": "true",
+        ...(upload ? { "x-upsert": "true" } : {}),
         "cache-control": "max-age=0",
       },
       body: body ?? JSON.stringify({ prefixes: [path] }),

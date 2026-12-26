@@ -68,3 +68,31 @@ it("keeps untrusted writes out of storage and rechecks access before replacement
       "/logo.png",
   );
 });
+
+it("deletes only the authorized logo and reports an unconfirmed audit", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(tenant))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(new Response(null, { status: 500 }));
+  vi.stubGlobal("fetch", fetch);
+  const result = await handle(
+    new Request("https://fixture.invalid/?tenant=" + tenant, {
+      method: "DELETE",
+      headers: { authorization: "Bearer simulated" },
+    }),
+    (key) => (key === "SUPABASE_URL" ? "https://fixture.invalid" : "mock"),
+  );
+  expect(result.status).toBe(502);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  const [url, init] = fetch.mock.calls[1];
+  expect(url).toBe("https://fixture.invalid/storage/v1/object/institute-logos");
+  expect(init.method).toBe("DELETE");
+  expect(init.headers).not.toHaveProperty("x-upsert");
+  expect(JSON.parse(init.body)).toEqual({ prefixes: [tenant + "/logo.png"] });
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
+    tenant,
+    actor: tenant,
+    uploaded: false,
+  });
+});

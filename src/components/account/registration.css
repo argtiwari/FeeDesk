@@ -154,6 +154,8 @@
     padding: 24px 3vw;
   }
   .reg-card {
+    /* No desktop mask. WebKit clips fractional grid edges and focus rings. */
+    overflow: visible;
     box-shadow: none;
     background: none;
   }

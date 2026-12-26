@@ -132,7 +132,9 @@ export default function Branding({
       select(undefined);
       say(draft ? "Logo saved." : "Logo removed.");
     } catch {
-      fail("Couldn’t update the logo. Check your permissions and try again.");
+      fail(
+        "Couldn’t confirm the logo update. Refresh to check its status before retrying.",
+      );
     } finally {
       wait(false);
     }
