@@ -48,7 +48,7 @@ race() {
 }
 race admissions "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';" \
   "insert into students(institute_id,student_id,name,guardian_name,mobile,batch_id)
-   select id,gen_random_uuid()::text,'Race','Guardian','0000000000',id from batches;" \
+   select institute_id,gen_random_uuid()::text,'Race','Guardian','0000000000',id from batches where id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';" \
   "select count(*)=49 from students where active and institute_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'"
 race accountants "set role service_role;" \
   "insert into institute_memberships select institute_id,
@@ -57,7 +57,7 @@ race accountants "set role service_role;" \
   "select count(*)=1 from institute_memberships where status='active' and role='accountant'"
 race numbering "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';" \
   "insert into students(institute_id,name,guardian_name,mobile,batch_id)
-   select id,'Concurrent','Guardian','0000000000',id from batches;" \
+   select institute_id,'Concurrent','Guardian','0000000000',id from batches where id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';" \
   "select array_agg(student_id order by student_id)=array['STU-0004','STU-0005'] from students where name='Concurrent'"
 race approval "" \
   "select fee_private.approve_application(lpad('8',32,'0')::uuid,'8@example.com');" \
