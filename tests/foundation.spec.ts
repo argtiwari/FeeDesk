@@ -73,8 +73,12 @@ test("directory, filters, back navigation and reminders", async ({
 }) => {
   await page.goto("/demo/students/");
   const search = page.getByRole("searchbox");
+  await search.pressSequentially("HFA1001");
+  await expect(search).toHaveValue("HFA1001");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
   for (const value of ["aarav", "HFA1001", "0000010001"]) {
     await search.fill(value);
+    await expect(search).toHaveValue(value);
     await expect(page.locator("tbody tr")).toHaveCount(1);
   }
   await page.getByText("Aarav Singh").click();

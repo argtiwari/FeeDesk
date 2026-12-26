@@ -1,5 +1,9 @@
 # Changelog
 
+## Student management preview
+
+- Added development-only admissions, directory, CSV and print previews. Reject ambiguous CSV batch assignments.
+
 ## Phase 03B — Institute onboarding
 
 - Added opt-in registration, PKCE email verification, pending review and atomic manual approval on the Free plan.
