@@ -1146,6 +1146,10 @@
   z-index: 5;
 }
 .sm-confirm-card {
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   width: min(100%, 380px);
   background: #fff;
   border-radius: 14px;

@@ -141,10 +141,8 @@ export function AdmissionDrawer({
     Boolean(draft.name.trim()) && Boolean(selectedBatch) && expanded;
 
   useEffect(() => {
-    const t = setTimeout(() => {
+    if (!drawerRef.current?.contains(document.activeElement))
       nameRef.current?.focus({ preventScroll: true });
-    }, 40);
-    return () => clearTimeout(t);
   }, []);
 
   useEffect(() => {
