@@ -469,3 +469,11 @@ select pg_temp.expect(
 );
 reset role;
 reset request.jwt.claim.sub;
+
+-- Restore Accountant B back to suspended to match access.sql's post-state
+-- expected by run.sh's concurrent accountants race on Starter (limit = 1).
+set role service_role;
+update public.institute_memberships set status = 'suspended'
+  where institute_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    and user_id = lpad('3', 32, '0')::uuid;
+reset role;
