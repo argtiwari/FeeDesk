@@ -241,7 +241,8 @@ export function StudentProfile({
                 disabled={!student.active && !canReactivate}
                 title={
                   !student.active && !canReactivate
-                    ? reactivationBlockReason || `Plan limit reached (${activeCount}/${planLimit})`
+                    ? reactivationBlockReason ||
+                      `Plan limit reached (${activeCount}/${planLimit})`
                     : undefined
                 }
                 onClick={() =>

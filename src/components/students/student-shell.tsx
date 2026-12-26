@@ -19,13 +19,55 @@ import {
 import type { InstituteProfile, UserRole } from "@/lib/student-types";
 
 const navItems = [
-  { id: "dashboard", label: "Dashboard", short: "Home", icon: LayoutDashboard, href: "/demo/" },
-  { id: "students", label: "Students", short: "Students", icon: Users, href: "/prototype/students/" },
-  { id: "classes", label: "Classes", short: "Classes", icon: Layers, href: "/prototype/classes/" },
-  { id: "collect", label: "Collect Fees", short: "Collect", icon: Wallet, href: "/demo/collect/" },
-  { id: "pending", label: "Pending Fees", short: "Dues", icon: Clock3, href: "/demo/pending/" },
-  { id: "reports", label: "Reports", short: "Reports", icon: ChartColumn, href: "/demo/reports/" },
-  { id: "settings", label: "Settings", short: "Settings", icon: Settings, href: "/demo/settings/" },
+  {
+    id: "dashboard",
+    label: "Dashboard",
+    short: "Home",
+    icon: LayoutDashboard,
+    href: "/demo/",
+  },
+  {
+    id: "students",
+    label: "Students",
+    short: "Students",
+    icon: Users,
+    href: "/prototype/students/",
+  },
+  {
+    id: "classes",
+    label: "Classes",
+    short: "Classes",
+    icon: Layers,
+    href: "/prototype/classes/",
+  },
+  {
+    id: "collect",
+    label: "Collect Fees",
+    short: "Collect",
+    icon: Wallet,
+    href: "/demo/collect/",
+  },
+  {
+    id: "pending",
+    label: "Pending Fees",
+    short: "Dues",
+    icon: Clock3,
+    href: "/demo/pending/",
+  },
+  {
+    id: "reports",
+    label: "Reports",
+    short: "Reports",
+    icon: ChartColumn,
+    href: "/demo/reports/",
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    short: "Settings",
+    icon: Settings,
+    href: "/demo/settings/",
+  },
 ];
 
 export function StudentShell({
@@ -49,14 +91,24 @@ export function StudentShell({
       <aside aria-label="Primary navigation">
         <div className="brand">
           {/* Exact original MyFeeDesk folded blue M logo */}
-          <Image src="/brand/symbol.svg" alt="MyFeeDesk" width={32} height={24} />
+          <Image
+            src="/brand/symbol.svg"
+            alt="MyFeeDesk"
+            width={32}
+            height={24}
+          />
           <span>MyFeeDesk</span>
         </div>
 
         <nav aria-label="Sidebar">
           {navItems.map(({ id, label, icon: Icon, href }) =>
             id === activeSection ? (
-              <span key={id} className="sm-side-active" aria-current="page" title={label}>
+              <span
+                key={id}
+                className="sm-side-active"
+                aria-current="page"
+                title={label}
+              >
                 <Icon size={20} />
                 <span>{label}</span>
               </span>
@@ -103,7 +155,11 @@ export function StudentShell({
 
           {/* Dev-only role switcher to preview Admin vs Accountant permissions */}
           <div className="sm-header-right">
-            <div className="sm-role-switch" role="group" aria-label="Prototype role preview">
+            <div
+              className="sm-role-switch"
+              role="group"
+              aria-label="Prototype role preview"
+            >
               <button
                 type="button"
                 aria-pressed={role === "admin"}
@@ -119,7 +175,10 @@ export function StudentShell({
                 Accountant
               </button>
             </div>
-            <span className="demo sm-proto-badge" title="Dev-only prototype with fictional records">
+            <span
+              className="demo sm-proto-badge"
+              title="Dev-only prototype with fictional records"
+            >
               <FlaskConical size={14} />
               Prototype
             </span>
@@ -179,7 +238,12 @@ export function StudentShell({
               if (e.target === e.currentTarget) setMoreOpen(false);
             }}
           >
-            <div className="sm-filter-sheet" role="dialog" aria-modal="true" aria-label="More options">
+            <div
+              className="sm-filter-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="More options"
+            >
               <div className="sm-drawer-head">
                 <h2>More</h2>
                 <button
@@ -218,16 +282,28 @@ export function StudentShell({
                   </div>
                 </div>
                 <nav className="sm-more-links">
-                  <Link href="/prototype/classes/" onClick={() => setMoreOpen(false)}>
+                  <Link
+                    href="/prototype/classes/"
+                    onClick={() => setMoreOpen(false)}
+                  >
                     <Layers size={18} /> Classes &amp; Batches
                   </Link>
-                  <Link href="/demo/pending/" onClick={() => setMoreOpen(false)}>
+                  <Link
+                    href="/demo/pending/"
+                    onClick={() => setMoreOpen(false)}
+                  >
                     <Clock3 size={18} /> Pending Fees
                   </Link>
-                  <Link href="/demo/reports/" onClick={() => setMoreOpen(false)}>
+                  <Link
+                    href="/demo/reports/"
+                    onClick={() => setMoreOpen(false)}
+                  >
                     <ChartColumn size={18} /> Reports
                   </Link>
-                  <Link href="/demo/settings/" onClick={() => setMoreOpen(false)}>
+                  <Link
+                    href="/demo/settings/"
+                    onClick={() => setMoreOpen(false)}
+                  >
                     <Settings size={18} /> Settings
                   </Link>
                 </nav>

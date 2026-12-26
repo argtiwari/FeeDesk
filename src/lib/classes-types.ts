@@ -130,17 +130,17 @@ export function formatTime12h(hhmm?: string): string {
   return `${hr}:${String(m).padStart(2, "0")} ${suffix}`;
 }
 
-export function formatBatchSchedule(batch: Pick<BatchRecord, "days" | "start_time" | "end_time">): string {
+export function formatBatchSchedule(
+  batch: Pick<BatchRecord, "days" | "start_time" | "end_time">,
+): string {
   const parts: string[] = [];
   if (batch.days?.length) {
-    parts.push(
-      batch.days.length === 7
-        ? "Daily"
-        : batch.days.join(", "),
-    );
+    parts.push(batch.days.length === 7 ? "Daily" : batch.days.join(", "));
   }
   if (batch.start_time && batch.end_time) {
-    parts.push(`${formatTime12h(batch.start_time)} – ${formatTime12h(batch.end_time)}`);
+    parts.push(
+      `${formatTime12h(batch.start_time)} – ${formatTime12h(batch.end_time)}`,
+    );
   } else if (batch.start_time) {
     parts.push(`From ${formatTime12h(batch.start_time)}`);
   }
@@ -241,8 +241,19 @@ export function checkAdmissionCapacity(
       reason: `Institute plan limit reached (${activeCount}/${planLimit} active students).`,
     };
   }
-  if (!batch) {
-    return { ok: false, code: "archived", reason: "Select a valid active batch." };
+  if (
+    !batch ||
+    !parentClass ||
+    !parentSession ||
+    batch.class_id !== parentClass.id ||
+    batch.session_id !== parentSession.id ||
+    parentClass.session_id !== parentSession.id
+  ) {
+    return {
+      ok: false,
+      code: "archived",
+      reason: "Select a valid active batch.",
+    };
   }
   if (parentSession?.status === "archived") {
     return {
@@ -366,7 +377,8 @@ export function validateClassDraft(
   if (!excludeId && draft.auto_create_batch) {
     const bName = draft.default_batch_name.trim();
     if (bName.length > 60) {
-      errors.default_batch_name = "Keep default batch name within 60 characters.";
+      errors.default_batch_name =
+        "Keep default batch name within 60 characters.";
     }
   }
   return errors;
@@ -398,9 +410,16 @@ export function validateBatchDraft(
       "A batch with this name already exists in this class and session.";
   }
 
-  if ((draft.start_time && !draft.end_time) || (!draft.start_time && draft.end_time)) {
+  if (
+    (draft.start_time && !draft.end_time) ||
+    (!draft.start_time && draft.end_time)
+  ) {
     errors.end_time = "Set both start and end time, or leave both empty.";
-  } else if (draft.start_time && draft.end_time && draft.end_time <= draft.start_time) {
+  } else if (
+    draft.start_time &&
+    draft.end_time &&
+    draft.end_time <= draft.start_time
+  ) {
     errors.end_time = "End time must be after start time.";
   }
 
@@ -427,6 +446,7 @@ export function validateBatchDraft(
 export function validateTransfer(
   student: Pick<StudentRecord, "id" | "batch_id" | "active"> & {
     admitted_on?: string;
+    history?: StudentRecord["history"];
   },
   targetBatch: BatchRecord | undefined,
   students: Pick<StudentRecord, "batch_id" | "active">[],
@@ -437,7 +457,8 @@ export function validateTransfer(
     targetSession?: AcademicSession;
   },
 ): string | null {
-  if (!student.active) return "Reactivate the student before transferring batches.";
+  if (!student.active)
+    return "Reactivate the student before transferring batches.";
   if (!targetBatch) return "Select a destination batch.";
   if (options?.targetSession?.status === "archived") {
     return `Cannot transfer into archived session “${options.targetSession.name}”.`;
@@ -445,6 +466,15 @@ export function validateTransfer(
   if (options?.targetClass?.status === "archived") {
     return `Cannot transfer into archived class “${options.targetClass.name}”.`;
   }
+  if (
+    options &&
+    (!options.targetSession ||
+      !options.targetClass ||
+      targetBatch.class_id !== options.targetClass.id ||
+      targetBatch.session_id !== options.targetSession.id ||
+      options.targetClass.session_id !== options.targetSession.id)
+  )
+    return "Select a valid destination batch.";
   if (targetBatch.status !== "active")
     return "Archived batches cannot receive transferred students.";
   if (targetBatch.id === student.batch_id)
@@ -453,8 +483,17 @@ export function validateTransfer(
   if (occ.isFull) {
     return `${targetBatch.name} is full (${occ.activeCount}/${occ.capacity}). Choose another batch or increase its capacity.`;
   }
-  if (!isValidCalendarDate(effectiveDate)) return "Enter a valid effective date.";
+  if (!isValidCalendarDate(effectiveDate))
+    return "Enter a valid effective date.";
   if (effectiveDate > today) return "Effective date cannot be in the future.";
+  if (
+    student.history?.some(
+      (e) =>
+        (e.action === "Transferred" || e.action === "Reactivated") &&
+        e.date.slice(0, 10) > effectiveDate,
+    )
+  )
+    return "Effective date cannot precede the last transfer or reactivation.";
   if (student.admitted_on && effectiveDate < student.admitted_on) {
     return `Effective date cannot be before admission date (${formatReadableDate(student.admitted_on)}).`;
   }

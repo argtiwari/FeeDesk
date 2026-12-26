@@ -39,8 +39,6 @@ import { ClassDrawer } from "./class-drawer";
 import { BatchDrawer } from "./batch-drawer";
 import { BatchRosterDrawer } from "./batch-roster";
 import { TransferDialog } from "./transfer-dialog";
-import "@/components/students/students.css";
-import "./classes.css";
 
 type StatusView = "active" | "archived" | "all";
 
@@ -49,7 +47,10 @@ export function ClassesWorkspace() {
   const canAdmin = store.role === "admin";
 
   const [sessionId, setSessionId] = useState(
-    () => store.sessions.find((s) => s.status === "active")?.id ?? store.sessions[0]?.id ?? "",
+    () =>
+      store.sessions.find((s) => s.status === "active")?.id ??
+      store.sessions[0]?.id ??
+      "",
   );
   const [statusView, setStatusView] = useState<StatusView>("active");
   const [query, setQuery] = useState("");
@@ -70,10 +71,13 @@ export function ClassesWorkspace() {
     { mode: "create" } | { mode: "edit"; cls: ClassProgram } | null
   >(null);
   const [batchDrawer, setBatchDrawer] = useState<
-    { mode: "create"; classId: string } | { mode: "edit"; batch: BatchRecord } | null
+    | { mode: "create"; classId: string }
+    | { mode: "edit"; batch: BatchRecord }
+    | null
   >(null);
   const [rosterBatchId, setRosterBatchId] = useState<string | null>(null);
-  const [transferStudentObj, setTransferStudentObj] = useState<StudentRecord | null>(null);
+  const [transferStudentObj, setTransferStudentObj] =
+    useState<StudentRecord | null>(null);
   const [admissionPreset, setAdmissionPreset] = useState<{
     classId: string;
     batchId: string;
@@ -98,7 +102,9 @@ export function ClassesWorkspace() {
 
   // KPI metrics for selected session + institute-wide plan capacity
   const kpis = useMemo(() => {
-    const activeClasses = sessionClasses.filter((c) => c.status === "active").length;
+    const activeClasses = sessionClasses.filter(
+      (c) => c.status === "active",
+    ).length;
     const activeBatches = sessionBatches.filter((b) => b.status === "active");
     const enrolled = activeBatches.reduce(
       (sum, b) => sum + getBatchOccupancy(b, store.students).activeCount,
@@ -114,7 +120,9 @@ export function ClassesWorkspace() {
     const hasArchivedInActive = sessionClasses.some(
       (c) =>
         c.status === "active" &&
-        sessionBatches.some((b) => b.class_id === c.id && b.status === "archived"),
+        sessionBatches.some(
+          (b) => b.class_id === c.id && b.status === "archived",
+        ),
     );
     return {
       activeClasses,
@@ -149,10 +157,10 @@ export function ClassesWorkspace() {
   }, [sessionClasses, sessionBatches, statusView, query]);
 
   const rosterBatch = rosterBatchId
-    ? store.batches.find((b) => b.id === rosterBatchId) ?? null
+    ? (store.batches.find((b) => b.id === rosterBatchId) ?? null)
     : null;
   const profileStudent = profileId
-    ? store.students.find((s) => s.id === profileId) ?? null
+    ? (store.students.find((s) => s.id === profileId) ?? null)
     : null;
   const profileSiblings = useMemo(() => {
     if (!profileStudent) return [];
@@ -180,7 +188,15 @@ export function ClassesWorkspace() {
       store.planLimit,
     );
     return res.ok ? undefined : res.reason;
-  }, [profileStudent, store.batches, store.classMap, store.sessionMap, store.students, store.activeStudentCount, store.planLimit]);
+  }, [
+    profileStudent,
+    store.batches,
+    store.classMap,
+    store.sessionMap,
+    store.students,
+    store.activeStudentCount,
+    store.planLimit,
+  ]);
 
   function requestArchiveClass(cls: ClassProgram) {
     const childBatches = store.batches.filter((b) => b.class_id === cls.id);
@@ -217,8 +233,8 @@ export function ClassesWorkspace() {
           <h1>Classes &amp; Batches</h1>
           <p className="cb-subtitle">
             <span className="cb-subtitle-full">
-              Organise programs, optional schedules and seat limits. Every active
-              student belongs to one batch.
+              Organise programs, optional schedules and seat limits. Every
+              active student belongs to one batch.
             </span>
             <span className="cb-subtitle-short">
               Programs, schedules &amp; seat limits.
@@ -292,9 +308,7 @@ export function ClassesWorkspace() {
           </select>
         </div>
 
-        <p className="cb-session-meta">
-          {formatSessionRange(selectedSession)}
-        </p>
+        <p className="cb-session-meta">{formatSessionRange(selectedSession)}</p>
       </section>
 
       {/* KPI summary cards — institute plan seats vs session batch seats */}
@@ -318,7 +332,9 @@ export function ClassesWorkspace() {
           <div>
             <small>Session enrolled</small>
             <strong>{kpis.enrolled}</strong>
-            <span className="cb-kpi-sub">In {selectedSession?.name ?? "session"}</span>
+            <span className="cb-kpi-sub">
+              In {selectedSession?.name ?? "session"}
+            </span>
           </div>
         </div>
         <div
@@ -362,8 +378,16 @@ export function ClassesWorkspace() {
         <div className="sm-pill-tabs" role="tablist" aria-label="Class status">
           {(
             [
-              ["active", "Active", sessionClasses.filter((c) => c.status === "active").length],
-              ["archived", "Archived", sessionClasses.filter((c) => c.status === "archived").length],
+              [
+                "active",
+                "Active",
+                sessionClasses.filter((c) => c.status === "active").length,
+              ],
+              [
+                "archived",
+                "Archived",
+                sessionClasses.filter((c) => c.status === "archived").length,
+              ],
               ["all", "All", sessionClasses.length],
             ] as const
           ).map(([key, label, count]) => (
@@ -439,9 +463,12 @@ export function ClassesWorkspace() {
             const clsBatches = sessionBatches.filter(
               (b) => b.class_id === cls.id,
             );
-            const activeBatches = clsBatches.filter((b) => b.status === "active");
+            const activeBatches = clsBatches.filter(
+              (b) => b.status === "active",
+            );
             const activeStudents = clsBatches.reduce(
-              (sum, b) => sum + getBatchOccupancy(b, store.students).activeCount,
+              (sum, b) =>
+                sum + getBatchOccupancy(b, store.students).activeCount,
               0,
             );
             const isOpen = expanded[cls.id] ?? true;
@@ -509,7 +536,7 @@ export function ClassesWorkspace() {
                     </div>
                   </button>
 
-                  {canAdmin && (
+                  {canAdmin && selectedSession?.status !== "archived" && (
                     <div className="cb-class-actions">
                       {cls.status === "active" && (
                         <button
@@ -559,17 +586,22 @@ export function ClassesWorkspace() {
                     {!clsBatches.length ? (
                       <div className="cb-no-batches">
                         No batches configured yet.
-                        {canAdmin && cls.status === "active" && (
-                          <button
-                            type="button"
-                            className="sm-text-btn"
-                            onClick={() =>
-                              setBatchDrawer({ mode: "create", classId: cls.id })
-                            }
-                          >
-                            + Add first batch
-                          </button>
-                        )}
+                        {canAdmin &&
+                          selectedSession?.status !== "archived" &&
+                          cls.status === "active" && (
+                            <button
+                              type="button"
+                              className="sm-text-btn"
+                              onClick={() =>
+                                setBatchDrawer({
+                                  mode: "create",
+                                  classId: cls.id,
+                                })
+                              }
+                            >
+                              + Add first batch
+                            </button>
+                          )}
                       </div>
                     ) : (
                       clsBatches.map((batch) => {
@@ -705,44 +737,48 @@ export function ClassesWorkspace() {
                               >
                                 <Plus size={14} /> Admit
                               </button>
-                              {canAdmin && (
-                                <div className="cb-batch-admin-icons">
-                                  <button
-                                    type="button"
-                                    className="sm-icon-btn"
-                                    aria-label={`Edit batch ${batch.name}`}
-                                    title="Edit batch"
-                                    onClick={() =>
-                                      setBatchDrawer({ mode: "edit", batch })
-                                    }
-                                  >
-                                    <Pencil size={15} />
-                                  </button>
-                                  {batch.status === "active" ? (
+                              {canAdmin &&
+                                selectedSession?.status !== "archived" &&
+                                cls.status === "active" && (
+                                  <div className="cb-batch-admin-icons">
                                     <button
                                       type="button"
                                       className="sm-icon-btn"
-                                      aria-label={`Archive batch ${batch.name}`}
-                                      title="Archive batch"
-                                      onClick={() => requestArchiveBatch(batch)}
-                                    >
-                                      <Archive size={15} />
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className="sm-icon-btn"
-                                      aria-label={`Restore batch ${batch.name}`}
-                                      title="Restore batch"
+                                      aria-label={`Edit batch ${batch.name}`}
+                                      title="Edit batch"
                                       onClick={() =>
-                                        store.restoreBatch(batch.id)
+                                        setBatchDrawer({ mode: "edit", batch })
                                       }
                                     >
-                                      <RotateCcw size={15} />
+                                      <Pencil size={15} />
                                     </button>
-                                  )}
-                                </div>
-                              )}
+                                    {batch.status === "active" ? (
+                                      <button
+                                        type="button"
+                                        className="sm-icon-btn"
+                                        aria-label={`Archive batch ${batch.name}`}
+                                        title="Archive batch"
+                                        onClick={() =>
+                                          requestArchiveBatch(batch)
+                                        }
+                                      >
+                                        <Archive size={15} />
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="sm-icon-btn"
+                                        aria-label={`Restore batch ${batch.name}`}
+                                        title="Restore batch"
+                                        onClick={() =>
+                                          store.restoreBatch(batch.id)
+                                        }
+                                      >
+                                        <RotateCcw size={15} />
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                             </div>
                           </div>
                         );
@@ -794,7 +830,12 @@ export function ClassesWorkspace() {
           students={store.students}
           role={store.role}
           planAtCapacity={planAtCapacity}
-          suspended={Boolean(transferStudentObj || profileStudent || admissionPreset || printStudent)}
+          suspended={Boolean(
+            transferStudentObj ||
+            profileStudent ||
+            admissionPreset ||
+            printStudent,
+          )}
           onAdmitHere={() =>
             setAdmissionPreset({
               classId: rosterBatch.class_id,

@@ -197,10 +197,7 @@ export function BatchRosterDrawer({
           ) : (
             <ul className="cb-roster-list">
               {list.map((s) => (
-                <li
-                  key={s.id}
-                  className={s.active ? "" : "is-inactive"}
-                >
+                <li key={s.id} className={s.active ? "" : "is-inactive"}>
                   <button
                     type="button"
                     className="cb-roster-student"

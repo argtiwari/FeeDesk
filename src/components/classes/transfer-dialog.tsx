@@ -29,7 +29,10 @@ type Props = {
   onClose: () => void;
 };
 
-function feeSummary(batch: BatchRecord | undefined, cls: ClassProgram | undefined) {
+function feeSummary(
+  batch: BatchRecord | undefined,
+  cls: ClassProgram | undefined,
+) {
   if (!batch) return "—";
   const fee = getEffectiveBatchFee(batch, cls);
   if (fee === undefined) return "Not set";
@@ -218,7 +221,10 @@ export function TransferDialog({
               <span>Destination fee preview</span>
               <strong>{targetFeeLabel}</strong>
             </div>
-            <p>Preview only — transfers do not create invoices or alter past dues.</p>
+            <p>
+              Preview only — transfers do not create invoices or alter past
+              dues.
+            </p>
           </div>
         )}
 
@@ -240,7 +246,9 @@ export function TransferDialog({
                 );
                 if (!classBatches.length) return null;
                 const sess = sessionMap.get(cls.session_id);
-                const groupLabel = sess ? `${cls.name} · ${sess.name}` : cls.name;
+                const groupLabel = sess
+                  ? `${cls.name} · ${sess.name}`
+                  : cls.name;
                 return (
                   <optgroup key={cls.id} label={groupLabel}>
                     {classBatches.map((b) => {

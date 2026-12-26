@@ -161,7 +161,14 @@ export function BulkImportDialog({
         activeCount,
         planLimit,
       ),
-    [readyRows, batchRecords, classRecords, existingStudents, activeCount, planLimit],
+    [
+      readyRows,
+      batchRecords,
+      classRecords,
+      existingStudents,
+      activeCount,
+      planLimit,
+    ],
   );
   const exceedsCapacity = capacityCheck.exceedsPlanLimit;
   const hasBatchOverflow = capacityCheck.batchOverflows.length > 0;
@@ -485,7 +492,8 @@ export function BulkImportDialog({
                             `${o.batchLabel}: ${o.current} enrolled + ${o.adding} importing = ${o.current + o.adding}/${o.capacity} (over by ${o.overflow})`,
                         )
                         .join(" · ")}
-                      . Increase batch capacity or reassign rows before importing.
+                      . Increase batch capacity or reassign rows before
+                      importing.
                     </p>
                   </div>
                 </div>

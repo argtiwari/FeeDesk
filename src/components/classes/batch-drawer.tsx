@@ -52,8 +52,7 @@ export function BatchDrawer({
   const nameRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const t = setTimeout(() => nameRef.current?.focus(), 40);
-    return () => clearTimeout(t);
+    nameRef.current?.focus();
   }, []);
 
   useEffect(() => {
@@ -64,7 +63,12 @@ export function BatchDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const errors = validateBatchDraft(draft, existingBatches, students, batch?.id);
+  const errors = validateBatchDraft(
+    draft,
+    existingBatches,
+    students,
+    batch?.id,
+  );
   const parentClass = classes.find((c) => c.id === draft.class_id);
   const activeEnrolled = batch
     ? students.filter((s) => s.active && s.batch_id === batch.id).length
@@ -182,8 +186,14 @@ export function BatchDrawer({
               </div>
 
               <div className="sm-field">
-                <span className="cb-field-label">Weekly schedule (optional)</span>
-                <div className="cb-day-chips" role="group" aria-label="Weekly schedule days">
+                <span className="cb-field-label">
+                  Weekly schedule (optional)
+                </span>
+                <div
+                  className="cb-day-chips"
+                  role="group"
+                  aria-label="Weekly schedule days"
+                >
                   {WEEKDAYS.map((day) => {
                     const active = draft.days.includes(day);
                     return (

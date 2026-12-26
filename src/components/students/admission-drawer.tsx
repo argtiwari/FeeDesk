@@ -40,7 +40,6 @@ import {
 } from "@/lib/classes-types";
 import { StudentAvatar } from "./student-avatar";
 
-
 type Props = {
   mode: "create" | "edit";
   student?: StudentRecord;
@@ -54,7 +53,11 @@ type Props = {
   existingStudents: StudentRecord[];
   activeCount: number;
   planLimit: number;
-  onSave: (draft: StudentDraft, mode: "create" | "edit", targetId?: string) => StudentRecord | null;
+  onSave: (
+    draft: StudentDraft,
+    mode: "create" | "edit",
+    targetId?: string,
+  ) => StudentRecord | null;
   onClose: () => void;
 };
 
@@ -84,7 +87,9 @@ export function AdmissionDrawer({
   const [selectedClassId, setSelectedClassId] = useState<string>(() => {
     if (initialClassId) return initialClassId;
     if (batchRecords && student?.batch_id) {
-      return batchRecords.find((b) => b.id === student.batch_id)?.class_id ?? "";
+      return (
+        batchRecords.find((b) => b.id === student.batch_id)?.class_id ?? ""
+      );
     }
     return "";
   });
@@ -96,21 +101,23 @@ export function AdmissionDrawer({
     () =>
       isEdit &&
       Boolean(
-          initialDraft.guardian_relation ||
-          initialDraft.father_name ||
-          initialDraft.mother_name ||
-          initialDraft.alternate_mobile ||
-          !initialDraft.whatsapp_same ||
-          initialDraft.date_of_birth ||
-          initialDraft.gender ||
-          initialDraft.previous_school ||
-          initialDraft.admission_number ||
-          initialDraft.roll_number ||
-          initialDraft.address ||
-          initialDraft.remarks,
+        initialDraft.guardian_relation ||
+        initialDraft.father_name ||
+        initialDraft.mother_name ||
+        initialDraft.alternate_mobile ||
+        !initialDraft.whatsapp_same ||
+        initialDraft.date_of_birth ||
+        initialDraft.gender ||
+        initialDraft.previous_school ||
+        initialDraft.admission_number ||
+        initialDraft.roll_number ||
+        initialDraft.address ||
+        initialDraft.remarks,
       ),
   );
-  const [touched, setTouched] = useState<Partial<Record<keyof StudentDraft, boolean>>>({});
+  const [touched, setTouched] = useState<
+    Partial<Record<keyof StudentDraft, boolean>>
+  >({});
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [dismissedMobile, setDismissedMobile] = useState<string>("");
@@ -150,7 +157,10 @@ export function AdmissionDrawer({
     !appliedGuardianKey;
 
   const atCapacity = !isEdit && activeCount >= planLimit;
-  const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
+  const batchMap = useMemo(
+    () => new Map(batches.map((b) => [b.id, b])),
+    [batches],
+  );
   const sessionStatusMap = useMemo(
     () => new Map((sessionRecords ?? []).map((s) => [s.id, s.status])),
     [sessionRecords],
@@ -163,7 +173,9 @@ export function AdmissionDrawer({
             if (sessionStatusMap.get(c.session_id) === "archived") return false;
             return (
               !batchRecords ||
-              batchRecords.some((b) => b.class_id === c.id && b.status === "active")
+              batchRecords.some(
+                (b) => b.class_id === c.id && b.status === "active",
+              )
             );
           })
         : [],
@@ -172,18 +184,20 @@ export function AdmissionDrawer({
   const dependentBatches = useMemo(() => {
     if (!batchRecords) return [];
     return batchRecords.filter((b) => {
-      if (isEdit && student && b.id === student.batch_id) return true;
+      if (isEdit && student && b.id === student.batch_id)
+        return b.class_id === selectedClassId;
       if (b.status !== "active") return false;
       if (sessionStatusMap.get(b.session_id) === "archived") return false;
       return selectedClassId ? b.class_id === selectedClassId : true;
     });
   }, [batchRecords, selectedClassId, isEdit, student, sessionStatusMap]);
-  const selectedBatchRecord = batchRecords?.find((b) => b.id === draft.batch_id);
+  const selectedBatchRecord = batchRecords?.find(
+    (b) => b.id === draft.batch_id,
+  );
   const selectedBatchOcc = selectedBatchRecord
     ? getBatchOccupancy(selectedBatchRecord, existingStudents)
     : null;
-  const batchAtCapacity =
-    !isEdit && Boolean(selectedBatchOcc?.isFull);
+  const batchAtCapacity = !isEdit && Boolean(selectedBatchOcc?.isFull);
   const saveBlocked = atCapacity || batchAtCapacity;
   const selectedBatch = batchMap.get(draft.batch_id);
   const hasQuickSummary =
@@ -229,7 +243,10 @@ export function AdmissionDrawer({
     onClose();
   }
 
-  function update<K extends keyof StudentDraft>(key: K, value: StudentDraft[K]) {
+  function update<K extends keyof StudentDraft>(
+    key: K,
+    value: StudentDraft[K],
+  ) {
     setDraft((prev) => ({ ...prev, [key]: value }));
     if (key === "name" || key === "mobile" || key === "batch_id") {
       setAllowDuplicate(false);
@@ -479,11 +496,7 @@ export function AdmissionDrawer({
             {/* Contextual Summary Chip when Additional Details accordion is open */}
             {hasQuickSummary && (
               <div className="sm-summary-chip">
-                <StudentAvatar
-                  name={draft.name}
-                  seed={draft.name}
-                  size="sm"
-                />
+                <StudentAvatar name={draft.name} seed={draft.name} size="sm" />
                 <div className="sm-summary-chip-text">
                   <strong>{draft.name.trim()}</strong>
                   <span>{selectedBatch?.label}</span>
@@ -501,6 +514,9 @@ export function AdmissionDrawer({
 
             {/* Core Quick Admission fields */}
             <div className="sm-field-stack">
+              {isEdit && student?.active && (
+                <p>Use Transfer in the student profile to change batch.</p>
+              )}
               <div className="sm-field">
                 <label htmlFor="adm-name">
                   Student name{" "}
@@ -583,7 +599,11 @@ export function AdmissionDrawer({
 
               {/* Smart Guardian Autofill — requires explicit consent */}
               {showGuardianCard && (
-                <div className="sm-guardian-card" role="region" aria-label="Matching guardian records">
+                <div
+                  className="sm-guardian-card"
+                  role="region"
+                  aria-label="Matching guardian records"
+                >
                   <div className="sm-guardian-card-head">
                     <Users size={17} />
                     <div>
@@ -599,12 +619,15 @@ export function AdmissionDrawer({
                       <div className="sm-guardian-match-info">
                         <strong>
                           {g.guardian_name}
-                          {g.guardian_relation ? ` (${g.guardian_relation})` : ""}
+                          {g.guardian_relation
+                            ? ` (${g.guardian_relation})`
+                            : ""}
                         </strong>
                         <ul>
                           {g.students.map((s) => (
                             <li key={s.id}>
-                              {s.name} · {batchMap.get(s.batch_id)?.label ?? "—"} (
+                              {s.name} ·{" "}
+                              {batchMap.get(s.batch_id)?.label ?? "—"} (
                               {s.student_id})
                             </li>
                           ))}
@@ -716,6 +739,7 @@ export function AdmissionDrawer({
                       </label>
                       <select
                         id="adm-class"
+                        disabled={isEdit && student?.active}
                         value={selectedClassId}
                         onChange={(e) => {
                           const nextClass = e.target.value;
@@ -744,6 +768,7 @@ export function AdmissionDrawer({
                       </label>
                       <select
                         id="adm-batch"
+                        disabled={isEdit && student?.active}
                         data-field="batch_id"
                         value={draft.batch_id}
                         aria-invalid={Boolean(fieldError("batch_id"))}
@@ -759,7 +784,9 @@ export function AdmissionDrawer({
                         onBlur={() => touch("batch_id")}
                       >
                         <option value="">
-                          {selectedClassId ? "Select batch" : "Choose class first"}
+                          {selectedClassId
+                            ? "Select batch"
+                            : "Choose class first"}
                         </option>
                         {dependentBatches.map((b) => {
                           const occ = getBatchOccupancy(b, existingStudents);
@@ -783,7 +810,11 @@ export function AdmissionDrawer({
                         })}
                       </select>
                       {fieldError("batch_id") && (
-                        <p id="err-batch" className="sm-field-error" role="alert">
+                        <p
+                          id="err-batch"
+                          className="sm-field-error"
+                          role="alert"
+                        >
                           {fieldError("batch_id")}
                         </p>
                       )}
@@ -835,6 +866,7 @@ export function AdmissionDrawer({
                     </label>
                     <select
                       id="adm-batch"
+                      disabled={isEdit && student?.active}
                       data-field="batch_id"
                       value={draft.batch_id}
                       aria-invalid={Boolean(fieldError("batch_id"))}
@@ -916,9 +948,10 @@ export function AdmissionDrawer({
                   <div className="sm-id-legend">
                     <Info size={14} aria-hidden="true" />
                     <span>
-                      <strong>Student ID</strong> is permanent &amp; auto-assigned.{" "}
-                      <strong>Admission No.</strong> is institute-defined.{" "}
-                      <strong>Roll No.</strong> is for this class/session.
+                      <strong>Student ID</strong> is permanent &amp;
+                      auto-assigned. <strong>Admission No.</strong> is
+                      institute-defined. <strong>Roll No.</strong> is for this
+                      class/session.
                     </span>
                   </div>
 
@@ -964,7 +997,9 @@ export function AdmissionDrawer({
 
                   <div className="sm-field-row">
                     <div className="sm-field">
-                      <label htmlFor="adm-relation">Guardian relationship</label>
+                      <label htmlFor="adm-relation">
+                        Guardian relationship
+                      </label>
                       <select
                         id="adm-relation"
                         data-field="guardian_relation"
@@ -1203,11 +1238,7 @@ export function AdmissionDrawer({
               className="sm-btn sm-btn--primary sm-btn-save"
               disabled={busy || saveBlocked}
             >
-              {busy
-                ? "Saving…"
-                : isEdit
-                  ? "Save changes"
-                  : "Save student"}
+              {busy ? "Saving…" : isEdit ? "Save changes" : "Save student"}
             </button>
           </div>
         </form>
@@ -1223,8 +1254,8 @@ export function AdmissionDrawer({
             >
               <h3 id="discard-title">Discard unsaved changes?</h3>
               <p>
-                You have entered details that haven’t been saved yet. Leaving now
-                will clear them.
+                You have entered details that haven’t been saved yet. Leaving
+                now will clear them.
               </p>
               <div className="sm-confirm-actions">
                 <button

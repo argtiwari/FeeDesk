@@ -18,6 +18,8 @@ import {
   formatBatchTransferLabel,
   parseRupeesToPaise,
   validateTransfer,
+  validateClassDraft,
+  validateBatchDraft,
   type AcademicSession,
   type BatchDraft,
   type BatchRecord,
@@ -72,10 +74,10 @@ export type PrototypeStore = {
     effectiveDate: string,
     reason: string,
   ) => StudentRecord | null;
-  saveClass: (draft: ClassDraft, editId?: string) => ClassProgram;
+  saveClass: (draft: ClassDraft, editId?: string) => void;
   archiveClass: (classId: string) => void;
   restoreClass: (classId: string) => void;
-  saveBatch: (draft: BatchDraft, editId?: string) => BatchRecord;
+  saveBatch: (draft: BatchDraft, editId?: string) => void;
   archiveBatch: (batchId: string) => void;
   restoreBatch: (batchId: string) => void;
   toast: string;
@@ -86,7 +88,9 @@ const StoreContext = createContext<PrototypeStore | null>(null);
 
 export function PrototypeProvider({ children }: { children: ReactNode }) {
   const [role, setRoleState] = useState<UserRole>("admin");
-  const [sessions] = useState<AcademicSession[]>(() => createPrototypeSessions());
+  const [sessions] = useState<AcademicSession[]>(() =>
+    createPrototypeSessions(),
+  );
   const [classes, setClasses] = useState<ClassProgram[]>(() =>
     createPrototypeClasses(),
   );
@@ -139,7 +143,13 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         className: cls?.name ?? "Unassigned",
         name: b.name,
         sessionName: sess?.name ?? "—",
-        label: b.name,
+        label: batches.some(
+          (other) =>
+            other.id !== b.id &&
+            other.name.toLowerCase() === b.name.toLowerCase(),
+        )
+          ? formatBatchTransferLabel(cls, b, sess)
+          : b.name,
       };
       return opt;
     });
@@ -171,64 +181,61 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         ? sessions.find((s) => s.id === targetBatch.session_id)
         : undefined;
 
-      if (mode === "edit" && targetId) {
+      if (mode === "edit") {
+        if (role !== "admin" || !targetId) return null;
         const existingStudent = students.find((s) => s.id === targetId);
         if (!existingStudent) return null;
-        if (existingStudent.active && existingStudent.batch_id !== draft.batch_id) {
-          const cap = checkAdmissionCapacity(
-            targetBatch,
-            targetClass,
-            targetSession,
-            students,
-            activeStudentCount - 1,
-            PROTOTYPE_PLAN.studentLimit,
-          );
-          if (!cap.ok) {
-            showToast(cap.reason);
-            return null;
-          }
-        }
-        let updated!: StudentRecord;
+        const reassigned = existingStudent.batch_id !== draft.batch_id;
+        if (
+          reassigned &&
+          (existingStudent.active ||
+            !targetBatch ||
+            !targetClass ||
+            !targetSession ||
+            targetBatch.status !== "active" ||
+            targetClass.status !== "active" ||
+            targetSession.status === "archived")
+        )
+          return null;
+        const updated: StudentRecord = {
+          ...existingStudent,
+          name: draft.name,
+          guardian_name: draft.guardian_name,
+          guardian_relation: draft.guardian_relation || undefined,
+          father_name: draft.father_name || undefined,
+          mother_name: draft.mother_name || undefined,
+          mobile: draft.mobile,
+          alternate_mobile: draft.alternate_mobile || undefined,
+          whatsapp_same: draft.whatsapp_same,
+          whatsapp_mobile:
+            !draft.whatsapp_same && draft.whatsapp_mobile
+              ? draft.whatsapp_mobile
+              : undefined,
+          batch_id: draft.batch_id,
+          admitted_on: draft.admitted_on,
+          admission_number: draft.admission_number || undefined,
+          roll_number: draft.roll_number || undefined,
+          date_of_birth: draft.date_of_birth || undefined,
+          gender: draft.gender || undefined,
+          previous_school: draft.previous_school || undefined,
+          address: draft.address || undefined,
+          remarks: draft.remarks || undefined,
+          updated_at: nowIso,
+          history: [
+            {
+              id: "evt-" + crypto.randomUUID(),
+              date: today,
+              action: "Updated",
+              note: reassigned
+                ? `Reassigned inactive student from ${batchMap.get(existingStudent.batch_id)?.label} to ${batchMap.get(draft.batch_id)?.label}.`
+                : "Student details updated.",
+              actor: PROTOTYPE_INSTITUTE.userName,
+            },
+            ...(existingStudent.history ?? []),
+          ],
+        };
         setStudents((prev) =>
-          prev.map((s) => {
-            if (s.id !== targetId) return s;
-            updated = {
-              ...s,
-              name: draft.name,
-              guardian_name: draft.guardian_name,
-              guardian_relation: draft.guardian_relation || undefined,
-              father_name: draft.father_name || undefined,
-              mother_name: draft.mother_name || undefined,
-              mobile: draft.mobile,
-              alternate_mobile: draft.alternate_mobile || undefined,
-              whatsapp_same: draft.whatsapp_same,
-              whatsapp_mobile:
-                !draft.whatsapp_same && draft.whatsapp_mobile
-                  ? draft.whatsapp_mobile
-                  : undefined,
-              batch_id: draft.batch_id,
-              admitted_on: draft.admitted_on,
-              admission_number: draft.admission_number || undefined,
-              roll_number: draft.roll_number || undefined,
-              date_of_birth: draft.date_of_birth || undefined,
-              gender: draft.gender || undefined,
-              previous_school: draft.previous_school || undefined,
-              address: draft.address || undefined,
-              remarks: draft.remarks || undefined,
-              updated_at: nowIso,
-              history: [
-                {
-                  id: "evt-" + crypto.randomUUID().slice(0, 6),
-                  date: today,
-                  action: "Updated",
-                  note: "Student details updated.",
-                  actor: PROTOTYPE_INSTITUTE.userName,
-                },
-                ...(s.history ?? []),
-              ],
-            };
-            return updated;
-          }),
+          prev.map((row) => (row.id === targetId ? updated : row)),
         );
         showToast(`Updated ${draft.name}’s profile.`);
         return updated;
@@ -254,7 +261,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         targetSession,
       );
       const created: StudentRecord = {
-        id: "proto-stu-" + crypto.randomUUID().slice(0, 8),
+        id: "proto-stu-" + crypto.randomUUID(),
         student_id: code,
         name: draft.name,
         guardian_name: draft.guardian_name,
@@ -282,7 +289,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         updated_at: nowIso,
         history: [
           {
-            id: "evt-" + crypto.randomUUID().slice(0, 6),
+            id: "evt-" + crypto.randomUUID(),
             date: draft.admitted_on,
             action: "Admitted",
             note: `Enrolled in ${batchLabel}.`,
@@ -295,11 +302,22 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       showToast(`Added ${created.name} (${created.student_id}).`);
       return created;
     },
-    [students, batches, classes, sessions, activeStudentCount, lastNumber, showToast],
+    [
+      role,
+      batchMap,
+      students,
+      batches,
+      classes,
+      sessions,
+      activeStudentCount,
+      lastNumber,
+      showToast,
+    ],
   );
 
   const bulkImportStudents = useCallback(
     (drafts: StudentDraft[]): number => {
+      if (role !== "admin") return 0;
       const check = checkBulkBatchCapacity(
         drafts.map((d) => d.batch_id),
         batches,
@@ -325,10 +343,20 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         const b = batches.find((x) => x.id === d.batch_id);
         const c = b ? classes.find((x) => x.id === b.class_id) : undefined;
         const s = b ? sessions.find((x) => x.id === b.session_id) : undefined;
-        return !b || b.status !== "active" || c?.status === "archived" || s?.status === "archived";
+        return (
+          !b ||
+          !c ||
+          !s ||
+          c.session_id !== s.id ||
+          b.status !== "active" ||
+          c.status !== "active" ||
+          s.status === "archived"
+        );
       });
       if (closedTarget) {
-        showToast("Import blocked: one or more rows target an archived class, batch, or session.");
+        showToast(
+          "Import blocked: one or more rows target an archived class, batch, or session.",
+        );
         return 0;
       }
 
@@ -343,7 +371,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         const c = b ? classes.find((x) => x.id === b.class_id) : undefined;
         const s = b ? sessions.find((x) => x.id === b.session_id) : undefined;
         const rec: StudentRecord = {
-          id: "proto-imp-" + crypto.randomUUID().slice(0, 8),
+          id: "proto-imp-" + crypto.randomUUID(),
           student_id: next.code,
           name: draft.name,
           guardian_name: draft.guardian_name,
@@ -369,7 +397,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
           updated_at: nowIso,
           history: [
             {
-              id: "evt-" + crypto.randomUUID().slice(0, 6),
+              id: "evt-" + crypto.randomUUID(),
               date: draft.admitted_on,
               action: "Imported",
               note: `Imported via CSV into ${formatBatchTransferLabel(c, b, s)}.`,
@@ -382,10 +410,21 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       }
       setStudents((prev) => [...added.reverse(), ...prev]);
       setLastNumber(seq);
-      showToast(`Imported ${added.length} student${added.length === 1 ? "" : "s"}.`);
+      showToast(
+        `Imported ${added.length} student${added.length === 1 ? "" : "s"}.`,
+      );
       return added.length;
     },
-    [students, batches, classes, sessions, activeStudentCount, lastNumber, showToast],
+    [
+      role,
+      students,
+      batches,
+      classes,
+      sessions,
+      activeStudentCount,
+      lastNumber,
+      showToast,
+    ],
   );
 
   const deactivateStudent = useCallback(
@@ -402,7 +441,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
                 updated_at: new Date().toISOString(),
                 history: [
                   {
-                    id: "evt-" + crypto.randomUUID().slice(0, 6),
+                    id: "evt-" + crypto.randomUUID(),
                     date,
                     action: "Deactivated",
                     note: reason,
@@ -453,7 +492,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
                 updated_at: new Date().toISOString(),
                 history: [
                   {
-                    id: "evt-" + crypto.randomUUID().slice(0, 6),
+                    id: "evt-" + crypto.randomUUID(),
                     date: today,
                     action: "Reactivated",
                     note: `Returned to active enrollment in ${formatBatchTransferLabel(targetClass, targetBatch, targetSession)}.`,
@@ -482,7 +521,9 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       if (!existing) return null;
       const target = batches.find((b) => b.id === targetBatchId);
       const targetClass = target ? classMap.get(target.class_id) : undefined;
-      const targetSession = target ? sessionMap.get(target.session_id) : undefined;
+      const targetSession = target
+        ? sessionMap.get(target.session_id)
+        : undefined;
       const issue = validateTransfer(
         existing,
         target,
@@ -496,70 +537,80 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         return null;
       }
       const fromBatch = batches.find((b) => b.id === existing.batch_id);
-      const fromClass = fromBatch ? classMap.get(fromBatch.class_id) : undefined;
-      const fromSession = fromBatch ? sessionMap.get(fromBatch.session_id) : undefined;
-      const fromLabel = formatBatchTransferLabel(fromClass, fromBatch, fromSession);
-      const toLabel = formatBatchTransferLabel(targetClass, target, targetSession);
-
-      let updated: StudentRecord | null = null;
-      setStudents((prev) =>
-        prev.map((s) => {
-          if (s.id !== studentId) return s;
-          const note = reason
-            ? `From ${fromLabel} to ${toLabel} — ${reason}`
-            : `From ${fromLabel} to ${toLabel}`;
-          updated = {
-            ...s,
-            batch_id: targetBatchId,
-            updated_at: new Date().toISOString(),
-            history: [
-              {
-                id: "evt-" + crypto.randomUUID().slice(0, 6),
-                date: effectiveDate,
-                action: "Transferred",
-                note,
-                actor: PROTOTYPE_INSTITUTE.userName,
-              },
-              ...(s.history ?? []),
-            ],
-          };
-          return updated;
-        }),
+      const fromClass = fromBatch
+        ? classMap.get(fromBatch.class_id)
+        : undefined;
+      const fromSession = fromBatch
+        ? sessionMap.get(fromBatch.session_id)
+        : undefined;
+      const fromLabel = formatBatchTransferLabel(
+        fromClass,
+        fromBatch,
+        fromSession,
       );
-      if (updated) {
-        const u = updated as StudentRecord;
-        showToast(`Transferred ${u.name} to ${toLabel}.`);
-      }
+      const toLabel = formatBatchTransferLabel(
+        targetClass,
+        target,
+        targetSession,
+      );
+
+      const note = reason
+        ? `From ${fromLabel} to ${toLabel} — ${reason}`
+        : `From ${fromLabel} to ${toLabel}`;
+      const updated: StudentRecord = {
+        ...existing,
+        batch_id: targetBatchId,
+        updated_at: new Date().toISOString(),
+        history: [
+          {
+            id: "evt-" + crypto.randomUUID(),
+            date: effectiveDate,
+            action: "Transferred",
+            note,
+            actor: PROTOTYPE_INSTITUTE.userName,
+          },
+          ...(existing.history ?? []),
+        ],
+      };
+      setStudents((prev) =>
+        prev.map((row) => (row.id === studentId ? updated : row)),
+      );
+      showToast(`Transferred ${updated.name} to ${toLabel}.`);
       return updated;
     },
     [role, students, batches, classMap, sessionMap, showToast],
   );
 
   const saveClass = useCallback(
-    (draft: ClassDraft, editId?: string): ClassProgram => {
+    (draft: ClassDraft, editId?: string): void => {
+      if (
+        role !== "admin" ||
+        !sessionMap.has(draft.session_id) ||
+        sessionMap.get(draft.session_id)?.status === "archived" ||
+        Object.keys(validateClassDraft(draft, classes, editId)).length
+      )
+        return;
       const fee = parseRupeesToPaise(draft.monthly_fee_rupees);
       const paise = fee.ok ? fee.value : undefined;
       const today = todayInKolkata();
 
       if (editId) {
-        let updated!: ClassProgram;
+        const c = classes.find((row) => row.id === editId);
+        if (!c) return;
+        const updated = {
+          ...c,
+          name: draft.name.trim(),
+          description: draft.description.trim() || undefined,
+          monthly_fee_paise: paise,
+        };
         setClasses((prev) =>
-          prev.map((c) => {
-            if (c.id !== editId) return c;
-            updated = {
-              ...c,
-              name: draft.name.trim(),
-              description: draft.description.trim() || undefined,
-              monthly_fee_paise: paise,
-            };
-            return updated;
-          }),
+          prev.map((row) => (row.id === editId ? updated : row)),
         );
         showToast(`Updated class “${draft.name.trim()}”.`);
-        return updated;
+        return;
       }
 
-      const id = "cls-" + crypto.randomUUID().slice(0, 8);
+      const id = "cls-" + crypto.randomUUID();
       const created: ClassProgram = {
         id,
         session_id: draft.session_id,
@@ -573,7 +624,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
 
       if (draft.auto_create_batch) {
         const defaultBatch: BatchRecord = {
-          id: "batch-" + crypto.randomUUID().slice(0, 8),
+          id: "batch-" + crypto.randomUUID(),
           class_id: id,
           session_id: draft.session_id,
           name: draft.default_batch_name.trim() || "Main batch",
@@ -588,18 +639,35 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       } else {
         showToast(`Created class “${created.name}”.`);
       }
-      return created;
+      return;
     },
-    [showToast],
+    [role, classes, sessionMap, showToast],
   );
 
   const archiveClass = useCallback(
     (classId: string) => {
-      if (role !== "admin") return;
+      if (
+        role !== "admin" ||
+        sessionMap.get(classMap.get(classId)?.session_id ?? "")?.status ===
+          "archived"
+      )
+        return;
+      if (
+        students.some(
+          (st) =>
+            st.active &&
+            batches.some(
+              (batch) => batch.id === st.batch_id && batch.class_id === classId,
+            ),
+        )
+      )
+        return;
       const today = todayInKolkata();
       setClasses((prev) =>
         prev.map((c) =>
-          c.id === classId ? { ...c, status: "archived", archived_at: today } : c,
+          c.id === classId
+            ? { ...c, status: "archived", archived_at: today }
+            : c,
         ),
       );
       setBatches((prev) =>
@@ -612,15 +680,22 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       const cls = classMap.get(classId);
       showToast(`Archived class “${cls?.name ?? ""}”.`);
     },
-    [role, classMap, showToast],
+    [role, classMap, sessionMap, students, batches, showToast],
   );
 
   const restoreClass = useCallback(
     (classId: string) => {
-      if (role !== "admin") return;
+      if (
+        role !== "admin" ||
+        sessionMap.get(classMap.get(classId)?.session_id ?? "")?.status ===
+          "archived"
+      )
+        return;
       setClasses((prev) =>
         prev.map((c) =>
-          c.id === classId ? { ...c, status: "active", archived_at: undefined } : c,
+          c.id === classId
+            ? { ...c, status: "active", archived_at: undefined }
+            : c,
         ),
       );
       setBatches((prev) =>
@@ -633,40 +708,50 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       const cls = classMap.get(classId);
       showToast(`Restored class “${cls?.name ?? ""}”.`);
     },
-    [role, classMap, showToast],
+    [role, classMap, sessionMap, showToast],
   );
 
   const saveBatch = useCallback(
-    (draft: BatchDraft, editId?: string): BatchRecord => {
+    (draft: BatchDraft, editId?: string): void => {
+      if (
+        role !== "admin" ||
+        classMap.get(draft.class_id)?.status !== "active" ||
+        classMap.get(draft.class_id)?.session_id !== draft.session_id ||
+        sessionMap.get(draft.session_id)?.status === "archived" ||
+        Object.keys(validateBatchDraft(draft, batches, students, editId)).length
+      )
+        return;
       const fee = parseRupeesToPaise(draft.monthly_fee_rupees);
       const paise = fee.ok ? fee.value : undefined;
-      const capacity = draft.capacity.trim() ? Number(draft.capacity.trim()) : undefined;
+      const capacity = draft.capacity.trim()
+        ? Number(draft.capacity.trim())
+        : undefined;
       const today = todayInKolkata();
 
       if (editId) {
-        let updated!: BatchRecord;
+        const b = batches.find((row) => row.id === editId);
+        if (!b) return;
+        const updated = {
+          ...b,
+          name: draft.name.trim(),
+          start_time: draft.start_time || undefined,
+          end_time: draft.end_time || undefined,
+          days: draft.days.length ? draft.days : undefined,
+          capacity,
+          monthly_fee_paise: paise,
+        };
         setBatches((prev) =>
-          prev.map((b) => {
-            if (b.id !== editId) return b;
-            updated = {
-              ...b,
-              name: draft.name.trim(),
-              start_time: draft.start_time || undefined,
-              end_time: draft.end_time || undefined,
-              days: draft.days.length ? draft.days : undefined,
-              capacity,
-              monthly_fee_paise: paise,
-            };
-            return updated;
-          }),
+          prev.map((row) => (row.id === editId ? updated : row)),
         );
         showToast(`Updated batch “${draft.name.trim()}”.`);
-        return updated;
+        return;
       }
 
-      const existingInClass = batches.filter((b) => b.class_id === draft.class_id);
+      const existingInClass = batches.filter(
+        (b) => b.class_id === draft.class_id,
+      );
       const created: BatchRecord = {
-        id: "batch-" + crypto.randomUUID().slice(0, 8),
+        id: "batch-" + crypto.randomUUID(),
         class_id: draft.class_id,
         session_id: draft.session_id,
         name: draft.name.trim(),
@@ -681,38 +766,55 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       };
       setBatches((prev) => [...prev, created]);
       showToast(`Created batch “${created.name}”.`);
-      return created;
+      return;
     },
-    [batches, showToast],
+    [role, classMap, sessionMap, batches, students, showToast],
   );
 
   const archiveBatch = useCallback(
     (batchId: string) => {
       if (role !== "admin") return;
+      if (students.some((st) => st.active && st.batch_id === batchId)) return;
       const today = todayInKolkata();
       const target = batches.find((b) => b.id === batchId);
+      if (
+        !target ||
+        classMap.get(target.class_id)?.status !== "active" ||
+        sessionMap.get(target.session_id)?.status === "archived"
+      )
+        return;
       setBatches((prev) =>
         prev.map((b) =>
-          b.id === batchId ? { ...b, status: "archived", archived_at: today } : b,
+          b.id === batchId
+            ? { ...b, status: "archived", archived_at: today }
+            : b,
         ),
       );
       showToast(`Archived batch “${target?.name ?? ""}”.`);
     },
-    [role, batches, showToast],
+    [role, batches, students, classMap, sessionMap, showToast],
   );
 
   const restoreBatch = useCallback(
     (batchId: string) => {
       if (role !== "admin") return;
       const target = batches.find((b) => b.id === batchId);
+      if (
+        !target ||
+        classMap.get(target.class_id)?.status !== "active" ||
+        sessionMap.get(target.session_id)?.status === "archived"
+      )
+        return;
       setBatches((prev) =>
         prev.map((b) =>
-          b.id === batchId ? { ...b, status: "active", archived_at: undefined } : b,
+          b.id === batchId
+            ? { ...b, status: "active", archived_at: undefined }
+            : b,
         ),
       );
       showToast(`Restored batch “${target?.name ?? ""}”.`);
     },
-    [role, batches, showToast],
+    [role, batches, classMap, sessionMap, showToast],
   );
 
   const value = useMemo<PrototypeStore>(

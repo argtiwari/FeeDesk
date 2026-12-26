@@ -24,9 +24,7 @@ import {
   UserX,
   X,
 } from "lucide-react";
-import {
-  PROTOTYPE_INSTITUTE,
-} from "@/lib/student-prototype";
+import { PROTOTYPE_INSTITUTE } from "@/lib/student-prototype";
 import {
   buildStudentsCsv,
   DEACTIVATION_REASONS,
@@ -47,7 +45,6 @@ import { AdmissionDrawer } from "./admission-drawer";
 import { StudentProfile } from "./student-profile";
 import { AdmissionPrintView } from "./admission-print";
 import { BulkImportDialog } from "./bulk-import";
-import "./students.css";
 
 type StatusFilter = "active" | "inactive" | "all";
 const PAGE_SIZE = 10;
@@ -190,7 +187,10 @@ export function StudentManagementPrototype() {
 
   const inactiveCount = students.length - activeCount;
   const seatsAvailable = Math.max(0, planLimit - activeCount);
-  const capacityPct = Math.min(100, Math.round((activeCount / planLimit) * 100));
+  const capacityPct = Math.min(
+    100,
+    Math.round((activeCount / planLimit) * 100),
+  );
   const capacityTone =
     seatsAvailable === 0 ? "danger" : capacityPct >= 85 ? "warning" : "ok";
 
@@ -231,7 +231,7 @@ export function StudentManagementPrototype() {
   const profileStudent = useMemo(
     () =>
       profileState
-        ? students.find((s) => s.id === profileState.id) ?? null
+        ? (students.find((s) => s.id === profileState.id) ?? null)
         : null,
     [profileState, students],
   );
@@ -275,7 +275,11 @@ export function StudentManagementPrototype() {
     return count;
   }
 
-  function handleDeactivate(student: StudentRecord, date: string, reason: string) {
+  function handleDeactivate(
+    student: StudentRecord,
+    date: string,
+    reason: string,
+  ) {
     store.deactivateStudent(student, date, reason);
   }
 
@@ -288,7 +292,9 @@ export function StudentManagementPrototype() {
     const csv = buildStudentsCsv(filtered, batchMap);
     const stamp = todayInKolkata();
     downloadCsv(`myfeedesk-students-${statusFilter}-${stamp}.csv`, csv);
-    showToast(`Exported ${filtered.length} fictional record${filtered.length === 1 ? "" : "s"}.`);
+    showToast(
+      `Exported ${filtered.length} fictional record${filtered.length === 1 ? "" : "s"}.`,
+    );
   }
 
   const canAdmin = role === "admin";
@@ -298,7 +304,14 @@ export function StudentManagementPrototype() {
     const b = batchRecords.find((x) => x.id === student.batch_id);
     const c = b ? classRecords.find((x) => x.id === b.class_id) : undefined;
     const s = b ? store.sessionMap.get(b.session_id) : undefined;
-    const res = checkAdmissionCapacity(b, c, s, students, activeCount, planLimit);
+    const res = checkAdmissionCapacity(
+      b,
+      c,
+      s,
+      students,
+      activeCount,
+      planLimit,
+    );
     return res.ok ? undefined : res.reason;
   };
   const profileReactivationBlock =
@@ -337,9 +350,7 @@ export function StudentManagementPrototype() {
               active students ·{" "}
               <span
                 className={
-                  seatsAvailable === 0
-                    ? "sm-seats-full"
-                    : "sm-seats-left"
+                  seatsAvailable === 0 ? "sm-seats-full" : "sm-seats-left"
                 }
               >
                 {seatsAvailable === 0
@@ -617,13 +628,13 @@ export function StudentManagementPrototype() {
                             aria-label={`Open profile for ${s.name} (${s.student_id})`}
                             onClick={(e) => {
                               captureReturnPoint(e.currentTarget);
-                              setProfileState({ id: s.id, section: "overview" });
+                              setProfileState({
+                                id: s.id,
+                                section: "overview",
+                              });
                             }}
                           >
-                            <StudentAvatar
-                              name={s.name}
-                              seed={s.student_id}
-                            />
+                            <StudentAvatar name={s.name} seed={s.student_id} />
                             <span>
                               <strong>{s.name}</strong>
                               {(s.roll_number || s.admission_number) && (
@@ -1093,9 +1104,7 @@ export function StudentManagementPrototype() {
             aria-modal="true"
             aria-labelledby="quick-deact-title"
           >
-            <h3 id="quick-deact-title">
-              Deactivate {quickDeactivate.name}?
-            </h3>
+            <h3 id="quick-deact-title">Deactivate {quickDeactivate.name}?</h3>
             <p>
               Record ({quickDeactivate.student_id}) is retained for history.
               Active seats drop from {activeCount} to {activeCount - 1} of{" "}

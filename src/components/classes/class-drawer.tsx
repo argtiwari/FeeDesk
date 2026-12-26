@@ -41,8 +41,7 @@ export function ClassDrawer({
   const nameRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const t = setTimeout(() => nameRef.current?.focus(), 40);
-    return () => clearTimeout(t);
+    nameRef.current?.focus();
   }, []);
 
   useEffect(() => {
@@ -120,7 +119,10 @@ export function ClassDrawer({
                   }
                 >
                   {sessions
-                    .filter((s) => s.status !== "archived" || s.id === cls?.session_id)
+                    .filter(
+                      (s) =>
+                        s.status !== "archived" || s.id === cls?.session_id,
+                    )
                     .map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} ({s.kind === "ongoing" ? "Rolling" : s.status})
@@ -249,8 +251,8 @@ export function ClassDrawer({
                   )}
                   <p className="cb-helper-inline">
                     <Info size={14} aria-hidden="true" />
-                    Great for tuition teachers and small institutes — you can add
-                    more batches anytime later.
+                    Great for tuition teachers and small institutes — you can
+                    add more batches anytime later.
                   </p>
                 </div>
               )}

@@ -166,18 +166,42 @@ describe("classes-types", () => {
   });
 
   it("enforces single-batch transfer rules, archive block and capacity overflow", () => {
-    expect(validateTransfer(students[0], batches[2], students, "2026-12-25", "2026-12-25")).toContain(
-      "Archived",
-    );
-    expect(validateTransfer(students[0], batches[0], students, "2026-12-25", "2026-12-25")).toContain(
-      "different",
-    );
-    expect(validateTransfer(students[0], batches[1], students, "2026-12-25", "2026-12-25")).toContain(
-      "full",
-    );
-    expect(validateTransfer(students[1], batches[0], students, "2026-12-25", "2026-12-25")).toContain(
-      "Reactivate",
-    );
+    expect(
+      validateTransfer(
+        students[0],
+        batches[2],
+        students,
+        "2026-12-25",
+        "2026-12-25",
+      ),
+    ).toContain("Archived");
+    expect(
+      validateTransfer(
+        students[0],
+        batches[0],
+        students,
+        "2026-12-25",
+        "2026-12-25",
+      ),
+    ).toContain("different");
+    expect(
+      validateTransfer(
+        students[0],
+        batches[1],
+        students,
+        "2026-12-25",
+        "2026-12-25",
+      ),
+    ).toContain("full");
+    expect(
+      validateTransfer(
+        students[1],
+        batches[0],
+        students,
+        "2026-12-25",
+        "2026-12-25",
+      ),
+    ).toContain("Reactivate");
     expect(
       validateTransfer(
         students[2],
@@ -220,7 +244,10 @@ describe("classes-types", () => {
     expect(formatSessionRange(ongoing)).toBe("Year-round rolling enrollment");
     expect(getBatchFeeSource(batches[0], classes[0])).toBe("default");
     expect(
-      getBatchFeeSource({ ...batches[0], monthly_fee_paise: 350000 }, classes[0]),
+      getBatchFeeSource(
+        { ...batches[0], monthly_fee_paise: 350000 },
+        classes[0],
+      ),
     ).toBe("override");
     expect(formatBatchTransferLabel(classes[0], batches[0], dated)).toBe(
       "Senior Youth → U-16 Boys (2026–27)",
@@ -242,15 +269,36 @@ describe("classes-types", () => {
     };
     // Institute plan full
     expect(
-      checkAdmissionCapacity(batches[0], classes[0], activeSession, students, 49, 49),
+      checkAdmissionCapacity(
+        batches[0],
+        classes[0],
+        activeSession,
+        students,
+        49,
+        49,
+      ),
     ).toMatchObject({ ok: false, code: "plan" });
     // Batch full (b2 has 1/1)
     expect(
-      checkAdmissionCapacity(batches[1], classes[0], activeSession, students, 10, 49),
+      checkAdmissionCapacity(
+        batches[1],
+        classes[0],
+        activeSession,
+        students,
+        10,
+        49,
+      ),
     ).toMatchObject({ ok: false, code: "batch" });
     // Archived batch / class / session
     expect(
-      checkAdmissionCapacity(batches[2], classes[0], activeSession, students, 10, 49),
+      checkAdmissionCapacity(
+        batches[2],
+        classes[0],
+        activeSession,
+        students,
+        10,
+        49,
+      ),
     ).toMatchObject({ ok: false, code: "archived" });
     expect(
       checkAdmissionCapacity(
@@ -263,11 +311,25 @@ describe("classes-types", () => {
       ),
     ).toMatchObject({ ok: false, code: "archived" });
     expect(
-      checkAdmissionCapacity(batches[0], classes[0], archivedSession, students, 10, 49),
+      checkAdmissionCapacity(
+        batches[0],
+        classes[0],
+        archivedSession,
+        students,
+        10,
+        49,
+      ),
     ).toMatchObject({ ok: false, code: "archived" });
     // Open batch passes
     expect(
-      checkAdmissionCapacity(batches[0], classes[0], activeSession, students, 10, 49),
+      checkAdmissionCapacity(
+        batches[0],
+        classes[0],
+        activeSession,
+        students,
+        10,
+        49,
+      ),
     ).toEqual({ ok: true });
 
     // CSV import: institute plan has room (2/49 -> 4/49), but b1 only has 1 seat left (1/2)
@@ -303,30 +365,116 @@ describe("classes-types", () => {
       admitted_on: "2026-06-15",
     };
     expect(
-      validateTransfer(activeStudentWithDate, batches[0], students, "2026-12-25", "2026-12-25", {
-        targetClass: archivedClass,
-      }),
+      validateTransfer(
+        activeStudentWithDate,
+        batches[0],
+        students,
+        "2026-12-25",
+        "2026-12-25",
+        {
+          targetClass: archivedClass,
+        },
+      ),
     ).toContain("archived class");
     expect(
-      validateTransfer(activeStudentWithDate, batches[0], students, "2026-12-25", "2026-12-25", {
-        targetSession: archivedSession,
-      }),
+      validateTransfer(
+        activeStudentWithDate,
+        batches[0],
+        students,
+        "2026-12-25",
+        "2026-12-25",
+        {
+          targetSession: archivedSession,
+        },
+      ),
     ).toContain("archived session");
     expect(
-      validateTransfer(activeStudentWithDate, batches[0], students, "2026-06-10", "2026-12-25"),
+      validateTransfer(
+        activeStudentWithDate,
+        batches[0],
+        students,
+        "2026-06-10",
+        "2026-12-25",
+      ),
     ).toContain("before admission date");
     expect(
-      validateTransfer(activeStudentWithDate, batches[0], students, "2026-12-26", "2026-12-25"),
+      validateTransfer(
+        activeStudentWithDate,
+        batches[0],
+        students,
+        "2026-12-26",
+        "2026-12-25",
+      ),
     ).toContain("future");
     expect(
-      validateTransfer(activeStudentWithDate, batches[0], students, "2026-02-30", "2026-12-25"),
+      validateTransfer(
+        activeStudentWithDate,
+        batches[0],
+        students,
+        "2026-02-30",
+        "2026-12-25",
+      ),
     ).toContain("valid effective date");
     // Plan capacity is intentionally NOT checked during transfers of active students.
     expect(
-      validateTransfer(activeStudentWithDate, batches[0], students, "2026-12-25", "2026-12-25", {
-        targetClass: classes[0],
-        targetSession: { id: "s1", name: "2026–27", kind: "dated", status: "active" },
-      }),
+      validateTransfer(
+        activeStudentWithDate,
+        batches[0],
+        students,
+        "2026-12-25",
+        "2026-12-25",
+        {
+          targetClass: classes[0],
+          targetSession: {
+            id: "s1",
+            name: "2026–27",
+            kind: "dated",
+            status: "active",
+          },
+        },
+      ),
     ).toBeNull();
   });
+});
+
+it("rejects orphan batches and out-of-order transfers", () => {
+  const session: AcademicSession = {
+    id: "s1",
+    name: "Current",
+    kind: "dated",
+    status: "active",
+  };
+  expect(
+    checkAdmissionCapacity(batches[0], undefined, session, students, 3, 49).ok,
+  ).toBe(false);
+  expect(
+    checkAdmissionCapacity(
+      batches[0],
+      classes[0],
+      { ...session, id: "another" },
+      students,
+      3,
+      49,
+    ).ok,
+  ).toBe(false);
+  expect(
+    validateTransfer(
+      {
+        ...students[2],
+        history: [
+          {
+            action: "Transferred",
+            id: "1",
+            date: "2026-12-20",
+            note: "Transfer",
+            actor: "Admin",
+          },
+        ],
+      },
+      batches[0],
+      students,
+      "2026-12-19",
+      "2026-12-25",
+    ),
+  ).toContain("last transfer");
 });
