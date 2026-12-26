@@ -65,6 +65,7 @@ save(
       where (institute_id in (a,b)) <> (user_id=any(users)))
     or exists (select from public.students where institute_id in (a,b) and name <> '${tag}')
     or exists (select from public.batches where institute_id in (a,b) and name <> '${tag}')
+    or exists (select from public.classes where institute_id in (a,b) and name <> '${tag}')
     or exists (select from public.academic_sessions where institute_id in (a,b) and name <> '${tag}')
     or exists (select from public.audit_logs where institute_id in (a,b)
       and actor_id is not null and not (actor_id=any(users))) then
@@ -72,6 +73,7 @@ save(
   end if;
   delete from public.students where institute_id in (a,b);
   delete from public.batches where institute_id in (a,b);
+  delete from public.classes where institute_id in (a,b);
   delete from public.academic_sessions where institute_id in (a,b);
   delete from public.institute_memberships where institute_id in (a,b);
   delete from fee_private.student_numbers where institute_id in (a,b);

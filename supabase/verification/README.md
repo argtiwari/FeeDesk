@@ -1,6 +1,6 @@
 # MyFeeDesk · Hosted security rehearsal
 
-Use a separate, disposable **staging** project with both approved migrations, normal RLS and grants, Data API enabled and email/password sign-in available. Keep fee_private outside the exposed schemas. No real users or records. Never use the current live project. This is a manual test, outside CI.
+Use a separate, disposable **staging** project with the reviewed migrations through 20261226000500 (after separate approval), normal RLS and grants, Data API enabled and email/password sign-in available. Keep fee_private outside the exposed schemas. No real users or records. Never use the current live project. This is a manual test, outside CI.
 
 ## 1. Prepare offline
 
@@ -30,7 +30,7 @@ From the same PowerShell window run the following once. Use only the staging **p
 .\check.ps1 -RunDirectory $dir
 ```
 
-Confirm the staging reference. The runner signs in four times and also sends anonymous requests without a user token. It writes sample sessions, batches and students. Expect four PASS lines covering identity and tenant isolation, admission and edits, protected records, then quota rollback. A single bulk request tries to exceed Starter by one student. It must fail with the expected database error and leave only two A students. Local database tests separately cover competing writers and term expiry.
+Confirm the staging reference. The runner signs in four times and also sends anonymous requests without a user token. It uses admin RPCs for ongoing sessions, classes and default batches, then admits fictional students. Use the matching scripts from the deployed revision for older schemas. Expect four PASS lines covering identity and tenant isolation, admission and edits, protected records, then quota rollback. A single bulk request tries to exceed Starter by one student. It must fail with the expected database error and leave only two A students. Local database tests separately cover competing writers and term expiry.
 
 An empty response to a filtered update can indicate RLS enforcement. The runner rechecks affected records. A wrong login, rate limit, unexpected API response or missing grant fails the run. Stop on failure and investigate without weakening policies. Record the failed check and HTTP status only. Avoid copying tokens or raw responses. Each retry needs a fresh fixture.
 
