@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  Camera,
   Check,
   ChevronDown,
   ChevronUp,
@@ -35,9 +34,6 @@ import {
 } from "@/lib/student-types";
 import { StudentAvatar } from "./student-avatar";
 
-const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
-const ALLOWED_PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
-
 type Props = {
   mode: "create" | "edit";
   student?: StudentRecord;
@@ -46,7 +42,11 @@ type Props = {
   existingStudents: StudentRecord[];
   activeCount: number;
   planLimit: number;
-  onSave: (draft: StudentDraft, mode: "create" | "edit", targetId?: string) => StudentRecord;
+  onSave: (
+    draft: StudentDraft,
+    mode: "create" | "edit",
+    targetId?: string,
+  ) => StudentRecord;
   onClose: () => void;
 };
 
@@ -63,7 +63,10 @@ export function AdmissionDrawer({
 }: Props) {
   const isEdit = mode === "edit" && Boolean(student);
   const initialDraft = useMemo(
-    () => (isEdit && student ? studentToDraft(student) : emptyDraft(todayInKolkata())),
+    () =>
+      isEdit && student
+        ? studentToDraft(student)
+        : emptyDraft(todayInKolkata()),
     [isEdit, student],
   );
   const [draft, setDraft] = useState<StudentDraft>(initialDraft);
@@ -74,24 +77,24 @@ export function AdmissionDrawer({
     () =>
       isEdit &&
       Boolean(
-        initialDraft.photo_url ||
-          initialDraft.guardian_relation ||
-          initialDraft.father_name ||
-          initialDraft.mother_name ||
-          initialDraft.alternate_mobile ||
-          !initialDraft.whatsapp_same ||
-          initialDraft.date_of_birth ||
-          initialDraft.gender ||
-          initialDraft.previous_school ||
-          initialDraft.admission_number ||
-          initialDraft.roll_number ||
-          initialDraft.address ||
-          initialDraft.remarks,
+        initialDraft.guardian_relation ||
+        initialDraft.father_name ||
+        initialDraft.mother_name ||
+        initialDraft.alternate_mobile ||
+        !initialDraft.whatsapp_same ||
+        initialDraft.date_of_birth ||
+        initialDraft.gender ||
+        initialDraft.previous_school ||
+        initialDraft.admission_number ||
+        initialDraft.roll_number ||
+        initialDraft.address ||
+        initialDraft.remarks,
       ),
   );
-  const [touched, setTouched] = useState<Partial<Record<keyof StudentDraft, boolean>>>({});
+  const [touched, setTouched] = useState<
+    Partial<Record<keyof StudentDraft, boolean>>
+  >({});
   const [submitAttempted, setSubmitAttempted] = useState(false);
-  const [photoError, setPhotoError] = useState("");
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [dismissedMobile, setDismissedMobile] = useState<string>("");
   const [appliedGuardianKey, setAppliedGuardianKey] = useState<string>("");
@@ -103,7 +106,6 @@ export function AdmissionDrawer({
 
   const nameRef = useRef<HTMLInputElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
-  const photoInputRef = useRef<HTMLInputElement>(null);
   const lockRef = useRef(false);
 
   const dirty = JSON.stringify(draft) !== initialSnapshot;
@@ -131,7 +133,10 @@ export function AdmissionDrawer({
     !appliedGuardianKey;
 
   const atCapacity = !isEdit && activeCount >= planLimit;
-  const batchMap = useMemo(() => new Map(batches.map((b) => [b.id, b])), [batches]);
+  const batchMap = useMemo(
+    () => new Map(batches.map((b) => [b.id, b])),
+    [batches],
+  );
   const selectedBatch = batchMap.get(draft.batch_id);
   const hasQuickSummary =
     Boolean(draft.name.trim()) && Boolean(selectedBatch) && expanded;
@@ -176,7 +181,10 @@ export function AdmissionDrawer({
     onClose();
   }
 
-  function update<K extends keyof StudentDraft>(key: K, value: StudentDraft[K]) {
+  function update<K extends keyof StudentDraft>(
+    key: K,
+    value: StudentDraft[K],
+  ) {
     setDraft((prev) => ({ ...prev, [key]: value }));
     if (key === "name" || key === "mobile" || key === "batch_id") {
       setAllowDuplicate(false);
@@ -213,27 +221,6 @@ export function AdmissionDrawer({
       address: suggestion.address ?? prev.address,
     }));
     setAppliedGuardianKey(suggestion.key);
-  }
-
-  function handlePhotoPick(file?: File) {
-    setPhotoError("");
-    if (!file) return;
-    if (!ALLOWED_PHOTO_TYPES.includes(file.type)) {
-      setPhotoError("Choose a JPG, PNG or WebP image.");
-      return;
-    }
-    if (file.size > MAX_PHOTO_BYTES) {
-      setPhotoError("Photo must be 2 MB or smaller.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        update("photo_url", reader.result);
-      }
-    };
-    reader.onerror = () => setPhotoError("Couldn’t read the selected image.");
-    reader.readAsDataURL(file);
   }
 
   function commit(addAnother: boolean) {
@@ -330,7 +317,6 @@ export function AdmissionDrawer({
         setAllowDuplicate(false);
         setAppliedGuardianKey(reuseGuardian ? "reused" : "");
         setDismissedMobile("");
-        setPhotoError("");
         setSavedBanner(
           `${saved.name} saved (${saved.student_id}). Ready for next admission.`,
         );
@@ -447,12 +433,7 @@ export function AdmissionDrawer({
             {/* Contextual Summary Chip when Additional Details accordion is open */}
             {hasQuickSummary && (
               <div className="sm-summary-chip">
-                <StudentAvatar
-                  name={draft.name}
-                  seed={draft.name}
-                  photoUrl={draft.photo_url || undefined}
-                  size="sm"
-                />
+                <StudentAvatar name={draft.name} seed={draft.name} size="sm" />
                 <div className="sm-summary-chip-text">
                   <strong>{draft.name.trim()}</strong>
                   <span>{selectedBatch?.label}</span>
@@ -552,7 +533,11 @@ export function AdmissionDrawer({
 
               {/* Smart Guardian Autofill — requires explicit consent */}
               {showGuardianCard && (
-                <div className="sm-guardian-card" role="region" aria-label="Matching guardian records">
+                <div
+                  className="sm-guardian-card"
+                  role="region"
+                  aria-label="Matching guardian records"
+                >
                   <div className="sm-guardian-card-head">
                     <Users size={17} />
                     <div>
@@ -568,12 +553,15 @@ export function AdmissionDrawer({
                       <div className="sm-guardian-match-info">
                         <strong>
                           {g.guardian_name}
-                          {g.guardian_relation ? ` (${g.guardian_relation})` : ""}
+                          {g.guardian_relation
+                            ? ` (${g.guardian_relation})`
+                            : ""}
                         </strong>
                         <ul>
                           {g.students.map((s) => (
                             <li key={s.id}>
-                              {s.name} · {batchMap.get(s.batch_id)?.label ?? "—"} (
+                              {s.name} ·{" "}
+                              {batchMap.get(s.batch_id)?.label ?? "—"} (
                               {s.student_id})
                             </li>
                           ))}
@@ -759,71 +747,14 @@ export function AdmissionDrawer({
 
               {expanded && (
                 <div id="additional-details" className="sm-accordion-panel">
-                  {/* Photo upload */}
-                  <div className="sm-photo-row">
-                    <button
-                      type="button"
-                      className="sm-photo-circle"
-                      aria-label="Upload student photo"
-                      onClick={() => photoInputRef.current?.click()}
-                    >
-                      {draft.photo_url ? (
-                        /* eslint-disable-next-line @next/next/no-img-element */
-                        <img src={draft.photo_url} alt="Student preview" />
-                      ) : (
-                        <Camera size={24} />
-                      )}
-                    </button>
-                    <div className="sm-photo-meta">
-                      <strong>
-                        {draft.photo_url
-                          ? "Student photo ready"
-                          : "Upload student photo"}
-                      </strong>
-                      <p>Clear face photo (JPG, PNG or WebP · max 2 MB)</p>
-                      <div className="sm-photo-actions">
-                        <button
-                          type="button"
-                          className="sm-text-btn"
-                          onClick={() => photoInputRef.current?.click()}
-                        >
-                          {draft.photo_url ? "Change photo" : "Choose photo"}
-                        </button>
-                        {draft.photo_url && (
-                          <button
-                            type="button"
-                            className="sm-text-btn sm-text-btn--danger"
-                            onClick={() => update("photo_url", "")}
-                          >
-                            <Trash2 size={14} /> Remove
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        ref={photoInputRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        hidden
-                        onChange={(e) => {
-                          handlePhotoPick(e.target.files?.[0]);
-                          e.target.value = "";
-                        }}
-                      />
-                      {photoError && (
-                        <p className="sm-field-error" role="alert">
-                          {photoError}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
                   {/* Identifiers clearly distinguished */}
                   <div className="sm-id-legend">
                     <Info size={14} aria-hidden="true" />
                     <span>
-                      <strong>Student ID</strong> is permanent &amp; auto-assigned.{" "}
-                      <strong>Admission No.</strong> is institute-defined.{" "}
-                      <strong>Roll No.</strong> is for this class/session.
+                      <strong>Student ID</strong> is permanent &amp;
+                      auto-assigned. <strong>Admission No.</strong> is
+                      institute-defined. <strong>Roll No.</strong> is for this
+                      class/session.
                     </span>
                   </div>
 
@@ -869,7 +800,9 @@ export function AdmissionDrawer({
 
                   <div className="sm-field-row">
                     <div className="sm-field">
-                      <label htmlFor="adm-relation">Guardian relationship</label>
+                      <label htmlFor="adm-relation">
+                        Guardian relationship
+                      </label>
                       <select
                         id="adm-relation"
                         data-field="guardian_relation"
@@ -1108,11 +1041,7 @@ export function AdmissionDrawer({
               className="sm-btn sm-btn--primary sm-btn-save"
               disabled={busy || atCapacity}
             >
-              {busy
-                ? "Saving…"
-                : isEdit
-                  ? "Save changes"
-                  : "Save student"}
+              {busy ? "Saving…" : isEdit ? "Save changes" : "Save student"}
             </button>
           </div>
         </form>
@@ -1128,8 +1057,8 @@ export function AdmissionDrawer({
             >
               <h3 id="discard-title">Discard unsaved changes?</h3>
               <p>
-                You have entered details that haven’t been saved yet. Leaving now
-                will clear them.
+                You have entered details that haven’t been saved yet. Leaving
+                now will clear them.
               </p>
               <div className="sm-confirm-actions">
                 <button

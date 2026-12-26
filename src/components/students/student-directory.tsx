@@ -236,7 +236,7 @@ export function StudentManagementPrototype() {
   const profileStudent = useMemo(
     () =>
       profileState
-        ? students.find((s) => s.id === profileState.id) ?? null
+        ? (students.find((s) => s.id === profileState.id) ?? null)
         : null,
     [profileState, students],
   );
@@ -272,48 +272,48 @@ export function StudentManagementPrototype() {
     const nowIso = new Date().toISOString();
     const today = todayInKolkata();
     if (mode === "edit" && targetId) {
-      let updated!: StudentRecord;
+      const s = students.find((row) => row.id === targetId);
+      if (!s || role !== "admin") throw new Error("Editing unavailable");
+      const updated: StudentRecord = {
+        ...s,
+        name: draft.name,
+        guardian_name: draft.guardian_name,
+        guardian_relation: draft.guardian_relation || undefined,
+        father_name: draft.father_name || undefined,
+        mother_name: draft.mother_name || undefined,
+        mobile: draft.mobile,
+        alternate_mobile: draft.alternate_mobile || undefined,
+        whatsapp_same: draft.whatsapp_same,
+        whatsapp_mobile:
+          !draft.whatsapp_same && draft.whatsapp_mobile
+            ? draft.whatsapp_mobile
+            : undefined,
+        batch_id: draft.batch_id,
+        admitted_on: draft.admitted_on,
+        admission_number: draft.admission_number || undefined,
+        roll_number: draft.roll_number || undefined,
+        date_of_birth: draft.date_of_birth || undefined,
+        gender: draft.gender || undefined,
+        previous_school: draft.previous_school || undefined,
+        address: draft.address || undefined,
+        remarks: draft.remarks || undefined,
+        updated_at: nowIso,
+        history: [
+          {
+            id: "evt-" + crypto.randomUUID().slice(0, 6),
+            date: today,
+            action: "Updated",
+            note:
+              s.batch_id === draft.batch_id
+                ? "Student details updated."
+                : `Changed batch from ${batchMap.get(s.batch_id)?.label} to ${batchMap.get(draft.batch_id)?.label}.`,
+            actor: PROTOTYPE_INSTITUTE.userName,
+          },
+          ...(s.history ?? []),
+        ],
+      };
       setStudents((prev) =>
-        prev.map((s) => {
-          if (s.id !== targetId) return s;
-          updated = {
-            ...s,
-            name: draft.name,
-            guardian_name: draft.guardian_name,
-            guardian_relation: draft.guardian_relation || undefined,
-            father_name: draft.father_name || undefined,
-            mother_name: draft.mother_name || undefined,
-            mobile: draft.mobile,
-            alternate_mobile: draft.alternate_mobile || undefined,
-            whatsapp_same: draft.whatsapp_same,
-            whatsapp_mobile:
-              !draft.whatsapp_same && draft.whatsapp_mobile
-                ? draft.whatsapp_mobile
-                : undefined,
-            batch_id: draft.batch_id,
-            admitted_on: draft.admitted_on,
-            admission_number: draft.admission_number || undefined,
-            roll_number: draft.roll_number || undefined,
-            photo_url: draft.photo_url || undefined,
-            date_of_birth: draft.date_of_birth || undefined,
-            gender: draft.gender || undefined,
-            previous_school: draft.previous_school || undefined,
-            address: draft.address || undefined,
-            remarks: draft.remarks || undefined,
-            updated_at: nowIso,
-            history: [
-              {
-                id: "evt-" + crypto.randomUUID().slice(0, 6),
-                date: today,
-                action: "Updated",
-                note: "Student details updated.",
-                actor: PROTOTYPE_INSTITUTE.userName,
-              },
-              ...(s.history ?? []),
-            ],
-          };
-          return updated;
-        }),
+        prev.map((row) => (row.id === targetId ? updated : row)),
       );
       showToast(`Updated ${draft.name}’s profile.`);
       return updated;
@@ -321,7 +321,7 @@ export function StudentManagementPrototype() {
 
     const { code, nextNumber } = nextStudentCode(students, lastNumber);
     const created: StudentRecord = {
-      id: "proto-stu-" + crypto.randomUUID().slice(0, 8),
+      id: "proto-stu-" + crypto.randomUUID(),
       student_id: code,
       name: draft.name,
       guardian_name: draft.guardian_name,
@@ -340,7 +340,6 @@ export function StudentManagementPrototype() {
       admission_number: draft.admission_number || undefined,
       roll_number: draft.roll_number || undefined,
       active: true,
-      photo_url: draft.photo_url || undefined,
       date_of_birth: draft.date_of_birth || undefined,
       gender: draft.gender || undefined,
       previous_school: draft.previous_school || undefined,
@@ -367,6 +366,7 @@ export function StudentManagementPrototype() {
 
   function handleBulkImport(drafts: StudentDraft[]): number {
     const nowIso = new Date().toISOString();
+    if (role !== "admin" || drafts.length > seatsAvailable) return 0;
     let seq = lastNumber;
     const pool: Pick<StudentRecord, "student_id">[] = [...students];
     const added: StudentRecord[] = [];
@@ -374,7 +374,7 @@ export function StudentManagementPrototype() {
       const next = nextStudentCode(pool, seq);
       seq = next.nextNumber;
       const rec: StudentRecord = {
-        id: "proto-imp-" + crypto.randomUUID().slice(0, 8),
+        id: "proto-imp-" + crypto.randomUUID(),
         student_id: next.code,
         name: draft.name,
         guardian_name: draft.guardian_name,
@@ -414,11 +414,17 @@ export function StudentManagementPrototype() {
     setStudents((prev) => [...added.reverse(), ...prev]);
     setLastNumber(seq);
     setPage(1);
-    showToast(`Imported ${added.length} student${added.length === 1 ? "" : "s"}.`);
+    showToast(
+      `Imported ${added.length} student${added.length === 1 ? "" : "s"}.`,
+    );
     return added.length;
   }
 
-  function handleDeactivate(student: StudentRecord, date: string, reason: string) {
+  function handleDeactivate(
+    student: StudentRecord,
+    date: string,
+    reason: string,
+  ) {
     if (role !== "admin") return;
     setStudents((prev) =>
       prev.map((s) =>
@@ -484,7 +490,9 @@ export function StudentManagementPrototype() {
     const csv = buildStudentsCsv(filtered, batchMap);
     const stamp = todayInKolkata();
     downloadCsv(`myfeedesk-students-${statusFilter}-${stamp}.csv`, csv);
-    showToast(`Exported ${filtered.length} fictional record${filtered.length === 1 ? "" : "s"}.`);
+    showToast(
+      `Exported ${filtered.length} fictional record${filtered.length === 1 ? "" : "s"}.`,
+    );
   }
 
   const canAdmin = role === "admin";
@@ -519,9 +527,7 @@ export function StudentManagementPrototype() {
               active students ·{" "}
               <span
                 className={
-                  seatsAvailable === 0
-                    ? "sm-seats-full"
-                    : "sm-seats-left"
+                  seatsAvailable === 0 ? "sm-seats-full" : "sm-seats-left"
                 }
               >
                 {seatsAvailable === 0
@@ -799,14 +805,13 @@ export function StudentManagementPrototype() {
                             aria-label={`Open profile for ${s.name} (${s.student_id})`}
                             onClick={(e) => {
                               captureReturnPoint(e.currentTarget);
-                              setProfileState({ id: s.id, section: "overview" });
+                              setProfileState({
+                                id: s.id,
+                                section: "overview",
+                              });
                             }}
                           >
-                            <StudentAvatar
-                              name={s.name}
-                              seed={s.student_id}
-                              photoUrl={s.photo_url}
-                            />
+                            <StudentAvatar name={s.name} seed={s.student_id} />
                             <span>
                               <strong>{s.name}</strong>
                               {(s.roll_number || s.admission_number) && (
@@ -936,7 +941,6 @@ export function StudentManagementPrototype() {
                       <StudentAvatar
                         name={s.name}
                         seed={s.student_id}
-                        photoUrl={s.photo_url}
                         size="md"
                       />
                       <div className="sm-card-info">
@@ -1276,9 +1280,7 @@ export function StudentManagementPrototype() {
             aria-modal="true"
             aria-labelledby="quick-deact-title"
           >
-            <h3 id="quick-deact-title">
-              Deactivate {quickDeactivate.name}?
-            </h3>
+            <h3 id="quick-deact-title">Deactivate {quickDeactivate.name}?</h3>
             <p>
               Record ({quickDeactivate.student_id}) is retained for history.
               Active seats drop from {activeCount} to {activeCount - 1} of{" "}

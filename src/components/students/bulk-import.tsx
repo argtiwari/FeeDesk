@@ -61,7 +61,9 @@ export function BulkImportDialog({
   const [mapping, setMapping] = useState<ColumnMapping>({});
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [acknowledgePartial, setAcknowledgePartial] = useState(false);
-  const [filterView, setFilterView] = useState<"all" | "ready" | "issues">("all");
+  const [filterView, setFilterView] = useState<"all" | "ready" | "issues">(
+    "all",
+  );
   const [uploadError, setUploadError] = useState("");
   const [importedCount, setImportedCount] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -136,8 +138,7 @@ export function BulkImportDialog({
   const errorRows = validated.filter((r) => r.errors.length > 0);
   const dupRows = validated.filter((r) => !r.errors.length && r.exactDuplicate);
   const sharedMobileRows = validated.filter(
-    (r) =>
-      !r.errors.length && !r.exactDuplicate && Boolean(r.sharedMobileWith),
+    (r) => !r.errors.length && !r.exactDuplicate && Boolean(r.sharedMobileWith),
   );
   const seatsLeft = Math.max(0, planLimit - activeCount);
   const projectedTotal = activeCount + readyRows.length;
@@ -222,11 +223,7 @@ export function BulkImportDialog({
                 <li
                   key={n}
                   className={
-                    step === n
-                      ? "is-active"
-                      : step > Number(n)
-                        ? "is-done"
-                        : ""
+                    step === n ? "is-active" : step > Number(n) ? "is-done" : ""
                   }
                 >
                   <span>{n}</span>
@@ -251,8 +248,8 @@ export function BulkImportDialog({
                 </span>
                 <h3>Upload your student list</h3>
                 <p>
-                  Drop a <strong>.csv</strong> file exported from Excel or Google
-                  Sheets. Nothing leaves your browser.
+                  Drop a <strong>.csv</strong> file exported from Excel or
+                  Google Sheets. Nothing leaves your browser.
                 </p>
                 <div className="sm-dropzone-actions">
                   <button
@@ -469,7 +466,9 @@ export function BulkImportDialog({
                       <input
                         type="checkbox"
                         checked={acknowledgePartial}
-                        onChange={(e) => setAcknowledgePartial(e.target.checked)}
+                        onChange={(e) =>
+                          setAcknowledgePartial(e.target.checked)
+                        }
                       />
                       <span>
                         Skip {errorRows.length} error row
@@ -492,7 +491,10 @@ export function BulkImportDialog({
                     [
                       ["all", `All (${validated.length})`],
                       ["ready", `Ready (${readyRows.length})`],
-                      ["issues", `Issues (${errorRows.length + dupRows.length})`],
+                      [
+                        "issues",
+                        `Issues (${errorRows.length + dupRows.length})`,
+                      ],
                     ] as const
                   ).map(([id, text]) => (
                     <button
@@ -538,7 +540,8 @@ export function BulkImportDialog({
               <div className="sm-import-list">
                 {visibleRows.map((row) => {
                   const hasErr = row.errors.length > 0;
-                  const skipped = !hasErr && row.exactDuplicate && skipDuplicates;
+                  const skipped =
+                    !hasErr && row.exactDuplicate && skipDuplicates;
                   return (
                     <div
                       key={row.rowNumber}

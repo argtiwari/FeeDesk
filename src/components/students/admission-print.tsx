@@ -88,7 +88,9 @@ export function AdmissionPrintView({
             <ZoomOut size={16} />
           </button>
           <span className="sm-zoom-pct">
-            {autoFit ? `Fit (${Math.round(zoom * 100)}%)` : `${Math.round(zoom * 100)}%`}
+            {autoFit
+              ? `Fit (${Math.round(zoom * 100)}%)`
+              : `${Math.round(zoom * 100)}%`}
           </span>
           <button
             type="button"
@@ -127,7 +129,9 @@ export function AdmissionPrintView({
       <div className="sm-print-stage">
         <div
           className="sm-print-scale-wrap"
-          style={{ width: zoom < 1 ? `${Math.round(794 * zoom)}px` : undefined }}
+          style={{
+            width: zoom < 1 ? `${Math.round(794 * zoom)}px` : undefined,
+          }}
         >
           <article
             className="sm-a4-sheet"
@@ -159,7 +163,8 @@ export function AdmissionPrintView({
               <div className="sm-a4-meta">
                 <span className="sm-a4-doc-title">ADMISSION FORM</span>
                 <p>
-                  Session: <strong>{batch?.sessionName ?? institute.session}</strong>
+                  Session:{" "}
+                  <strong>{batch?.sessionName ?? institute.session}</strong>
                 </p>
                 <p>
                   Status:{" "}
@@ -199,16 +204,11 @@ export function AdmissionPrintView({
               </table>
 
               <div className="sm-a4-photo-box">
-                {student.photo_url ? (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img src={student.photo_url} alt={student.name} />
-                ) : (
-                  <span>
-                    Affix recent
-                    <br />
-                    passport photo
-                  </span>
-                )}
+                <span>
+                  Affix recent
+                  <br />
+                  passport photo
+                </span>
               </div>
             </div>
 
