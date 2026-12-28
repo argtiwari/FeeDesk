@@ -107,7 +107,7 @@ race_pair admit_then_archive \
 
 race_pair archive_then_admit \
   "$admin_b select public.set_batch_status('$tenant_b','$arch_b','archived');" \
-  "$admin_b select public.admit_student('$tenant_b','race-ab-0000001','$arch_b','ArchRace','Parent','9876543210',current_date,'AR-002');" \
+  "$admin_b select public.admit_student('$tenant_b','race-ab-0000001','$arch_b','ArchRace Two','Parent','9876543299',current_date,'AR-002');" \
   "archived batch" \
   "select (select status='archived' from public.batches where id='$arch_b') and (select count(*)=0 from public.students where active and batch_id='$arch_b')"
 
