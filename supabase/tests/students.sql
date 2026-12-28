@@ -201,8 +201,10 @@ select pg_temp.reject(
   'P0001', 'probable duplicate rejected without explicit confirmation'
 );
 select pg_temp.expect(
-  (select count(*) = 2 from public.check_student_duplicates(:'b', '  aarav singh ', '+91 98765 43210')),
-  'check_student_duplicates returns probable_duplicate and shared_mobile sibling'
+  (select array_agg(student_id || ':' || match_kind order by student_id)
+   from public.check_student_duplicates(:'b', '  aarav singh ', '+91 98765 43210'))
+  = array['CAP-0001:shared_mobile', 'HFA-9001:probable_duplicate', 'HFA-9002:shared_mobile'],
+  'check_student_duplicates returns exact probable_duplicate and shared_mobile records'
 );
 select pg_temp.expect(
   (select match_kind = 'probable_duplicate' from public.check_student_duplicates(:'b', 'aarav singh', '9876543210') where student_id = 'HFA-9001'),
@@ -371,6 +373,12 @@ select pg_temp.expect(
 );
 
 -- Active transfer at FULL institute plan capacity (49/49 on Free Institute A) succeeds!
+-- After access.sql, Institute A has 48 active students; fill the 49th seat inside savepoint first.
+select public.admit_student(:'a', 'req-a-fill-49-01', :'a', 'Seat 49', 'Parent', '9800004949', current_date, 'FILL-49');
+select pg_temp.expect(
+  (select count(*) = 49 from public.students where institute_id = :'a' and active),
+  'Institute A filled to 49/49 Free plan limit before transfer'
+);
 select (public.create_batch(:'a', :'a', :'a', 'Overflow Transfer', false, null, null, null, 5, null)).id as a_tr_batch \gset
 select id as a_stu_id from public.students where institute_id = :'a' and active order by id limit 1 \gset
 select (public.transfer_student_batch(:'a', 'req-a-full-tr-001', :'a_stu_id', :'a_tr_batch', current_date, 'Full plan transfer')) as r_a_tr \gset
