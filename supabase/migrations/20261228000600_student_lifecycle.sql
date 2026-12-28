@@ -1015,7 +1015,11 @@ language sql stable security invoker set search_path = '' as $$
       or lower(s.guardian_name) like q.esc_q || '%' escape '\'
       or (s.admission_number is not null and lower(s.admission_number) like q.esc_q || '%' escape '\')
       or (s.roll_number is not null and lower(s.roll_number) like q.esc_q || '%' escape '\')
-      or (length(q.digits_q) >= 3 and s.mobile like q.digits_q || '%')
+      or (
+        q.raw_q ~ '^[0-9+() -]+$'
+        and length(q.digits_q) >= 3
+        and s.mobile like q.digits_q || '%'
+      )
     )
   order by s.id
   limit (select lim from q)

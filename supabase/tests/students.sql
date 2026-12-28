@@ -245,13 +245,17 @@ select (public.update_student_profile(
   p_guardian_name := 'Rakesh Singh',
   p_mobile := '9876543210',
   p_admitted_on := current_date - 10,
+  p_admission_number := 'ADM-2026-09',
   p_roll_number := 'R-12',
+  p_previous_school := null,
   p_reason_note := 'Corrected roll number'
 )) as r_upd \gset
 select pg_temp.expect(
   (:'r_upd'::jsonb->'student'->>'version')::bigint = 2
-  and (:'r_upd'::jsonb->'student'->>'roll_number') = 'R-12',
-  'profile update increments version and saves fields'
+  and (:'r_upd'::jsonb->'student'->>'admission_number') = 'ADM-2026-09'
+  and (:'r_upd'::jsonb->'student'->>'roll_number') = 'R-12'
+  and (:'r_upd'::jsonb->'student'->>'previous_school') is null,
+  'profile update increments version, saves fields, and clears explicit null'
 );
 
 -- Create second batch to test transfer, deactivation, reactivation & backdating.
