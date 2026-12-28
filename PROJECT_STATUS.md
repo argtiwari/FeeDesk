@@ -82,3 +82,13 @@
 
 - Draft 00500 includes guarded enrollment, legacy upgrade and rollback fixtures, and concurrent admission tests. See the [database guide](docs/database.md).
 - No hosted rollout or frontend wiring. Reconcile PR #10 migration order before staging. Enrollment history and production transfer operations remain future work.
+
+## Phase 06A — Fee management preview
+
+- PR #14 shares the in-memory student and batch store. The development routes are `/prototype/fees/`, `/prototype/collect/`, `/prototype/pending/` and `/prototype/receipts/`. Refresh resets the fictional ledger. No real transactions or database writes.
+- Run `node scripts/check-fees.mjs` and `node scripts/check-prototypes.mjs` against the development server on port 4312 with Playwright Chromium installed. The fee test fixes the browser clock to December 2026 to match the examples.
+- Current outstanding excludes upcoming periods. Gross collections exclude cancellations and credit applications. Refunds are separate. Credit applied plus fresh funds must equal fee allocations plus new credit.
+- Only fully funded, previously unpaid future tuition months qualify for the configured advance discount. Round the combined amount once in paise. Excess funds become visible credit. A positive late fee is fixed on the first payment that includes it. Active receipt allocations carry both adjustments so cancellation can restore dues.
+- Prospective tuition uses the latest applicable student, batch or class rate on the due date. Existing charges stay unchanged. Parent statements omit private adjustment reasons.
+- Admin can waive unpaid late fees with a reason. The statement keeps the assessment and dated waiver separate. Reprints preserve the balance at payment.
+- Before backend integration, define posting dates for historical adjustments. Persistent idempotency, concurrent transactions and authorization require separate backend work.
