@@ -41,11 +41,13 @@ export function PendingFeesWorkspace() {
     student: StudentRecord;
     overdue: number;
     current: number;
+    credit: number;
     months: string[];
   } | null>(null);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const digits = q.replace(/\D/g, "");
     const list = store.students
       .filter((s) => s.active)
       .map((s) => {
@@ -76,8 +78,7 @@ export function PendingFeesWorkspace() {
       .filter((r) => {
         if (r.totalDue <= 0) return false;
         if (tab === "overdue" && r.overdue <= 0) return false;
-        if (tab === "current" && (r.current <= 0 || r.overdue > 0))
-          return false;
+        if (tab === "current" && r.current <= 0) return false;
         if (classFilter && r.batch?.className !== classFilter) return false;
         if (batchFilter && r.student.batch_id !== batchFilter) return false;
         if (!q) return true;
@@ -85,7 +86,7 @@ export function PendingFeesWorkspace() {
           r.student.name.toLowerCase().includes(q) ||
           r.student.student_id.toLowerCase().includes(q) ||
           r.student.guardian_name.toLowerCase().includes(q) ||
-          r.student.mobile.includes(q.replace(/\D/g, ""))
+          (digits.length >= 2 && r.student.mobile.includes(digits))
         );
       });
 
@@ -112,7 +113,16 @@ export function PendingFeesWorkspace() {
     sortBy,
   ]);
 
-  const totalShown = rows.reduce((s, r) => s + r.totalDue, 0);
+  const totalShown = rows.reduce(
+    (s, r) =>
+      s +
+      (tab === "current"
+        ? r.current
+        : tab === "overdue"
+          ? r.overdue
+          : r.totalDue),
+    0,
+  );
   const classes = useMemo(
     () => [...new Set(store.batchOptions.map((b) => b.className))],
     [store.batchOptions],
@@ -129,7 +139,10 @@ export function PendingFeesWorkspace() {
         reminderStudent.current > 0
           ? `Current month due: ${formatMoneyINR(reminderStudent.current)}`
           : "",
-        `Total payable: ${formatMoneyINR(reminderStudent.overdue + reminderStudent.current)}.`,
+        reminderStudent.credit > 0
+          ? `Available credit: ${formatMoneyINR(reminderStudent.credit)}.`
+          : "",
+        `Payable after credit: ${formatMoneyINR(Math.max(0, reminderStudent.overdue + reminderStudent.current - reminderStudent.credit))}.`,
         `Please share the payment confirmation at the desk if already paid. Thank you!`,
       ]
         .filter(Boolean)
@@ -161,6 +174,11 @@ export function PendingFeesWorkspace() {
             style={{ fontSize: "13px", padding: "6px 12px" }}
           >
             {rows.length} student{rows.length === 1 ? "" : "s"} ·{" "}
+            {tab === "overdue"
+              ? "Overdue"
+              : tab === "current"
+                ? "Current"
+                : "Outstanding"}{" "}
             {formatMoneyINR(totalShown)}
           </div>
         </div>
@@ -319,6 +337,7 @@ export function PendingFeesWorkspace() {
                                     student: r.student,
                                     overdue: r.overdue,
                                     current: r.current,
+                                    credit: r.credit,
                                     months: r.unpaidMonths,
                                   })
                                 }
@@ -380,20 +399,23 @@ export function PendingFeesWorkspace() {
                         gap: "8px",
                       }}
                     >
-                      <button
-                        type="button"
-                        className="sm-btn sm-btn--whatsapp sm-btn--sm"
-                        onClick={() =>
-                          setReminderStudent({
-                            student: r.student,
-                            overdue: r.overdue,
-                            current: r.current,
-                            months: r.unpaidMonths,
-                          })
-                        }
-                      >
-                        <MessageCircle size={14} /> Remind
-                      </button>
+                      {store.features.whatsappReminderPreview && (
+                        <button
+                          type="button"
+                          className="sm-btn sm-btn--whatsapp sm-btn--sm"
+                          onClick={() =>
+                            setReminderStudent({
+                              student: r.student,
+                              overdue: r.overdue,
+                              current: r.current,
+                              credit: r.credit,
+                              months: r.unpaidMonths,
+                            })
+                          }
+                        >
+                          <MessageCircle size={14} /> Remind
+                        </button>
+                      )}
                       <Link
                         href={`/prototype/collect/?student=${r.student.id}`}
                         className="sm-btn sm-btn--primary sm-btn--sm"

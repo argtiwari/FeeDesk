@@ -1,5 +1,10 @@
 # Changelog
 
+## Fee management preview (Phase 06A)
+
+- Added development-only fee structures, dues, collection, receipt and statement screens with fictional records.
+- Reconciled payment allocations, advance discounts, credit, refunds, late fees and reversals. Added mobile navigation, duplicate warning, receipt and statement checks.
+
 ## Classes and batches database (draft)
 
 - Added tenant-scoped hierarchy RPCs, protected enrollment and legacy backfill checks. Updated the staging verifier for RPC-only hierarchy management and added PostgreSQL 17 coverage.

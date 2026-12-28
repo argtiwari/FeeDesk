@@ -1,3 +1,9 @@
+import {
+  prepareCollection,
+  waivablePrincipal,
+  applyConcession,
+  tuitionForDate,
+} from "./fee-collection";
 import { describe, expect, it } from "vitest";
 import {
   addMonthsClamped,
@@ -1111,5 +1117,326 @@ describe("fee-math (integer paise engine)", () => {
     );
     expect(stmt.closingBalancePaise).toBe(-30000);
     expect(stmt.creditBalancePaise).toBe(30000);
+  });
+});
+
+describe("review to ledger reconciliation", () => {
+  const today = "2026-12-28";
+  const line = (month: string): FeeCharge => ({
+    id: month,
+    studentId: "s",
+    categoryId: "tuition",
+    categoryLabel: "Tuition",
+    description: "Tuition " + month,
+    periodMonth: month,
+    dueDate: month + "-10",
+    originalPaise: 100000,
+    discountPaise: 0,
+    waiverPaise: 0,
+    lateFeeWaivedPaise: 0,
+  });
+  const future = ["2027-01", "2027-02", "2027-03"].map(line);
+  const terms = {
+    cycle: "calendar_month",
+    firstMonthMode: "full",
+    freeLastNDays: 0,
+    advanceDiscountBps: 500,
+    advanceDiscountMinMonths: 3,
+  } as const;
+  const receipt: PaymentRecord = {
+    id: "p",
+    studentId: "s",
+    receiptNo: "R",
+    paidOn: today,
+    paidAtIso: today + "T08:00:00Z",
+    totalReceivedPaise: 0,
+    creditAddedPaise: 0,
+    creditUsedPaise: 0,
+    advanceDiscountPaise: 0,
+    allocations: [],
+    splits: [],
+    collectedBy: "Admin",
+    status: "completed",
+    idempotencyKey: "k",
+    snapshot: baseSnapshot,
+  };
+  const account = (
+    lines: FeeCharge[],
+    payments: PaymentRecord[] = [],
+    policy = lateOff,
+  ) => deriveStudentAccount("s", lines, payments, [], today, policy);
+  function collect(
+    before: ReturnType<typeof account>,
+    cash: number,
+    credit = false,
+  ) {
+    const splits: PaymentRecord["splits"] = cash
+      ? [{ method: "Cash", amountPaise: cash }]
+      : [];
+    const draft = allocatePaymentOldestFirst(
+      before.charges,
+      cash + (credit ? before.creditBalancePaise : 0),
+      true,
+    );
+    const result = prepareCollection(
+      before,
+      { ...draft, auto: true, splits, applyCredit: credit },
+      terms,
+    );
+    if (!result.ok) throw Error(result.error);
+    expect(
+      result.allocations.reduce((n, a) => n + a.amountPaise, 0) +
+        result.creditAddedPaise,
+    ).toBe(cash + result.creditUsedPaise);
+    return { ...receipt, ...result, splits, totalReceivedPaise: cash };
+  }
+  it.each([285000, 300000, 314000])(
+    "settles three advance months, accounts for excess and reverses exactly (%i paise)",
+    (cash) => {
+      const p = collect(account(future), cash);
+      expect(p.advanceDiscountPaise).toBe(15000);
+      const after = account(future, [p]);
+      expect(after.futureChargesPaise).toBe(0);
+      expect(after.creditBalancePaise).toBe(cash - 285000);
+      expect(after.charges.map((c) => c.paidPaise + c.discountPaise)).toEqual([
+        100000, 100000, 100000,
+      ]);
+      const statement = buildStudentStatement(
+        "s",
+        today,
+        "2027-03-31",
+        future,
+        [p],
+        [],
+        today,
+        lateOff,
+      );
+      expect(statement.closingBalancePaise).toBe(after.netLedgerBalancePaise);
+      const reversed = account(future, [{ ...p, status: "cancelled" }]);
+      expect(reversed.futureChargesPaise).toBe(300000);
+      expect(reversed.totalDiscountsPaise).toBe(0);
+    },
+  );
+  it("does not grant the third month discount for a token allocation", () => {
+    expect(collect(account(future), 200001).advanceDiscountPaise).toBe(0);
+  });
+  it("moves a future charge into dues at month rollover", () => {
+    const jan = deriveStudentAccount(
+      "s",
+      [{ ...future[0], isFuture: true }],
+      [],
+      [],
+      "2027-01-01",
+      lateOff,
+    );
+    expect(jan.currentFeesPaise).toBe(100000);
+    expect(jan.futureChargesPaise).toBe(0);
+  });
+  it("preserves assessed late fees after principal is paid, including full settlement", () => {
+    const lines = [line("2026-11")];
+    const enabled = { ...lateOff, enabled: true };
+    for (const amount of [100000, 110000]) {
+      const p = collect(account(lines, [], enabled), amount);
+      const after = account(lines, [p], enabled);
+      expect(after.totalLateFeesPaise).toBe(10000);
+      expect(after.previousDuesPaise).toBe(110000 - amount);
+      expect(waivablePrincipal(after.charges[0])).toBe(0);
+      expect(
+        buildStudentStatement(
+          "s",
+          "2026-11-01",
+          today,
+          lines,
+          [p],
+          [],
+          today,
+          enabled,
+        ).closingBalancePaise,
+      ).toBe(after.netLedgerBalancePaise);
+    }
+  });
+  it("only consumes the credit actually allocated", () => {
+    const before = account(
+      [line("2026-11")],
+      [{ ...receipt, creditAddedPaise: 150000 }],
+    );
+    const p = collect(before, 0, true);
+    expect([p.creditUsedPaise, p.creditAddedPaise]).toEqual([100000, 0]);
+  });
+  it("does not use later deposits to justify reversing spent credit", () => {
+    const original = { ...receipt, creditAddedPaise: 50000 };
+    const spent = {
+      ...receipt,
+      id: "spent",
+      paidAtIso: today + "T09:00:00Z",
+      creditUsedPaise: 50000,
+    };
+    const later = { ...original, id: "later", paidAtIso: today + "T10:00:00Z" };
+    expect(canReversePayment(original, [later, spent, original], []).ok).toBe(
+      false,
+    );
+  });
+  it("rejects malformed, stale and repeated allocations and overflowing split totals", () => {
+    const before = account(future);
+    const [a] = allocatePaymentOldestFirst(
+      before.charges,
+      100000,
+      true,
+    ).allocations;
+    for (const allocations of [
+      [a, a],
+      [{ ...a, chargeId: "foreign" }],
+      ...[NaN, -1, 1.5, 100001].map((amountPaise) => [{ ...a, amountPaise }]),
+    ]) {
+      expect(
+        prepareCollection(
+          before,
+          {
+            allocations,
+            applyCredit: false,
+            splits: [{ method: "Cash", amountPaise: 300000 }],
+          },
+          terms,
+        ).ok,
+      ).toBe(false);
+    }
+    expect(
+      validateSplitPayment([
+        { method: "Cash", amountPaise: Number.MAX_SAFE_INTEGER },
+        { method: "UPI", amountPaise: 1 },
+      ]).ok,
+    ).toBe(false);
+    for (const v of ["1 2", "1,2", "4₹2"])
+      expect(parseMoneyRupees(v).ok).toBe(false);
+  });
+  it("uses IST for cancelled receipts and removes private notes from parent statements", () => {
+    const p = {
+      ...receipt,
+      status: "cancelled" as const,
+      totalReceivedPaise: 50000,
+      reversalReason: "private",
+      reversedAt: today + "T20:30:00Z",
+    };
+    const stmt = buildStudentStatement(
+      "s",
+      today,
+      "2026-12-29",
+      [
+        {
+          ...line("2026-12"),
+          dueDate: today,
+          discountNote: "private",
+          discountPaise: 1000,
+        },
+      ],
+      [p],
+      [],
+      today,
+      lateOff,
+      { redactSensitiveNotes: true },
+    );
+    expect(stmt.rows.find((r) => r.kind === "reversal")?.date).toBe(
+      "2026-12-29",
+    );
+    expect(JSON.stringify(stmt)).not.toContain("private");
+  });
+  it("applies concessions to eligible untouched lines only and caps waivers at the unpaid amount", () => {
+    const c = line("2026-12");
+    const p = collect(account([c]), 60000);
+    const rule: ConcessionRecord = {
+      id: "discount",
+      studentId: "s",
+      categoryId: "all",
+      kind: "full_scholarship",
+      value: 0,
+      label: "Aid",
+      reason: "private",
+      effectiveFrom: "2026-12-01",
+      expiresOn: today,
+      status: "active",
+      source: "manual",
+      createdAt: today,
+    };
+    expect(applyConcession(c, rule, "2026-12", [p])).toEqual(c);
+    expect(applyConcession(future[0], rule, "2026-12", [])).toEqual(future[0]);
+    expect(applyConcession(c, rule, "2026-12", []).discountPaise).toBe(100000);
+    expect(waivablePrincipal(account([c], [p]).charges[0])).toBe(40000);
+  });
+  it("uses the latest effective student, batch or class rule, including zero", () => {
+    const rule = {
+      categoryId: "tuition",
+      status: "active",
+      createdAt: today,
+      createdBy: "Admin",
+      effectiveFrom: "2026-01-01",
+    } as const;
+    const rules = [
+      { ...rule, scope: "class", id: "1", targetId: "c", amountPaise: 1500 },
+      { ...rule, scope: "batch", id: "2", targetId: "b", amountPaise: 1000 },
+      {
+        ...rule,
+        scope: "student",
+        id: "3",
+        targetId: "s",
+        amountPaise: 0,
+        effectiveFrom: "2027-03-01",
+      },
+    ] as const;
+    const targets = { student: "s", batch: "b", class: "c" };
+    expect(tuitionForDate([...rules], targets, today, {})).toBe(1000);
+    expect(tuitionForDate([...rules], targets, "2027-03-01", {})).toBe(0);
+    expect(
+      tuitionForDate(
+        [rules[0], { ...rules[1], status: "retired" }],
+        targets,
+        today,
+        {},
+      ),
+    ).toBe(1500);
+  });
+
+  it("separates gross receipts, credit, refunds and net cash for a month", () => {
+    const paid = {
+      ...receipt,
+      creditAddedPaise: 100000,
+      totalReceivedPaise: 100000,
+      splits: [{ method: "Cash" as const, amountPaise: 100000 }],
+    };
+    const refunded: RefundRecord = {
+      id: "r",
+      refundNo: "R1",
+      studentId: "s",
+      refundedOn: today,
+      amountPaise: 50000,
+      method: "Cash",
+      reason: "private reason",
+      approvedBy: "Admin",
+      createdAt: today + "T10:00:00Z",
+    };
+    const dash = computeFeeDashboardTotals(
+      ["s", "s"],
+      [],
+      [paid, { ...paid, status: "cancelled", id: "void" }],
+      [refunded],
+      today,
+      lateOff,
+    );
+    expect(dash.monthCollectionPaise).toBe(100000);
+    expect(dash.monthRefundPaise).toBe(50000);
+    expect(dash.monthNetPaise).toBe(50000);
+    expect(dash.totalCreditsPaise).toBe(50000);
+    const stmt = buildStudentStatement(
+      "s",
+      today,
+      today,
+      [],
+      [paid],
+      [refunded],
+      today,
+      lateOff,
+      { redactSensitiveNotes: true },
+    );
+    expect(JSON.stringify(stmt)).not.toContain("private reason");
+    expect(stmt.closingBalancePaise).toBe(-50000);
   });
 });

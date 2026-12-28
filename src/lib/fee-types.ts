@@ -141,6 +141,8 @@ export type PaymentSplit = {
 };
 
 export type PaymentAllocation = {
+  advanceDiscountPaise?: number;
+  assessedLatePaise?: number;
   chargeId: string;
   periodMonth: string;
   description: string;

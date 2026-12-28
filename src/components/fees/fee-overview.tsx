@@ -1,4 +1,5 @@
 "use client";
+import { waivablePrincipal } from "@/lib/fee-collection";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -36,7 +37,7 @@ import {
 } from "@/lib/fee-types";
 import type { FeatureKey } from "@/lib/feature-config";
 import { PROTOTYPE_INSTITUTE } from "@/lib/student-prototype";
-import { todayInKolkata } from "@/lib/student-types";
+import { isValidCalendarDate, todayInKolkata } from "@/lib/student-types";
 import { usePrototypeStore } from "@/components/prototype/prototype-store";
 import { StudentShell } from "@/components/students/student-shell";
 import { ReceiptPrintPreview } from "./receipt-print";
@@ -186,22 +187,23 @@ export function FeeOverviewWorkspace() {
 
   const calcMonthlyParsed = parseMoneyRupees(calcMonthly);
   const calcRegParsed = parseMoneyRupees(calcReg);
-  const joinPreview = calculateFirstMonthCharge(
-    calcJoinDate,
-    calcMonthlyParsed.ok ? calcMonthlyParsed.value : 0,
-    calcRegParsed.ok ? calcRegParsed.value : 0,
-    store.billingSettings,
-  );
+  const joinPreview =
+    isValidCalendarDate(calcJoinDate) &&
+    calcMonthlyParsed.ok &&
+    calcRegParsed.ok &&
+    Number.isSafeInteger(calcMonthlyParsed.value + calcRegParsed.value)
+      ? calculateFirstMonthCharge(
+          calcJoinDate,
+          calcMonthlyParsed.value,
+          calcRegParsed.value,
+          store.billingSettings,
+        )
+      : null;
 
-  const wavCharges = useMemo(
-    () =>
-      store.charges.filter(
-        (c) =>
-          c.studentId === wavStudent &&
-          c.originalPaise - c.discountPaise - c.waiverPaise > 0,
-      ),
-    [store.charges, wavStudent],
-  );
+  const wavCharges =
+    totals.accounts
+      .find((a) => a.studentId === wavStudent)
+      ?.charges.filter((c) => waivablePrincipal(c) > 0) ?? [];
 
   const targetOptions = useMemo(() => {
     if (ruleScope === "class") {
@@ -225,7 +227,8 @@ export function FeeOverviewWorkspace() {
 
   function handleSaveRule() {
     const parsed = parseMoneyRupees(ruleAmt);
-    if (!parsed.ok || parsed.value < 0) return;
+    if (!parsed.ok || !ruleAmt.trim() || !isValidCalendarDate(ruleDate))
+      return store.showToast("Enter a valid fee and effective date.");
     if (
       store.saveFeeRule({
         categoryId: ruleCat,
@@ -356,14 +359,17 @@ export function FeeOverviewWorkspace() {
         {/* KPI strip — unified single calculation */}
         <div className="fm-kpi-grid">
           <div className="panel fm-kpi fm-kpi--ok">
-            <small>Today&apos;s collection</small>
+            <small>Today’s gross collection</small>
             <strong>{formatMoneyINR(totals.todayCollectionPaise)}</strong>
             <span>{formatISTDate(today)}</span>
           </div>
           <div className="panel fm-kpi fm-kpi--info">
-            <small>This month</small>
+            <small>Monthly gross collection</small>
             <strong>{formatMoneyINR(totals.monthCollectionPaise)}</strong>
-            <span>{formatMonthLabel(today.slice(0, 7))}</span>
+            <span>
+              {formatMonthLabel(today.slice(0, 7))} · Refunds{" "}
+              {formatMoneyINR(totals.monthRefundPaise)}
+            </span>
           </div>
           <div className="panel fm-kpi fm-kpi--warn">
             <small>Total outstanding</small>
@@ -771,7 +777,11 @@ export function FeeOverviewWorkspace() {
                                     onClick={() => {
                                       const parsed =
                                         parseMoneyRupees(editRuleAmt);
-                                      if (parsed.ok && parsed.value >= 0) {
+                                      if (
+                                        editRuleAmt.trim() &&
+                                        parsed.ok &&
+                                        isValidCalendarDate(editRuleDate)
+                                      ) {
                                         store.updateFeeRule(r.id, {
                                           amountPaise: parsed.value,
                                           effectiveFrom:
@@ -779,7 +789,10 @@ export function FeeOverviewWorkspace() {
                                           note: editRuleNote,
                                         });
                                         setEditingRuleId(null);
-                                      }
+                                      } else
+                                        store.showToast(
+                                          "Enter a valid fee and effective date.",
+                                        );
                                     }}
                                   >
                                     Save
@@ -803,9 +816,10 @@ export function FeeOverviewWorkspace() {
                                     onClick={() => {
                                       setEditingRuleId(r.id);
                                       setEditRuleAmt(
-                                        r.amountPaise % 100 === 0
-                                          ? String(r.amountPaise / 100)
-                                          : (r.amountPaise / 100).toFixed(2),
+                                        formatMoneyINR(r.amountPaise).replace(
+                                          /[₹,]/g,
+                                          "",
+                                        ),
                                       );
                                       setEditRuleDate(r.effectiveFrom);
                                       setEditRuleNote(r.note ?? "");
@@ -1038,17 +1052,17 @@ export function FeeOverviewWorkspace() {
                           max={50}
                           disabled={!canAdmin}
                           value={store.billingSettings.advanceDiscountBps / 100}
-                          onChange={(e) =>
-                            store.updateBillingSettings({
-                              ...store.billingSettings,
-                              advanceDiscountBps: Math.round(
-                                Math.max(
-                                  0,
-                                  Math.min(50, Number(e.target.value) || 0),
-                                ) * 100,
-                              ),
-                            })
-                          }
+                          step="0.01"
+                          onChange={(e) => {
+                            const parsed = parsePercentToBps(
+                              e.target.value || "0",
+                            );
+                            if (parsed.ok && parsed.value <= 5000)
+                              store.updateBillingSettings({
+                                ...store.billingSettings,
+                                advanceDiscountBps: parsed.value,
+                              });
+                          }}
                         />
                       </div>
                     </div>
@@ -1096,38 +1110,44 @@ export function FeeOverviewWorkspace() {
                       </div>
                     </div>
 
-                    <div className="fm-calc-box" role="status">
-                      <div className="fm-calc-row">
-                        <span>Registration fee</span>
-                        <strong>
-                          {formatMoneyINR(joinPreview.registrationFeePaise)}
-                        </strong>
-                      </div>
-                      <div className="fm-calc-row">
-                        <span>
-                          First-month tuition (
-                          {joinPreview.appliedRule.replaceAll("_", " ")})
-                        </span>
-                        <strong>
-                          {formatMoneyINR(joinPreview.firstMonthTuitionPaise)}
-                        </strong>
-                      </div>
-                      <div className="fm-calc-row">
-                        <span>Monthly billing starts</span>
-                        <strong>
-                          {formatISTDate(joinPreview.monthlyStartsOn)}
-                        </strong>
-                      </div>
-                      <div className="fm-calc-row is-total">
-                        <span>Due on joining</span>
-                        <span>
-                          {formatMoneyINR(joinPreview.totalDueOnJoiningPaise)}
-                        </span>
-                      </div>
-                      <p style={{ margin: 0, fontSize: "11.5px" }}>
-                        {joinPreview.explanation}
+                    {!joinPreview ? (
+                      <p role="alert">
+                        Enter a valid joining date and fee amounts.
                       </p>
-                    </div>
+                    ) : (
+                      <div className="fm-calc-box" role="status">
+                        <div className="fm-calc-row">
+                          <span>Registration fee</span>
+                          <strong>
+                            {formatMoneyINR(joinPreview.registrationFeePaise)}
+                          </strong>
+                        </div>
+                        <div className="fm-calc-row">
+                          <span>
+                            First-month tuition (
+                            {joinPreview.appliedRule.replaceAll("_", " ")})
+                          </span>
+                          <strong>
+                            {formatMoneyINR(joinPreview.firstMonthTuitionPaise)}
+                          </strong>
+                        </div>
+                        <div className="fm-calc-row">
+                          <span>Monthly billing starts</span>
+                          <strong>
+                            {formatISTDate(joinPreview.monthlyStartsOn)}
+                          </strong>
+                        </div>
+                        <div className="fm-calc-row is-total">
+                          <span>Due on joining</span>
+                          <span>
+                            {formatMoneyINR(joinPreview.totalDueOnJoiningPaise)}
+                          </span>
+                        </div>
+                        <p style={{ margin: 0, fontSize: "11.5px" }}>
+                          {joinPreview.explanation}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </section>
 
@@ -1486,10 +1506,7 @@ export function FeeOverviewWorkspace() {
                         {wavCharges.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.description} (
-                            {formatMoneyINR(
-                              c.originalPaise - c.discountPaise - c.waiverPaise,
-                            )}
-                            )
+                            {formatMoneyINR(waivablePrincipal(c))})
                           </option>
                         ))}
                       </select>
@@ -1679,14 +1696,18 @@ export function FeeOverviewWorkspace() {
                     type="number"
                     min={0}
                     disabled={!canAdmin}
-                    value={Math.round(store.lateFeePolicy.amountPaise / 100)}
-                    onChange={(e) =>
-                      store.updateLateFeePolicy({
-                        ...store.lateFeePolicy,
-                        amountPaise:
-                          Math.max(0, Number(e.target.value) || 0) * 100,
-                      })
-                    }
+                    step="0.01"
+                    value={formatMoneyINR(
+                      store.lateFeePolicy.amountPaise,
+                    ).replace(/[₹,]/g, "")}
+                    onChange={(e) => {
+                      const parsed = parseMoneyRupees(e.target.value);
+                      if (parsed.ok)
+                        store.updateLateFeePolicy({
+                          ...store.lateFeePolicy,
+                          amountPaise: parsed.value,
+                        });
+                    }}
                   />
                 </div>
                 <div className="sm-field">
@@ -1696,14 +1717,18 @@ export function FeeOverviewWorkspace() {
                     type="number"
                     min={0}
                     disabled={!canAdmin}
-                    value={Math.round(store.lateFeePolicy.maxCapPaise / 100)}
-                    onChange={(e) =>
-                      store.updateLateFeePolicy({
-                        ...store.lateFeePolicy,
-                        maxCapPaise:
-                          Math.max(0, Number(e.target.value) || 0) * 100,
-                      })
-                    }
+                    step="0.01"
+                    value={formatMoneyINR(
+                      store.lateFeePolicy.maxCapPaise,
+                    ).replace(/[₹,]/g, "")}
+                    onChange={(e) => {
+                      const parsed = parseMoneyRupees(e.target.value);
+                      if (parsed.ok)
+                        store.updateLateFeePolicy({
+                          ...store.lateFeePolicy,
+                          maxCapPaise: parsed.value,
+                        });
+                    }}
                   />
                 </div>
               </div>

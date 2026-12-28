@@ -45,6 +45,14 @@ try {
     await expect(profile).toContainText("U-11");
     await expect(profile).toContainText(id);
     await page.keyboard.press("Escape");
+    if (
+      await page.getByRole("button", { name: "More", exact: true }).isVisible()
+    ) {
+      await click("More");
+      await expect(
+        page.getByRole("dialog", { name: "More options" }),
+      ).toBeVisible();
+    }
     await page.locator('a[href="/prototype/classes/"]:visible').first().click();
     await expect(page.locator("body")).toContainText("33 / 49");
     await click("Archive Senior Youth");

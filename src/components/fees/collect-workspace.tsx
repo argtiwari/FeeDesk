@@ -1,4 +1,5 @@
 "use client";
+import { prepareCollection } from "@/lib/fee-collection";
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -15,7 +16,6 @@ import {
 import {
   addMonthsToYM,
   allocatePaymentOldestFirst,
-  calculateAdvanceDiscountPaise,
   deriveStudentAccount,
   findRecentDuplicatePayment,
   formatISTDate,
@@ -77,7 +77,7 @@ export function CollectFeeWorkspace() {
   const [receipt, setReceipt] = useState<PaymentRecord | null>(null);
   const [printTarget, setPrintTarget] = useState<PaymentRecord | null>(null);
   const [dupWarning, setDupWarning] = useState<PaymentRecord | null>(null);
-  const [dupAcknowledged, setDupAcknowledged] = useState(false);
+
   const [idemKey, setIdemKey] = useState(() => "pay-" + crypto.randomUUID());
   const submitLock = useRef(false);
 
@@ -136,11 +136,10 @@ export function CollectFeeWorkspace() {
   }, [splits]);
 
   const totalFreshPaise = parsedSplits.reduce((s, x) => s + x.amountPaise, 0);
-  const creditUsedPaise =
-    applyCredit && account ? account.creditBalancePaise : 0;
-  const totalAvailablePaise = totalFreshPaise + creditUsedPaise;
+  const offeredCredit = applyCredit && account ? account.creditBalancePaise : 0;
+  const totalAvailablePaise = totalFreshPaise + offeredCredit;
 
-  const allocationPreview = useMemo(() => {
+  const requested = useMemo(() => {
     if (!account)
       return { ok: true as const, allocations: [], creditAddedPaise: 0 };
     if (mode === "auto") {
@@ -156,42 +155,54 @@ export function CollectFeeWorkspace() {
     const map: Record<string, number> = {};
     for (const [k, v] of Object.entries(manualAmounts)) {
       const p = parseMoneyRupees(v);
-      if (p.ok && p.value > 0) map[k] = p.value;
+      if (!p.ok) return p;
+      if (p.value > 0) map[k] = p.value;
     }
     return validateManualAllocations(account.charges, map, totalAvailablePaise);
   }, [account, mode, totalAvailablePaise, manualAmounts]);
 
-  const futurePaidMonths = useMemo(() => {
-    if (!allocationPreview.ok) return { count: 0, totalPaise: 0 };
-    const months = new Set<string>();
-    let totalPaise = 0;
-    for (const a of allocationPreview.allocations) {
-      if (a.isFuture) {
-        months.add(a.periodMonth);
-        totalPaise += a.amountPaise;
-      }
-    }
-    return { count: months.size, totalPaise };
-  }, [allocationPreview]);
-
-  const advanceDiscountPaise = store.features.advanceDiscounts
-    ? calculateAdvanceDiscountPaise(
-        futurePaidMonths.count,
-        futurePaidMonths.totalPaise,
-        store.billingSettings,
-      )
+  const allocationPreview = useMemo(() => {
+    if (!account) return { ok: false as const, error: "Select a student." };
+    if (!requested.ok) return requested;
+    return prepareCollection(
+      account,
+      {
+        splits: parsedSplits,
+        allocations: requested.allocations,
+        auto: mode === "auto",
+        applyCredit,
+      },
+      store.features.advanceDiscounts ? store.billingSettings : null,
+    );
+  }, [
+    account,
+    requested,
+    mode,
+    parsedSplits,
+    applyCredit,
+    store.features.advanceDiscounts,
+    store.billingSettings,
+  ]);
+  const creditUsedPaise = allocationPreview.ok
+    ? allocationPreview.creditUsedPaise
+    : 0;
+  const advanceDiscountPaise = allocationPreview.ok
+    ? allocationPreview.advanceDiscountPaise
     : 0;
 
   function selectStudent(id: string) {
     if (pickerScrollRef.current) {
       savedScrollTop.current = pickerScrollRef.current.scrollTop;
     }
+    setNote("");
+    setMode("auto");
+    setReviewOpen(false);
     setSelectedId(id);
     setMobileStep("form");
     setReceipt(null);
     setError("");
     setDupWarning(null);
-    setDupAcknowledged(false);
+
     setShowCleared(false);
     setManualAmounts({});
     setApplyCredit(false);
@@ -210,8 +221,7 @@ export function CollectFeeWorkspace() {
   }
 
   function fillQuickAmount(paise: number, methodOverride?: PaymentMethod) {
-    const rupees =
-      paise % 100 === 0 ? String(paise / 100) : (paise / 100).toFixed(2);
+    const rupees = formatMoneyINR(paise).replace(/[₹,]/g, "");
     setSplits((prev) => [
       {
         method: methodOverride ?? prev[0].method,
@@ -219,14 +229,18 @@ export function CollectFeeWorkspace() {
         reference: "",
       },
     ]);
-    setDupAcknowledged(false);
+
     setError("");
   }
 
   function setPrimaryMethod(method: PaymentMethod) {
     setSplits((prev) => {
       const next = [...prev];
-      next[0] = { ...next[0], method };
+      next[0] = {
+        ...next[0],
+        method,
+        reference: next[0].method === method ? next[0].reference : "",
+      };
       return next;
     });
   }
@@ -238,7 +252,8 @@ export function CollectFeeWorkspace() {
       currentYM,
     );
     const nextYM = addMonthsToYM(maxYM, 1);
-    store.ensureFutureMonthCharge(selectedStudent.id, nextYM);
+    if (!store.ensureFutureMonthCharge(selectedStudent.id, nextYM))
+      return store.showToast("Set a tuition fee for this month first.");
     store.showToast(`Added ${formatMonthLabel(nextYM)} advance tuition line.`);
   }
 
@@ -250,25 +265,24 @@ export function CollectFeeWorkspace() {
       return;
     }
     const invalidSplit = splits.find((s) => {
-      if (!s.amount.trim()) return false;
+      if (!s.amount.trim()) return splits.length > 1 || !!s.reference.trim();
       const p = parseMoneyRupees(s.amount);
-      return !p.ok || p.value <= 0;
+      return (
+        !p.ok ||
+        (p.value <= 0 &&
+          !(splits.length === 1 && applyCredit && !s.reference.trim()))
+      );
     });
     if (invalidSplit) {
       setError(`Enter a valid positive amount for ${invalidSplit.method}.`);
       return;
     }
-    const splitSum = parsedSplits.reduce((s, x) => s + x.amountPaise, 0);
-    if (splitSum !== totalFreshPaise) {
-      setError("Split payment amounts do not match total fresh payment.");
-      return;
-    }
-    if (totalAvailablePaise <= 0) {
-      setError("Enter a payment amount or apply available credit.");
+    if (totalFreshPaise === 0 && creditUsedPaise === 0) {
+      setError("Enter a payment amount or allocate credit to a fee.");
       return;
     }
     // Check 10-minute duplicate-amount warning (separate from idempotency protection!)
-    if (!dupAcknowledged && totalFreshPaise > 0) {
+    if (totalFreshPaise > 0) {
       const recent = findRecentDuplicatePayment(
         store.payments,
         selectedStudent.id,
@@ -285,19 +299,24 @@ export function CollectFeeWorkspace() {
   }
 
   function confirmPayment() {
-    if (submitLock.current || !selectedStudent || !allocationPreview.ok) return;
+    if (
+      !requested.ok ||
+      submitLock.current ||
+      !selectedStudent ||
+      !allocationPreview.ok
+    )
+      return;
     submitLock.current = true;
     try {
       const res = store.collectPayment({
         studentId: selectedStudent.id,
         splits: parsedSplits,
-        allocations: allocationPreview.allocations,
-        creditUsedPaise,
-        creditAddedPaise: allocationPreview.creditAddedPaise,
-        advanceDiscountPaise,
+        allocations: requested.allocations,
+        auto: mode === "auto",
+        applyCredit,
         note,
         idempotencyKey: idemKey,
-        replacesPaymentId: replacesParam,
+        replacesPaymentId: replacesReceipt ? replacesParam : undefined,
       });
       if (!res.ok) {
         setError(res.error);
@@ -307,7 +326,7 @@ export function CollectFeeWorkspace() {
       setReceipt(res.payment);
       setReviewOpen(false);
       setDupWarning(null);
-      setDupAcknowledged(false);
+
       setSplits([{ method: "UPI", amount: "", reference: "" }]);
       setManualAmounts({});
       setApplyCredit(false);
@@ -324,6 +343,11 @@ export function CollectFeeWorkspace() {
   const payableNowTotal = account
     ? account.previousDuesPaise + account.currentFeesPaise
     : 0;
+  const quickCurrent = Math.max(0, payableNowTotal - offeredCredit);
+  const quickAll = Math.max(
+    0,
+    (account?.totalOutstandingPaise ?? 0) - offeredCredit,
+  );
   const actionableCharges = useMemo(
     () =>
       account
@@ -343,7 +367,14 @@ export function CollectFeeWorkspace() {
     [account],
   );
   const replacesReceipt = replacesParam
-    ? store.payments.find((p) => p.id === replacesParam)?.receiptNo
+    ? store.payments.find(
+        (p) =>
+          p.id === replacesParam &&
+          p.studentId === selectedId &&
+          p.status === "cancelled" &&
+          !p.replacedByPaymentId &&
+          store.role === "admin",
+      )?.receiptNo
     : undefined;
 
   return (
@@ -536,7 +567,7 @@ export function CollectFeeWorkspace() {
                     <Printer size={16} /> View / Print receipt
                   </button>
                   <Link
-                    href="/prototype/receipts/"
+                    href={`/prototype/receipts/?statement=${encodeURIComponent(receipt.studentId)}`}
                     className="sm-btn sm-btn--secondary"
                   >
                     View statement
@@ -902,25 +933,18 @@ export function CollectFeeWorkspace() {
                       <button
                         type="button"
                         className="sm-btn sm-btn--secondary sm-btn--sm"
-                        onClick={() =>
-                          fillQuickAmount(
-                            account.totalPayableNowPaise || payableNowTotal,
-                          )
-                        }
+                        onClick={() => fillQuickAmount(quickCurrent)}
                       >
-                        Payable now ({formatMoneyINR(payableNowTotal)})
+                        Payable now ({formatMoneyINR(quickCurrent)})
                       </button>
                     )}
                     {account.totalOutstandingPaise > payableNowTotal && (
                       <button
                         type="button"
                         className="sm-btn sm-btn--secondary sm-btn--sm"
-                        onClick={() =>
-                          fillQuickAmount(account.totalOutstandingPaise)
-                        }
+                        onClick={() => fillQuickAmount(quickAll)}
                       >
-                        Incl. upcoming (
-                        {formatMoneyINR(account.totalOutstandingPaise)})
+                        Incl. upcoming ({formatMoneyINR(quickAll)})
                       </button>
                     )}
                   </div>
@@ -951,6 +975,7 @@ export function CollectFeeWorkspace() {
                                 ? {
                                     ...row,
                                     method: e.target.value as PaymentMethod,
+                                    reference: "",
                                   }
                                 : row,
                             ),
@@ -970,7 +995,6 @@ export function CollectFeeWorkspace() {
                         placeholder="Amount (₹)"
                         value={sp.amount}
                         onChange={(e) => {
-                          setDupAcknowledged(false);
                           setSplits((prev) =>
                             prev.map((row, idx) =>
                               idx === i
@@ -980,22 +1004,24 @@ export function CollectFeeWorkspace() {
                           );
                         }}
                       />
-                      <input
-                        type="text"
-                        className="fm-split-ref"
-                        aria-label={`Reference ${i + 1}`}
-                        placeholder="Ref / UTR (optional)"
-                        value={sp.reference}
-                        onChange={(e) =>
-                          setSplits((prev) =>
-                            prev.map((row, idx) =>
-                              idx === i
-                                ? { ...row, reference: e.target.value }
-                                : row,
-                            ),
-                          )
-                        }
-                      />
+                      {sp.method !== "Cash" && (
+                        <input
+                          type="text"
+                          className="fm-split-ref"
+                          aria-label={`Reference ${i + 1}`}
+                          placeholder="Ref / UTR (optional)"
+                          value={sp.reference}
+                          onChange={(e) =>
+                            setSplits((prev) =>
+                              prev.map((row, idx) =>
+                                idx === i
+                                  ? { ...row, reference: e.target.value }
+                                  : row,
+                              ),
+                            )
+                          }
+                        />
+                      )}
                       {splits.length > 1 && (
                         <button
                           type="button"
@@ -1051,7 +1077,8 @@ export function CollectFeeWorkspace() {
                     {advanceDiscountPaise > 0 && (
                       <div className="fm-calc-row">
                         <span>
-                          Advance payment discount ({futurePaidMonths.count}{" "}
+                          Advance payment discount (
+                          {allocationPreview.ok && allocationPreview.months}{" "}
                           future months)
                         </span>
                         <strong>−{formatMoneyINR(advanceDiscountPaise)}</strong>
@@ -1068,7 +1095,9 @@ export function CollectFeeWorkspace() {
                       )}
                     <div className="fm-calc-row is-total">
                       <span>Total allocated + credit</span>
-                      <span>{formatMoneyINR(totalAvailablePaise)}</span>
+                      <span>
+                        {formatMoneyINR(totalFreshPaise + creditUsedPaise)}
+                      </span>
                     </div>
                   </div>
 
@@ -1156,7 +1185,6 @@ export function CollectFeeWorkspace() {
                   type="button"
                   className="sm-btn sm-btn--secondary"
                   onClick={() => {
-                    setDupAcknowledged(true);
                     setDupWarning(null);
                     setReviewOpen(true);
                   }}
@@ -1220,6 +1248,12 @@ export function CollectFeeWorkspace() {
 
               <div className="fm-confirm-breakdown">
                 <div className="fm-confirm-heading">Allocation</div>
+                {advanceDiscountPaise > 0 && (
+                  <div className="fm-calc-row">
+                    <span>Advance discount</span>
+                    <strong>−{formatMoneyINR(advanceDiscountPaise)}</strong>
+                  </div>
+                )}
                 {allocationPreview.allocations.map((a) => (
                   <div key={a.chargeId} className="fm-calc-row">
                     <span>

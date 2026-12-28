@@ -1,5 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -38,7 +39,9 @@ export function ReceiptsAndLedgerWorkspace() {
   const canAdmin = store.role === "admin";
   const today = todayInKolkata();
 
-  const [tab, setTab] = useState<HubTab>("receipts");
+  const statementId = useSearchParams().get("statement");
+  const selected = store.students.find((s) => s.id === statementId);
+  const [tab, setTab] = useState<HubTab>(selected ? "statement" : "receipts");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<
     "all" | "completed" | "cancelled"
@@ -60,11 +63,16 @@ export function ReceiptsAndLedgerWorkspace() {
   const [refundErr, setRefundErr] = useState("");
 
   // Statement state
-  const [stmtStudentId, setStmtStudentId] = useState("proto-stu-0001");
+  const [stmtStudentId, setStmtStudentId] = useState(
+    selected?.id ?? "proto-stu-0001",
+  );
   const [stmtFrom, setStmtFrom] = useState("2026-10-01");
-  const [stmtTo, setStmtTo] = useState("2027-01-31");
+  const [stmtTo, setStmtTo] = useState(
+    today > "2027-01-31" ? today : "2027-01-31",
+  );
   const [printStmt, setPrintStmt] = useState(false);
 
+  const invalidRange = !stmtFrom || !stmtTo || stmtFrom > stmtTo;
   const filteredPayments = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sortPaymentsNewestFirst(store.payments).filter((p) => {
@@ -316,7 +324,10 @@ export function ReceiptsAndLedgerWorkspace() {
                       <td style={{ whiteSpace: "nowrap" }}>
                         {formatISTDateTime(p.paidAtIso)}
                       </td>
-                      <td>{p.splits.map((s) => s.method).join(" + ")}</td>
+                      <td>
+                        {p.splits.map((s) => s.method).join(" + ") ||
+                          "Student credit"}
+                      </td>
                       <td>
                         <span
                           className={`fm-pill ${p.status === "completed" ? "fm-pill--ok" : "fm-pill--danger"}`}
@@ -565,6 +576,10 @@ export function ReceiptsAndLedgerWorkspace() {
                       value={refundStudentId}
                       onChange={(e) => {
                         setRefundStudentId(e.target.value);
+                        setRefundAmount("");
+                        setRefundRef("");
+                        setRefundReason("");
+                        setRefundMethod("UPI");
                         setRefundErr("");
                       }}
                     >
@@ -617,9 +632,10 @@ export function ReceiptsAndLedgerWorkspace() {
                       <select
                         id="rf-method"
                         value={refundMethod}
-                        onChange={(e) =>
-                          setRefundMethod(e.target.value as PaymentMethod)
-                        }
+                        onChange={(e) => {
+                          setRefundRef("");
+                          setRefundMethod(e.target.value as PaymentMethod);
+                        }}
                       >
                         {PAYMENT_METHODS.map((m) => (
                           <option key={m} value={m}>
@@ -629,15 +645,17 @@ export function ReceiptsAndLedgerWorkspace() {
                       </select>
                     </div>
                   </div>
-                  <div className="sm-field">
-                    <label htmlFor="rf-ref">Reference (optional)</label>
-                    <input
-                      id="rf-ref"
-                      type="text"
-                      value={refundRef}
-                      onChange={(e) => setRefundRef(e.target.value)}
-                    />
-                  </div>
+                  {refundMethod !== "Cash" && (
+                    <div className="sm-field">
+                      <label htmlFor="rf-ref">Reference (optional)</label>
+                      <input
+                        id="rf-ref"
+                        type="text"
+                        value={refundRef}
+                        onChange={(e) => setRefundRef(e.target.value)}
+                      />
+                    </div>
+                  )}
                   <div className="sm-field">
                     <label htmlFor="rf-rsn">Mandatory refund reason *</label>
                     <input
@@ -712,89 +730,103 @@ export function ReceiptsAndLedgerWorkspace() {
                   type="button"
                   className="sm-btn sm-btn--primary"
                   style={{ minHeight: "40px" }}
+                  disabled={invalidRange}
                   onClick={() => setPrintStmt(true)}
                 >
                   <Printer size={15} /> Print / PDF statement
                 </button>
               )}
             </div>
-
-            <div className="fm-summary-strip">
-              <div className="fm-mini-stat">
-                <small>Opening balance</small>
-                <strong>{formatMoneyINR(statement.openingBalancePaise)}</strong>
-              </div>
-              <div className="fm-mini-stat">
-                <small>Ledger closing balance</small>
-                <strong>{formatMoneyINR(statement.closingBalancePaise)}</strong>
-              </div>
-              <div className="fm-mini-stat">
-                <small>Currently payable</small>
-                <strong
-                  style={{
-                    color:
-                      statement.currentPayableNowPaise > 0
-                        ? "#b91c1c"
-                        : "#047857",
-                  }}
-                >
-                  {statement.currentPayableNowPaise > 0
-                    ? formatMoneyINR(statement.currentPayableNowPaise)
-                    : "₹0 (Clear)"}
-                </strong>
-              </div>
-              <div className="fm-mini-stat">
-                <small>Upcoming / Credit</small>
-                <strong>
-                  {formatMoneyINR(statement.upcomingChargesPaise)}
-                  {statement.creditBalancePaise > 0
-                    ? ` · Cr ${formatMoneyINR(statement.creditBalancePaise)}`
-                    : ""}
-                </strong>
-              </div>
-            </div>
-
-            <div className="fm-table-wrap">
-              <table className="fm-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Particulars</th>
-                    <th>Ref</th>
-                    <th className="is-num">Charge / Dr</th>
-                    <th className="is-num">Paid / Cr</th>
-                    <th className="is-num">Balance</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {statement.rows.map((r) => (
-                    <tr
-                      key={r.id}
-                      style={
-                        r.kind === "opening" || r.kind === "closing"
-                          ? { fontWeight: 700, background: "#f8fafc" }
-                          : undefined
-                      }
+            {invalidRange ? (
+              <p role="alert">Choose a valid start and end date.</p>
+            ) : (
+              <>
+                {" "}
+                <div className="fm-summary-strip">
+                  <div className="fm-mini-stat">
+                    <small>Opening balance</small>
+                    <strong>
+                      {formatMoneyINR(statement.openingBalancePaise)}
+                    </strong>
+                  </div>
+                  <div className="fm-mini-stat">
+                    <small>Ledger closing balance</small>
+                    <strong>
+                      {formatMoneyINR(statement.closingBalancePaise)}
+                    </strong>
+                  </div>
+                  <div className="fm-mini-stat">
+                    <small>Currently payable</small>
+                    <strong
+                      style={{
+                        color:
+                          statement.currentPayableNowPaise > 0
+                            ? "#b91c1c"
+                            : "#047857",
+                      }}
                     >
-                      <td style={{ whiteSpace: "nowrap" }}>
-                        {formatISTDate(r.date)}
-                      </td>
-                      <td className="fm-wrap-anywhere">{r.label}</td>
-                      <td style={{ whiteSpace: "nowrap" }}>{r.ref ?? "—"}</td>
-                      <td className="is-num">
-                        {r.debitPaise ? formatMoneyINR(r.debitPaise) : "—"}
-                      </td>
-                      <td className="is-num">
-                        {r.creditPaise ? formatMoneyINR(r.creditPaise) : "—"}
-                      </td>
-                      <td className="is-num">
-                        {formatMoneyINR(r.runningBalancePaise)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      {statement.currentPayableNowPaise > 0
+                        ? formatMoneyINR(statement.currentPayableNowPaise)
+                        : "₹0 (Clear)"}
+                    </strong>
+                  </div>
+                  <div className="fm-mini-stat">
+                    <small>Upcoming / Credit</small>
+                    <strong>
+                      {formatMoneyINR(statement.upcomingChargesPaise)}
+                      {statement.creditBalancePaise > 0
+                        ? ` · Cr ${formatMoneyINR(statement.creditBalancePaise)}`
+                        : ""}
+                    </strong>
+                  </div>
+                </div>
+                <div className="fm-table-wrap">
+                  <table className="fm-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Particulars</th>
+                        <th>Ref</th>
+                        <th className="is-num">Charge / Dr</th>
+                        <th className="is-num">Paid / Cr</th>
+                        <th className="is-num">Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {statement.rows.map((r) => (
+                        <tr
+                          key={r.id}
+                          style={
+                            r.kind === "opening" || r.kind === "closing"
+                              ? { fontWeight: 700, background: "#f8fafc" }
+                              : undefined
+                          }
+                        >
+                          <td style={{ whiteSpace: "nowrap" }}>
+                            {formatISTDate(r.date)}
+                          </td>
+                          <td className="fm-wrap-anywhere">{r.label}</td>
+                          <td style={{ whiteSpace: "nowrap" }}>
+                            {r.ref ?? "—"}
+                          </td>
+                          <td className="is-num">
+                            {r.debitPaise ? formatMoneyINR(r.debitPaise) : "—"}
+                          </td>
+                          <td className="is-num">
+                            {r.creditPaise
+                              ? formatMoneyINR(r.creditPaise)
+                              : "—"}
+                          </td>
+                          <td className="is-num">
+                            {formatMoneyINR(r.runningBalancePaise)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}{" "}
           </section>
         )}
 

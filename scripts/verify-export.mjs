@@ -80,7 +80,7 @@ for (const path of readdirSync("out", { recursive: true, encoding: "utf8" })) {
   if (/\.(html|txt|js|css|json)$/.test(path)) {
     assert.doesNotMatch(
       readFileSync("out/" + path, "utf8"),
-      /\/prototype\/(students|classes)|office@huntacademy\.example|sm-a4-photo-box|proto-stu-/,
+      /\/prototype\/(students|classes|fees|collect|pending|receipts)|fm-sticky-review|Possible duplicate payment|RCP-2026-0028|office@huntacademy\.example|sm-a4-photo-box|proto-stu-/,
       "Prototype leaked into " + path,
     );
   }

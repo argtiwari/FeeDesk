@@ -134,15 +134,6 @@ function ReceiptSheetContent({
               </td>
             </tr>
           )}
-          {payment.advanceDiscountPaise > 0 && (
-            <tr>
-              <td>Advance payment discount</td>
-              <td>Discount</td>
-              <td className="is-num">
-                −{formatMoneyINR(payment.advanceDiscountPaise)}
-              </td>
-            </tr>
-          )}
         </tbody>
       </table>
 
@@ -159,7 +150,11 @@ function ReceiptSheetContent({
         )}
         {s.discountsPaise > 0 && (
           <div>
-            <span>Discounts</span>
+            <span>
+              {payment.advanceDiscountPaise > 0
+                ? "Discounts (incl. advance)"
+                : "Discounts"}
+            </span>
             <span>−{formatMoneyINR(s.discountsPaise)}</span>
           </div>
         )}
@@ -203,7 +198,11 @@ function ReceiptSheetContent({
         )}
 
         <div>
-          <span>Current outstanding after payment</span>
+          <span>
+            {isCancelled
+              ? "Historical balance at issue"
+              : "Current outstanding after payment"}
+          </span>
           <strong>
             {s.currentOutstandingAfterPaise > 0
               ? formatMoneyINR(s.currentOutstandingAfterPaise)
@@ -229,12 +228,14 @@ function ReceiptSheetContent({
       <div className="fm-rcp-details">
         <div>
           <strong>Payment mode:</strong>{" "}
-          {payment.splits
-            .map(
-              (sp) =>
-                `${sp.method} ${formatMoneyINR(sp.amountPaise)}${sp.reference ? ` (Ref: ${sp.reference})` : ""}`,
-            )
-            .join(" + ")}
+          {payment.splits.length === 0
+            ? "Student credit"
+            : payment.splits
+                .map(
+                  (sp) =>
+                    `${sp.method} ${formatMoneyINR(sp.amountPaise)}${sp.reference ? ` (Ref: ${sp.reference})` : ""}`,
+                )
+                .join(" + ")}
         </div>
         <div>
           <strong>Collected by:</strong> {payment.collectedBy}
@@ -306,7 +307,7 @@ export function ReceiptPrintPreview({
     isCancelled
       ? `Original amount: ${formatMoneyINR(payment.totalReceivedPaise)} | Effective: ₹0 (CANCELLED)`
       : `Amount received: ${formatMoneyINR(payment.totalReceivedPaise)}`,
-    `Method: ${payment.splits.map((x) => `${x.method} ${formatMoneyINR(x.amountPaise)}`).join(" + ")}`,
+    `Method: ${payment.splits.length === 0 ? "Student credit" : payment.splits.map((x) => `${x.method} ${formatMoneyINR(x.amountPaise)}`).join(" + ")}`,
     `Current outstanding: ${formatMoneyINR(s.currentOutstandingAfterPaise)}`,
     s.futureChargesAfterPaise > 0
       ? `Upcoming charges: ${formatMoneyINR(s.futureChargesAfterPaise)}`

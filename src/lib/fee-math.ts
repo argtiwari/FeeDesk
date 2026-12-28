@@ -40,7 +40,15 @@ export function formatMoneyINR(paise: number): string {
 export function parseMoneyRupees(
   raw: string,
 ): { ok: true; value: number } | { ok: false; error: string } {
-  const cleaned = raw.trim().replace(/[₹,\s]/g, "");
+  const input = raw.trim().replace(/^₹\s*/, "");
+  if (
+    input.includes(",") &&
+    !/^\d{1,2}(,\d{2})*,\d{3}(\.\d{1,2})?$|^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(
+      input,
+    )
+  )
+    return { ok: false, error: "Check the grouping of digits." };
+  const cleaned = input.replaceAll(",", "");
   if (!cleaned) return { ok: true, value: 0 };
   if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
     return {
@@ -126,11 +134,11 @@ export function formatISTDateTime(iso: string): string {
 // Deterministic largest-remainder (Hamilton) rounding so percentages always sum to 100%.
 export function computeRoundedPercentages(values: number[]): number[] {
   const safe = values.map((v) => Math.max(0, Math.trunc(v)));
-  const total = safe.reduce((s, v) => s + v, 0);
-  if (total === 0) return safe.map(() => 0);
+  const total = safe.reduce((s, v) => s + BigInt(v), 0n);
+  if (total === 0n) return safe.map(() => 0);
   const scaled = safe.map((v, i) => {
     const num = BigInt(v) * 100n;
-    const t = BigInt(total);
+    const t = total;
     return {
       i,
       floor: Number(num / t),
@@ -199,15 +207,22 @@ export function canReversePayment(
       p.status === "completed" &&
       p.id !== payment.id,
   );
-  const creditAddedWithout = otherActive.reduce(
-    (s, p) => s + p.creditAddedPaise,
-    0,
-  );
-  const creditUsed = otherActive.reduce((s, p) => s + p.creditUsedPaise, 0);
-  const refunded = allRefunds
-    .filter((r) => r.studentId === payment.studentId)
-    .reduce((s, r) => s + r.amountPaise, 0);
-  const shortfall = creditUsed + refunded - creditAddedWithout;
+  // A later deposit cannot fund an earlier withdrawal retroactively.
+  const changes = [
+    ...otherActive.map((p) => ({
+      at: Date.parse(p.paidAtIso),
+      delta: p.creditAddedPaise - p.creditUsedPaise,
+    })),
+    ...allRefunds
+      .filter((r) => r.studentId === payment.studentId)
+      .map((r) => ({ at: Date.parse(r.createdAt), delta: -r.amountPaise })),
+  ].sort((a, b) => a.at - b.at || b.delta - a.delta);
+  let balance = 0,
+    shortfall = 0;
+  for (const { delta } of changes) {
+    balance += delta;
+    shortfall = Math.max(shortfall, -balance);
+  }
   if (shortfall > 0) {
     return {
       ok: false,
@@ -473,6 +488,8 @@ export function deriveStudentAccount(
   const studentRefunds = allRefunds.filter((r) => r.studentId === studentId);
 
   const allocByCharge = new Map<string, number>();
+  const advanceByCharge = new Map<string, number>();
+  const assessedLate = new Map<string, number>();
   let creditAdded = 0;
   let creditUsed = 0;
 
@@ -480,6 +497,13 @@ export function deriveStudentAccount(
     creditAdded += p.creditAddedPaise;
     creditUsed += p.creditUsedPaise;
     for (const a of p.allocations) {
+      if (a.advanceDiscountPaise)
+        advanceByCharge.set(
+          a.chargeId,
+          (advanceByCharge.get(a.chargeId) ?? 0) + a.advanceDiscountPaise,
+        );
+      if (a.assessedLatePaise)
+        assessedLate.set(a.chargeId, a.assessedLatePaise);
       allocByCharge.set(
         a.chargeId,
         (allocByCharge.get(a.chargeId) ?? 0) + a.amountPaise,
@@ -498,20 +522,31 @@ export function deriveStudentAccount(
         ? a.id.localeCompare(b.id)
         : a.dueDate.localeCompare(b.dueDate),
     )
-    .map((c) => {
+    .map((source) => {
+      const discountPaise = Math.min(
+        source.originalPaise,
+        source.discountPaise + (advanceByCharge.get(source.id) ?? 0),
+      );
+      const c = {
+        ...source,
+        discountPaise,
+        waiverPaise: Math.min(
+          source.waiverPaise,
+          source.originalPaise - discountPaise,
+        ),
+      };
       const paidPaise = allocByCharge.get(c.id) ?? 0;
       const netDueBeforeLatePaise = Math.max(
         0,
         c.originalPaise - c.discountPaise - c.waiverPaise,
       );
       const late = calculateLateFeePaise(c, paidPaise, todayIso, latePolicy);
-      const lateFeeNetPaise = Math.max(
-        0,
-        late.grossPaise - c.lateFeeWaivedPaise,
-      );
+      const lateFeeNetPaise =
+        assessedLate.get(c.id) ??
+        Math.max(0, late.grossPaise - c.lateFeeWaivedPaise);
       const totalChargeablePaise = netDueBeforeLatePaise + lateFeeNetPaise;
       const balancePaise = Math.max(0, totalChargeablePaise - paidPaise);
-      const isFuture = Boolean(c.isFuture || c.periodMonth > currentYM);
+      const isFuture = c.periodMonth > currentYM;
 
       let status: DerivedCharge["status"];
       if (netDueBeforeLatePaise === 0 && c.waiverPaise > 0) status = "waived";
@@ -524,14 +559,17 @@ export function deriveStudentAccount(
         ...c,
         isFuture,
         paidPaise,
-        lateFeeGrossPaise: late.grossPaise,
+        lateFeeGrossPaise: assessedLate.has(c.id)
+          ? lateFeeNetPaise + c.lateFeeWaivedPaise
+          : late.grossPaise,
         lateFeeNetPaise,
         netDueBeforeLatePaise,
         totalChargeablePaise,
         balancePaise,
         status,
-        isOverdue: !isFuture && late.isOverdue && balancePaise > 0,
-        daysPastDue: late.daysPastDue,
+        isOverdue: !isFuture && c.dueDate < todayIso && balancePaise > 0,
+        daysPastDue:
+          balancePaise > 0 ? Math.max(0, diffDaysUTC(c.dueDate, todayIso)) : 0,
       };
     });
 
@@ -638,12 +676,16 @@ export function validateManualAllocations(
 ):
   | { ok: true; allocations: PaymentAllocation[]; creditAddedPaise: number }
   | { ok: false; error: string } {
+  if (!Number.isSafeInteger(totalAvailablePaise) || totalAvailablePaise < 0)
+    return { ok: false, error: "Invalid payment amount." };
   const chargeMap = new Map(charges.map((c) => [c.id, c]));
   let allocated = 0;
   const allocations: PaymentAllocation[] = [];
 
   for (const [chargeId, rawAmt] of Object.entries(manualMap)) {
-    const amt = Math.trunc(rawAmt);
+    const amt = rawAmt;
+    if (!Number.isSafeInteger(amt) || amt < 0)
+      return { ok: false, error: "Invalid fee allocation." };
     if (amt <= 0) continue;
     const charge = chargeMap.get(chargeId);
     if (!charge)
@@ -692,6 +734,8 @@ export function validateSplitPayment(
       return { ok: false, error: `Enter a positive amount for ${s.method}.` };
     }
     total += s.amountPaise;
+    if (!Number.isSafeInteger(total))
+      return { ok: false, error: "Payment total is too large." };
   }
   return { ok: true, totalPaise: total };
 }
@@ -754,7 +798,9 @@ export function buildStudentStatement(
         id: `disc-${c.id}`,
         date: c.dueDate,
         kind: "discount",
-        label: `Discount: ${c.discountNote || c.description}`,
+        label: redact
+          ? "Approved fee discount"
+          : `Discount: ${c.discountNote || c.description}`,
         ref: formatMonthLabel(c.periodMonth),
         debitPaise: 0,
         creditPaise: c.discountPaise,
@@ -799,14 +845,31 @@ export function buildStudentStatement(
         creditPaise: p.totalReceivedPaise,
       });
     }
+    if (p.creditUsedPaise > 0) {
+      events.push({
+        id: "apply-" + p.id,
+        date: p.paidOn,
+        kind: "credit_applied",
+        label: "Existing credit applied " + formatMoneyINR(p.creditUsedPaise),
+        ref: p.receiptNo,
+        debitPaise: 0,
+        creditPaise: 0,
+      });
+    }
     // If reversed, record offsetting debit entry on reversal date so history is never erased.
-    if (p.status === "cancelled" && p.totalReceivedPaise > 0) {
-      const revDate = p.reversedAt ? p.reversedAt.slice(0, 10) : p.paidOn;
+    if (p.status === "cancelled") {
+      const revDate = p.reversedAt
+        ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" }).format(
+            new Date(p.reversedAt),
+          )
+        : p.paidOn;
       events.push({
         id: `rev-${p.id}`,
         date: revDate,
         kind: "reversal",
-        label: `Receipt cancelled (${p.reversalReason || "Reversed"})`,
+        label: redact
+          ? "Receipt cancelled"
+          : `Receipt cancelled (${p.reversalReason || "Reversed"})`,
         ref: p.receiptNo,
         debitPaise: p.totalReceivedPaise,
         creditPaise: 0,
@@ -819,7 +882,9 @@ export function buildStudentStatement(
       id: `ref-${r.id}`,
       date: r.refundedOn,
       kind: "refund",
-      label: `Credit refund (${r.method}) — ${r.reason}`,
+      label: redact
+        ? `Credit refund (${r.method})`
+        : `Credit refund (${r.method}) — ${r.reason}`,
       ref: r.refundNo,
       debitPaise: r.amountPaise,
       creditPaise: 0,
@@ -901,6 +966,11 @@ export function computeFeeDashboardTotals(
   latePolicy: LateFeePolicy,
 ) {
   const currentYM = todayIso.slice(0, 7);
+  const monthRefundPaise = refunds
+    .filter(
+      (r) => r.refundedOn.startsWith(currentYM) && r.refundedOn <= todayIso,
+    )
+    .reduce((sum, r) => sum + r.amountPaise, 0);
   let todayCollectionPaise = 0;
   let monthCollectionPaise = 0;
   const byMethod: Record<PaymentMethod, number> = {
@@ -914,7 +984,7 @@ export function computeFeeDashboardTotals(
   for (const p of payments) {
     if (p.status !== "completed") continue;
     if (p.paidOn === todayIso) todayCollectionPaise += p.totalReceivedPaise;
-    if (p.paidOn.startsWith(currentYM)) {
+    if (p.paidOn <= todayIso && p.paidOn.startsWith(currentYM)) {
       monthCollectionPaise += p.totalReceivedPaise;
       for (const s of p.splits) {
         byMethod[s.method] = (byMethod[s.method] ?? 0) + s.amountPaise;
@@ -932,7 +1002,7 @@ export function computeFeeDashboardTotals(
   let totalLateFeesPaise = 0;
   let pendingStudentCount = 0;
 
-  const accounts = studentIds.map((id) =>
+  const accounts = [...new Set(studentIds)].map((id) =>
     deriveStudentAccount(id, charges, payments, refunds, todayIso, latePolicy),
   );
   for (const a of accounts) {
@@ -967,6 +1037,8 @@ export function computeFeeDashboardTotals(
 
   return {
     todayCollectionPaise,
+    monthRefundPaise,
+    monthNetPaise: monthCollectionPaise - monthRefundPaise,
     monthCollectionPaise,
     totalOutstandingPaise,
     overdueAmountPaise,

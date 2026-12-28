@@ -212,6 +212,7 @@ export function createInitialFeeSeed(
     creditUsed = 0,
     creditAdded = 0,
     prevPaidSelected = 0,
+    upcomingAllocated = 0,
   ) => {
     const b = batchMap.get(s.batch_id);
     const c = b ? classMap.get(b.class_id) : undefined;
@@ -229,8 +230,8 @@ export function createInitialFeeSeed(
       batchName: b?.name ?? "Main batch",
       previousDuesBeforePaise: prevDues,
       currentOutstandingBeforePaise:
-        prevDues + Math.max(0, orig - disc - waiv - prevPaidSelected),
-      upcomingChargesBeforePaise: upcomingAfter,
+        currAfter + netPayableBefore - upcomingAllocated,
+      upcomingChargesBeforePaise: upcomingAfter + upcomingAllocated,
       previouslyPaidOnSelectedPaise: prevPaidSelected,
       originalChargesPaise: orig,
       discountsPaise: disc,
@@ -472,7 +473,19 @@ export function createInitialFeeSeed(
         collectedBy: "Neha Kapoor",
         status: "completed",
         idempotencyKey: "seed-4",
-        snapshot: makeSnap(s, baseFee, baseFee * 3, 0, 0, 0, 0, 0, 200000),
+        snapshot: makeSnap(
+          s,
+          baseFee,
+          baseFee * 3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          200000,
+          0,
+          baseFee,
+        ),
       });
     } else if (s.id === "proto-stu-0005") {
       // Aditya Sharma: cancelled receipt + replacement receipt (never reuses receipt number!)
@@ -573,7 +586,7 @@ export function createInitialFeeSeed(
         collectedBy: "Accountant",
         status: "completed",
         idempotencyKey: "seed-6",
-        snapshot: makeSnap(s, 0, baseFee, 0, nov.originalPaise, 0, baseFee),
+        snapshot: makeSnap(s, 0, baseFee, 0, 0, 0, baseFee),
       });
     } else if (idx % 4 === 0) {
       // Unpaid Dec + Nov overdue (gives realistic Pending Fees list)

@@ -1,9 +1,17 @@
 "use client";
 import {
+  prepareCollection,
+  waivablePrincipal,
+  applyConcession,
+  tuitionForDate,
+  type CollectionDraft,
+} from "@/lib/fee-collection";
+import {
   createContext,
   useCallback,
   useContext,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -45,15 +53,13 @@ import {
   createInitialFeeSeed,
 } from "@/lib/fee-prototype";
 import {
-  addMonthsToYM,
-  calculateConcessionPaise,
+  daysInMonth,
   canReversePayment,
   deriveStudentAccount,
   formatMonthLabel,
   hasOverlappingConcession,
   isDuplicatePaymentSubmission,
   sortPaymentsNewestFirst,
-  validateSplitPayment,
 } from "@/lib/fee-math";
 import type {
   BillingSettings,
@@ -64,10 +70,8 @@ import type {
   FeeRule,
   LateFeePolicy,
   MonthWaiver,
-  PaymentAllocation,
   PaymentMethod,
   PaymentRecord,
-  PaymentSplit,
   ReceiptSnapshot,
   RefundRecord,
   WaiverReasonCode,
@@ -170,17 +174,9 @@ export type PrototypeStore = {
     periodMonth: string,
   ) => FeeCharge | null;
   payments: PaymentRecord[];
-  collectPayment: (input: {
-    studentId: string;
-    splits: PaymentSplit[];
-    allocations: PaymentAllocation[];
-    creditUsedPaise: number;
-    creditAddedPaise: number;
-    advanceDiscountPaise: number;
-    note?: string;
-    idempotencyKey: string;
-    replacesPaymentId?: string;
-  }) => { ok: true; payment: PaymentRecord } | { ok: false; error: string };
+  collectPayment: (
+    input: CollectionDraft,
+  ) => { ok: true; payment: PaymentRecord } | { ok: false; error: string };
   refunds: RefundRecord[];
   issueRefund: (input: {
     studentId: string;
@@ -1122,6 +1118,11 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
           error: "Provide a mandatory reason for this adjustment.",
         };
       }
+      if (
+        !draft.effectiveFrom ||
+        (draft.expiresOn && draft.expiresOn < draft.effectiveFrom)
+      )
+        return { ok: false, error: "Check the concession dates." };
       const clash = hasOverlappingConcession(concessions, draft);
       if (clash) {
         return {
@@ -1137,33 +1138,14 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         createdAt: new Date().toISOString(),
       };
       setConcessions((prev) => [rec, ...prev]);
-      // Apply prospectively to current & future unpaid charges with no existing discount
-      const today = todayInKolkata();
+      const month = todayInKolkata().slice(0, 7);
       setCharges((prev) =>
-        prev.map((c) => {
-          if (c.studentId !== draft.studentId) return c;
-          if (draft.categoryId !== "all" && c.categoryId !== draft.categoryId)
-            return c;
-          if (
-            c.dueDate < draft.effectiveFrom ||
-            c.dueDate < today.slice(0, 7) + "-01"
-          )
-            return c;
-          if (draft.expiresOn && c.dueDate > draft.expiresOn) return c;
-          if (c.discountPaise > 0) return c;
-          const disc = calculateConcessionPaise(
-            Math.max(0, c.originalPaise - c.waiverPaise),
-            draft,
-          );
-          return disc > 0
-            ? { ...c, discountPaise: disc, discountNote: draft.label }
-            : c;
-        }),
+        prev.map((c) => applyConcession(c, rec, month, payments)),
       );
       showToast(`Applied “${rec.label}”.`);
       return { ok: true };
     },
-    [role, concessions, showToast],
+    [role, concessions, payments, showToast],
   );
 
   const approveConcession = useCallback(
@@ -1171,6 +1153,8 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       if (role !== "admin") return;
       const target = concessions.find((c) => c.id === id);
       if (!target || target.status !== "pending_approval") return;
+      if (hasOverlappingConcession(concessions, target, id))
+        return showToast("Resolve the overlapping concession before approval.");
       setConcessions((prev) =>
         prev.map((c) =>
           c.id === id
@@ -1182,25 +1166,15 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
             : c,
         ),
       );
+      const month = todayInKolkata().slice(0, 7);
       setCharges((prev) =>
-        prev.map((c) => {
-          if (c.studentId !== target.studentId) return c;
-          if (target.categoryId !== "all" && c.categoryId !== target.categoryId)
-            return c;
-          if (c.dueDate < target.effectiveFrom) return c;
-          if (c.discountPaise > 0) return c;
-          const disc = calculateConcessionPaise(
-            Math.max(0, c.originalPaise - c.waiverPaise),
-            target,
-          );
-          return disc > 0
-            ? { ...c, discountPaise: disc, discountNote: target.label }
-            : c;
-        }),
+        prev.map((c) =>
+          applyConcession(c, { ...target, status: "active" }, month, payments),
+        ),
       );
       showToast(`Approved “${target.label}”.`);
     },
-    [role, concessions, showToast],
+    [role, concessions, payments, showToast],
   );
 
   const applyMonthWaiver = useCallback(
@@ -1222,21 +1196,18 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       }
       const chg = charges.find((c) => c.id === input.chargeId);
       if (!chg) return { ok: false, error: "Fee line not found." };
-      const availableToWaive = Math.max(
-        0,
-        chg.originalPaise - chg.discountPaise - chg.waiverPaise,
-      );
-      const amt =
-        input.kind === "full"
-          ? availableToWaive
-          : Math.trunc(input.amountPaise);
-      if (amt <= 0 || amt > availableToWaive) {
-        return {
-          ok: false,
-          error:
-            "Waiver amount must be positive and not exceed remaining charge.",
-        };
-      }
+      const line = deriveStudentAccount(
+        chg.studentId,
+        charges,
+        payments,
+        refunds,
+        todayInKolkata(),
+        lateFeePolicy,
+      ).charges.find((c) => c.id === chg.id)!;
+      const availableToWaive = waivablePrincipal(line);
+      const amt = input.kind === "full" ? availableToWaive : input.amountPaise;
+      if (!Number.isSafeInteger(amt) || amt <= 0 || amt > availableToWaive)
+        return { ok: false, error: "Waiver exceeds the unpaid principal." };
       const rec: MonthWaiver = {
         id: "wav-" + crypto.randomUUID(),
         chargeId: chg.id,
@@ -1266,7 +1237,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       );
       return { ok: true };
     },
-    [role, charges, showToast],
+    [role, charges, payments, refunds, lateFeePolicy, showToast],
   );
 
   const waiveLateFee = useCallback(
@@ -1299,7 +1270,12 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       amountPaise: number;
       isFuture?: boolean;
     }): FeeCharge | null => {
-      if (input.amountPaise <= 0) return null;
+      if (
+        role !== "admin" ||
+        !Number.isSafeInteger(input.amountPaise) ||
+        input.amountPaise <= 0
+      )
+        return null;
       const cat = feeCategories.find((c) => c.id === input.categoryId);
       const chg: FeeCharge = {
         id: "chg-" + crypto.randomUUID(),
@@ -1320,7 +1296,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       showToast(`Added charge “${chg.description}”.`);
       return chg;
     },
-    [feeCategories, showToast],
+    [role, feeCategories, showToast],
   );
 
   const ensureFutureMonthCharge = useCallback(
@@ -1336,18 +1312,19 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       if (!s) return null;
       const batch = batches.find((b) => b.id === s.batch_id);
       const cls = batch ? classMap.get(batch.class_id) : undefined;
-      const studentRule = feeRules.find(
-        (r) =>
-          r.status === "active" &&
-          r.scope === "student" &&
-          r.targetId === s.id &&
-          r.categoryId === "tuition",
+      const [year, month] = periodMonth.split("-").map(Number);
+      const day = Math.min(
+        daysInMonth(year, month),
+        Math.max(1, Math.trunc(lateFeePolicy.dueDay)),
       );
-      const amountPaise =
-        studentRule?.amountPaise ??
-        batch?.monthly_fee_paise ??
-        cls?.monthly_fee_paise ??
-        300000;
+      const dueDate = periodMonth + "-" + String(day).padStart(2, "0");
+      const amountPaise = tuitionForDate(
+        feeRules,
+        { student: s.id, batch: batch?.id, class: cls?.id },
+        dueDate,
+        { batch: batch?.monthly_fee_paise, class: cls?.monthly_fee_paise },
+      );
+      if (amountPaise === undefined) return null;
       const todayYM = todayInKolkata().slice(0, 7);
       const created: FeeCharge = {
         id: `chg-${studentId}-${periodMonth}`,
@@ -1356,63 +1333,66 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         categoryLabel: "Monthly tuition",
         periodMonth,
         description: `${formatMonthLabel(periodMonth)} Monthly tuition`,
-        dueDate: `${periodMonth}-${String(Math.min(28, Math.max(1, lateFeePolicy.dueDay))).padStart(2, "0")}`,
+        dueDate,
         originalPaise: amountPaise,
         discountPaise: 0,
         waiverPaise: 0,
         lateFeeWaivedPaise: 0,
         isFuture: periodMonth > todayYM,
       };
-      // Ensure month ordering is clean
-      const nextYM = addMonthsToYM(todayYM, 1);
-      if (periodMonth >= nextYM) created.isFuture = true;
-      setCharges((prev) => [...prev, created]);
-      return created;
+      const line = concessions.reduce(
+        (c, r) => applyConcession(c, r, todayYM, payments),
+        created,
+      );
+      setCharges((prev) =>
+        prev.some((c) => c.id === line.id) ? prev : [...prev, line],
+      );
+      return line;
     },
-    [charges, students, batches, classMap, feeRules, lateFeePolicy.dueDay],
+    [
+      charges,
+      students,
+      batches,
+      classMap,
+      feeRules,
+      lateFeePolicy.dueDay,
+      concessions,
+      payments,
+    ],
   );
 
+  // Reject a second confirmation against the same render before React commits.
+  const committedPayments = useRef<PaymentRecord[] | null>(null);
   const collectPayment = useCallback(
-    (input: {
-      studentId: string;
-      splits: PaymentSplit[];
-      allocations: PaymentAllocation[];
-      creditUsedPaise: number;
-      creditAddedPaise: number;
-      advanceDiscountPaise: number;
-      note?: string;
-      idempotencyKey: string;
-      replacesPaymentId?: string;
-    }): { ok: true; payment: PaymentRecord } | { ok: false; error: string } => {
-      if (isDuplicatePaymentSubmission(payments, input.idempotencyKey)) {
+    (
+      draft: CollectionDraft,
+    ): { ok: true; payment: PaymentRecord } | { ok: false; error: string } => {
+      if (
+        committedPayments.current === payments ||
+        !draft.idempotencyKey.trim() ||
+        isDuplicatePaymentSubmission(payments, draft.idempotencyKey)
+      )
+        return { ok: false, error: "Missing or duplicate payment key." };
+      const student = students.find(
+        (s) => s.id === draft.studentId && s.active,
+      );
+      if (!student) return { ok: false, error: "Select an active student." };
+      if (
+        draft.replacesPaymentId &&
+        (role !== "admin" ||
+          !payments.some(
+            (p) =>
+              p.id === draft.replacesPaymentId &&
+              p.studentId === student.id &&
+              p.status === "cancelled" &&
+              !p.replacedByPaymentId,
+          ))
+      )
         return {
           ok: false,
           error:
-            "Duplicate submission detected — this payment was already recorded.",
+            "Only an admin can replace an unreplaced cancelled receipt for this student.",
         };
-      }
-      const student = students.find((s) => s.id === input.studentId);
-      if (!student) return { ok: false, error: "Student not found." };
-
-      const splitCheck = validateSplitPayment(input.splits);
-      const totalFresh = input.splits.length
-        ? splitCheck.ok
-          ? splitCheck.totalPaise
-          : -1
-        : 0;
-      if (totalFresh < 0) {
-        return {
-          ok: false,
-          error: splitCheck.ok ? "Invalid payment split." : splitCheck.error,
-        };
-      }
-      if (totalFresh === 0 && input.creditUsedPaise === 0) {
-        return {
-          ok: false,
-          error: "Enter a payment amount or apply available credit.",
-        };
-      }
-
       const today = todayInKolkata();
       const before = deriveStudentAccount(
         student.id,
@@ -1422,15 +1402,21 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         today,
         lateFeePolicy,
       );
-      if (input.creditUsedPaise > before.creditBalancePaise) {
+      const prepared = prepareCollection(
+        before,
+        draft,
+        features.advanceDiscounts ? billingSettings : null,
+      );
+      if (!prepared.ok) return prepared;
+      const input = { ...draft, ...prepared };
+      const totalFresh = prepared.totalFresh;
+      if (!totalFresh && !input.creditUsedPaise)
         return {
           ok: false,
-          error: "Credit applied exceeds student's available credit balance.",
+          error: "Enter a payment or allocate credit to a fee.",
         };
-      }
-
       const seq = lastReceiptNo + 1;
-      const receiptNo = `RCP-2026-${String(seq).padStart(4, "0")}`;
+      const receiptNo = `RCP-${today.slice(0, 4)}-${String(seq).padStart(4, "0")}`;
       const batch = batches.find((b) => b.id === student.batch_id);
       const cls = batch ? classMap.get(batch.class_id) : undefined;
       const allocIds = new Set(input.allocations.map((a) => a.chargeId));
@@ -1487,31 +1473,6 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
           input.creditUsedPaise +
           input.creditAddedPaise,
       );
-
-      // Persist advance payment discount onto the first future charge touched so ledger/statement match!
-      let nextCharges = charges;
-      if (input.advanceDiscountPaise > 0) {
-        let remAdv = input.advanceDiscountPaise;
-        nextCharges = charges.map((c) => {
-          if (remAdv <= 0 || !allocIds.has(c.id)) return c;
-          const dc = touchedCharges.find((x) => x.id === c.id);
-          if (!dc || !dc.isFuture) return c;
-          const headroom = Math.max(
-            0,
-            c.originalPaise - c.discountPaise - c.waiverPaise,
-          );
-          const take = Math.min(remAdv, headroom);
-          if (take <= 0) return c;
-          remAdv -= take;
-          return {
-            ...c,
-            discountPaise: c.discountPaise + take,
-            discountNote: c.discountNote
-              ? `${c.discountNote}; Advance discount`
-              : "Advance payment discount",
-          };
-        });
-      }
 
       const snapshot: ReceiptSnapshot = {
         instituteName: PROTOTYPE_INSTITUTE.name,
@@ -1570,9 +1531,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         snapshot,
       };
 
-      if (nextCharges !== charges) {
-        setCharges(nextCharges);
-      }
+      committedPayments.current = payments;
       setPayments((prev) => {
         const next = [payment, ...prev].map((p) =>
           input.replacesPaymentId && p.id === input.replacesPaymentId
@@ -1592,6 +1551,8 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       refunds,
       lateFeePolicy,
       lastReceiptNo,
+      features.advanceDiscounts,
+      billingSettings,
       batches,
       classMap,
       role,
@@ -1622,6 +1583,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         lateFeePolicy,
       );
       if (
+        !Number.isSafeInteger(input.amountPaise) ||
         input.amountPaise <= 0 ||
         input.amountPaise > acct.creditBalancePaise
       ) {
@@ -1633,7 +1595,7 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
       const seq = lastRefundNo + 1;
       const refund: RefundRecord = {
         id: "rfd-" + crypto.randomUUID(),
-        refundNo: `RFD-2026-${String(seq).padStart(4, "0")}`,
+        refundNo: `RFD-${todayInKolkata().slice(0, 4)}-${String(seq).padStart(4, "0")}`,
         studentId: input.studentId,
         refundedOn: todayInKolkata(),
         amountPaise: Math.trunc(input.amountPaise),
