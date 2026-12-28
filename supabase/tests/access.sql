@@ -71,7 +71,7 @@ reset role;
 reset request.jwt.claim.sub;
 -- Seed 49 active + 1 inactive (S50) as superuser fixture for Free plan cap assertions.
 insert into students(institute_id,student_id,name,guardian_name,mobile,batch_id,active)
-  select id,'S'||i,'A '||i,'Guardian','0000000000',id,i<=49 from batches where institute_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' cross join generate_series(1,50) i;
+  select id,'S'||i,'A '||i,'Guardian','0000000000',id,i<=49 from batches cross join generate_series(1,50) i where institute_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 set role authenticated;
 set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
 select pg_temp.expect((select count(*)=50 and count(*) filter(where active)=49 from students),'inactive history excluded');
