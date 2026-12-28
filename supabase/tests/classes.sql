@@ -258,8 +258,7 @@ select id as future_batch_id from public.batches
   where institute_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and class_id = :'future_cls_id' \gset
 select pg_temp.reject(
   format(
-    $q$insert into public.students(institute_id,name,guardian_name,mobile,batch_id)
-       values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','Too Early','Parent','9876543210',%L::uuid)$q$,
+    $q$select public.admit_student('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','cls-late-00001',%L::uuid,'Too Early','Parent','9876543210')$q$,
     :'future_batch_id'
   ),
   '23514',
@@ -309,8 +308,7 @@ select pg_temp.expect(
 -- Cannot admit into archived batch even though class & session are active.
 select pg_temp.reject(
   format(
-    $q$insert into public.students(institute_id,name,guardian_name,mobile,batch_id)
-       values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','Closed Batch','Parent','9876543210',%L::uuid)$q$,
+    $q$select public.admit_student('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','cls-arch-00001',%L::uuid,'Closed Batch','Parent','9876543210')$q$,
     :'clinic_batch_id'
   ),
   '23514',
@@ -375,11 +373,10 @@ select pg_temp.reject(
 
 -- Admit 1 student into Cap Two using an explicit imported code so Institute B's
 -- STU-0004/0005 sequence remains untouched for run.sh's concurrent numbering test.
-insert into public.students(institute_id,student_id,name,guardian_name,mobile,batch_id)
-  values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','CAP-0001','Cap Seat 1','Parent','9876543210',:'b_cap_batch_id');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+select public.admit_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cls-cap-000001',:'b_cap_batch_id','Cap Seat 1','Parent','9876543210',current_date,'CAP-0001');
 
 -- Admin B cannot set non-positive capacity, nor shrink capacity below active count.
-set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
 select pg_temp.reject(
   format(
     $q$select public.update_batch('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', %L::uuid, 'Cap Two', false, null, null, null, 0, null)$q$,
@@ -387,24 +384,20 @@ select pg_temp.reject(
   ),
   '23514', 'capacity must be positive'
 );
--- Multi-row INSERT exceeding batch capacity (1 active + 2 new > 2) rolls back completely.
+-- Fill second seat temporarily, verify shrinking below 2 and 3rd admission are rejected, then deactivate CAP-0002
+-- so Cap Two stays at 1/2 for run.sh's concurrent last-seat batch race.
+select (public.admit_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cls-cap-000002',:'b_cap_batch_id','Cap Seat 2','Parent','9876543211',current_date,'CAP-0002')->'student'->>'id')::uuid as cap2_id \gset
 select pg_temp.reject(
   format(
-    $q$insert into public.students(institute_id,student_id,name,guardian_name,mobile,batch_id)
-       select 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','OVF-'||i,'Overflow '||i,'Parent','9876543210',%L::uuid
-       from generate_series(1,2) i$q$,
+    $q$select public.admit_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cls-cap-ovf-01',%L::uuid,'Overflow','Parent','9876543212',current_date,'OVF-1')$q$,
     :'b_cap_batch_id'
   ),
-  '23514', 'multi-row insert cannot exceed batch capacity'
+  '23514', 'admission cannot exceed batch capacity'
 );
 select pg_temp.expect(
-  (select count(*) = 1 from public.students where batch_id = :'b_cap_batch_id' and active),
-  'failed multi-row insert rolled back cleanly'
+  (select count(*) = 2 from public.students where batch_id = :'b_cap_batch_id' and active),
+  'failed admission over batch capacity rolled back cleanly'
 );
--- Fill second seat temporarily, verify shrinking below 2 is rejected, then deactivate CAP-0002
--- so Cap Two stays at 1/2 for run.sh's concurrent last-seat batch race.
-insert into public.students(institute_id,student_id,name,guardian_name,mobile,batch_id)
-  values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','CAP-0002','Cap Seat 2','Parent','9876543211',:'b_cap_batch_id');
 select pg_temp.reject(
   format(
     $q$select public.update_batch('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', %L::uuid, 'Cap Two', false, null, null, null, 1, null)$q$,
@@ -412,8 +405,7 @@ select pg_temp.reject(
   ),
   '23514', 'cannot shrink batch capacity below active enrollment'
 );
-update public.students set active = false
-  where institute_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' and student_id = 'CAP-0002';
+select public.deactivate_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cls-cap-de-001',:'cap2_id',current_date,'paused','Keep 1/2 for race');
 
 -- Expired subscription blocks class/batch RPC mutations while retaining reads.
 reset role;
