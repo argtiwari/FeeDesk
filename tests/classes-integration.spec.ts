@@ -1,0 +1,670 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const fixture = "https://myfeedeskfixtureonly.supabase.co";
+const enabled =
+  process.env.NEXT_PUBLIC_SUPABASE_URL === fixture &&
+  process.env.NEXT_PUBLIC_CLASSES_ENABLED === "true";
+
+const user = {
+  id: "05b8fbf5-d40b-49c1-a8c2-554dd5c4e902",
+  email: "staff@example.com",
+  user_metadata: { role: "admin" },
+};
+
+const instA = {
+  id: "af7c5a3d-3971-4a67-a430-e6315730c085",
+  name: "Riverside Academy",
+};
+const instB = {
+  id: "b99c5a3d-3971-4a67-a430-e6315730c099",
+  name: "Sunrise Coaching",
+};
+
+type DbRow = Record<string, unknown>;
+
+async function setupMock(
+  page: Page,
+  opts?: {
+    role?: "admin" | "accountant";
+    empty?: boolean;
+    subStatus?: "active" | "expired" | "suspended";
+    missingMigration?: boolean;
+    failNextLoad?: boolean;
+    duplicateNextCreate?: boolean;
+    rpcDelayMs?: number;
+  },
+) {
+  let seq = 100;
+  const uid = (prefix: string) =>
+    `${prefix}-0000-0000-0000-${String(seq++).padStart(12, "0")}`;
+
+  const state = {
+    role: opts?.role ?? "admin",
+    subStatus: opts?.subStatus ?? "active",
+    missingMigration: opts?.missingMigration ?? false,
+    failNextLoad: opts?.failNextLoad ?? false,
+    duplicateNextCreate: opts?.duplicateNextCreate ?? false,
+    rpcDelayMs: opts?.rpcDelayMs ?? 0,
+    rpcCalls: [] as { name: string; body: DbRow }[],
+    sessions: (opts?.empty
+      ? []
+      : [
+          {
+            institute_id: instA.id,
+            id: "10000000-0000-0000-0000-000000000001",
+            name: "2026–27",
+            kind: "dated",
+            starts_on: "2026-04-01",
+            ends_on: "2027-03-31",
+            status: "active",
+            archived_at: null,
+            created_at: "2026-04-01T00:00:00Z",
+            updated_at: "2026-04-01T00:00:00Z",
+          },
+          {
+            institute_id: instA.id,
+            id: "10000000-0000-0000-0000-000000000002",
+            name: "Year-round",
+            kind: "ongoing",
+            starts_on: null,
+            ends_on: null,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-05-01T00:00:00Z",
+            updated_at: "2026-05-01T00:00:00Z",
+          },
+          // Other institute's session with colliding name — must never leak.
+          {
+            institute_id: instB.id,
+            id: "19999999-0000-0000-0000-000000000099",
+            name: "2026–27",
+            kind: "dated",
+            starts_on: "2026-04-01",
+            ends_on: "2027-03-31",
+            status: "active",
+            archived_at: null,
+            created_at: "2026-04-01T00:00:00Z",
+            updated_at: "2026-04-01T00:00:00Z",
+          },
+        ]) as DbRow[],
+    classes: (opts?.empty
+      ? []
+      : [
+          {
+            institute_id: instA.id,
+            id: "20000000-0000-0000-0000-000000000001",
+            session_id: "10000000-0000-0000-0000-000000000001",
+            name: "Class 10 Maths",
+            description: "Board preparation batch",
+            monthly_fee_paise: 150000,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-04-02T00:00:00Z",
+            updated_at: "2026-04-02T00:00:00Z",
+          },
+          {
+            institute_id: instA.id,
+            id: "20000000-0000-0000-0000-000000000002",
+            session_id: "10000000-0000-0000-0000-000000000002",
+            name: "Junior Cricket",
+            description: "Evening coaching program",
+            monthly_fee_paise: 120000,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-05-02T00:00:00Z",
+            updated_at: "2026-05-02T00:00:00Z",
+          },
+          {
+            institute_id: instB.id,
+            id: "29999999-0000-0000-0000-000000000099",
+            session_id: "19999999-0000-0000-0000-000000000099",
+            name: "Secret Other Institute Class",
+            description: null,
+            monthly_fee_paise: 90000,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-04-02T00:00:00Z",
+            updated_at: "2026-04-02T00:00:00Z",
+          },
+        ]) as DbRow[],
+    batches: (opts?.empty
+      ? []
+      : [
+          {
+            institute_id: instA.id,
+            id: "30000000-0000-0000-0000-000000000001",
+            session_id: "10000000-0000-0000-0000-000000000001",
+            class_id: "20000000-0000-0000-0000-000000000001",
+            name: "Morning 7am",
+            is_default: true,
+            days: ["Mon", "Wed", "Fri"],
+            start_time: "07:00:00",
+            end_time: "08:30:00",
+            capacity: 25,
+            monthly_fee_paise: null,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-04-02T00:00:00Z",
+            updated_at: "2026-04-02T00:00:00Z",
+          },
+          {
+            institute_id: instA.id,
+            id: "30000000-0000-0000-0000-000000000002",
+            session_id: "10000000-0000-0000-0000-000000000001",
+            class_id: "20000000-0000-0000-0000-000000000001",
+            name: "Evening 5pm",
+            is_default: false,
+            days: ["Tue", "Thu", "Sat"],
+            start_time: "17:00:00",
+            end_time: "18:30:00",
+            capacity: 20,
+            monthly_fee_paise: 170000,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-04-03T00:00:00Z",
+            updated_at: "2026-04-03T00:00:00Z",
+          },
+          {
+            institute_id: instA.id,
+            id: "30000000-0000-0000-0000-000000000003",
+            session_id: "10000000-0000-0000-0000-000000000002",
+            class_id: "20000000-0000-0000-0000-000000000002",
+            name: "Main batch",
+            is_default: true,
+            days: ["Sat", "Sun"],
+            start_time: "06:30:00",
+            end_time: "08:00:00",
+            capacity: null,
+            monthly_fee_paise: null,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-05-02T00:00:00Z",
+            updated_at: "2026-05-02T00:00:00Z",
+          },
+        ]) as DbRow[],
+    students: (opts?.empty
+      ? []
+      : [
+          ...Array.from({ length: 12 }, () => ({
+            institute_id: instA.id,
+            batch_id: "30000000-0000-0000-0000-000000000001",
+            active: true,
+          })),
+          ...Array.from({ length: 8 }, () => ({
+            institute_id: instA.id,
+            batch_id: "30000000-0000-0000-0000-000000000002",
+            active: true,
+          })),
+          ...Array.from({ length: 5 }, () => ({
+            institute_id: instA.id,
+            batch_id: "30000000-0000-0000-0000-000000000003",
+            active: true,
+          })),
+        ]) as DbRow[],
+    badFilterSeen: false,
+  };
+
+  await page.route("**/*.supabase.co/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== fixture) return route.abort();
+    const send = (json: unknown, status = 200) =>
+      route.fulfill({
+        status,
+        json,
+        headers: {
+          "access-control-allow-origin": "*",
+          "access-control-allow-headers": "*",
+          "access-control-allow-methods": "GET,POST,OPTIONS",
+        },
+      });
+    if (request.method() === "OPTIONS") return send({});
+
+    const p = url.pathname;
+    if (p === "/auth/v1/token") {
+      return send({
+        user,
+        access_token: "test-access",
+        refresh_token: "test-refresh",
+        expires_in: 3600,
+        token_type: "bearer",
+      });
+    }
+    if (p === "/auth/v1/user") return send(user);
+    if (p === "/auth/v1/logout") return send({});
+    if (p === "/rest/v1/institute_memberships") {
+      return send([{ role: state.role, institute_id: instA.id }]);
+    }
+    if (p === "/rest/v1/profiles") {
+      return send([{ display_name: "Anika Shah" }]);
+    }
+    if (p === "/rest/v1/institutes") {
+      return send([instA]);
+    }
+    if (p === "/rest/v1/institute_subscriptions") {
+      const sub = {
+        institute_id: instA.id,
+        plan_code: "free",
+        billing_interval: "free",
+        status: state.subStatus === "suspended" ? "suspended" : "active",
+        starts_at: "2026-01-01T00:00:00Z",
+        expires_at:
+          state.subStatus === "expired" ? "2026-02-01T00:00:00Z" : null,
+      };
+      return send(sub);
+    }
+    if (p === "/rest/v1/subscription_plans") {
+      return send({ student_limit: 49 });
+    }
+    if (p === "/rest/v1/academic_sessions") {
+      if (state.missingMigration) {
+        return send(
+          {
+            code: "42P01",
+            message: 'relation "public.academic_sessions" does not exist',
+          },
+          404,
+        );
+      }
+      if (state.failNextLoad) {
+        return send({ message: "Database temporarily unavailable" }, 500);
+      }
+      const eq = url.searchParams.get("institute_id");
+      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
+      return send(state.sessions.filter((s) => s.institute_id === instA.id));
+    }
+    if (p === "/rest/v1/classes") {
+      if (state.missingMigration) {
+        return send(
+          {
+            code: "PGRST205",
+            message: "Could not find the table 'public.classes'",
+          },
+          404,
+        );
+      }
+      const eq = url.searchParams.get("institute_id");
+      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
+      return send(state.classes.filter((c) => c.institute_id === instA.id));
+    }
+    if (p === "/rest/v1/batches") {
+      const eq = url.searchParams.get("institute_id");
+      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
+      return send(state.batches.filter((b) => b.institute_id === instA.id));
+    }
+    if (p === "/rest/v1/students") {
+      const eq = url.searchParams.get("institute_id");
+      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
+      return send(
+        state.students
+          .filter((s) => s.institute_id === instA.id && s.active)
+          .map((s) => ({ batch_id: s.batch_id })),
+      );
+    }
+
+    if (p.startsWith("/rest/v1/rpc/")) {
+      if (state.rpcDelayMs) {
+        await new Promise((r) => setTimeout(r, state.rpcDelayMs));
+      }
+      const name = p.replace("/rest/v1/rpc/", "");
+      const body = request.postDataJSON() as DbRow;
+      state.rpcCalls.push({ name, body });
+      if (state.missingMigration) {
+        return send(
+          { code: "PGRST202", message: "Could not find the function" },
+          404,
+        );
+      }
+      if (state.duplicateNextCreate && name.startsWith("create_")) {
+        state.duplicateNextCreate = false;
+        return send(
+          {
+            code: "23505",
+            message: "duplicate key value violates unique constraint",
+          },
+          409,
+        );
+      }
+      const now = new Date().toISOString();
+      if (name === "create_session") {
+        const row: DbRow = {
+          institute_id: body.p_institute_id,
+          id: uid("10000000"),
+          name: body.p_name,
+          kind: body.p_kind,
+          starts_on: body.p_starts_on,
+          ends_on: body.p_ends_on,
+          status: "active",
+          archived_at: null,
+          created_at: now,
+          updated_at: now,
+        };
+        state.sessions.unshift(row);
+        return send(row);
+      }
+      if (name === "create_class") {
+        const row: DbRow = {
+          institute_id: body.p_institute_id,
+          id: uid("20000000"),
+          session_id: body.p_session_id,
+          name: body.p_name,
+          description: body.p_description,
+          monthly_fee_paise: body.p_monthly_fee_paise,
+          status: "active",
+          archived_at: null,
+          created_at: now,
+          updated_at: now,
+        };
+        state.classes.push(row);
+        if (body.p_auto_create_batch) {
+          state.batches.push({
+            institute_id: body.p_institute_id,
+            id: uid("30000000"),
+            session_id: body.p_session_id,
+            class_id: row.id,
+            name: body.p_default_batch_name ?? "Main batch",
+            is_default: true,
+            days: null,
+            start_time: null,
+            end_time: null,
+            capacity: null,
+            monthly_fee_paise: null,
+            status: "active",
+            archived_at: null,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+        return send(row);
+      }
+      if (name === "create_batch") {
+        const row: DbRow = {
+          institute_id: body.p_institute_id,
+          id: uid("30000000"),
+          session_id: body.p_session_id,
+          class_id: body.p_class_id,
+          name: body.p_name,
+          is_default: body.p_is_default,
+          days: body.p_days,
+          start_time: body.p_start_time ? `${body.p_start_time}:00` : null,
+          end_time: body.p_end_time ? `${body.p_end_time}:00` : null,
+          capacity: body.p_capacity,
+          monthly_fee_paise: body.p_monthly_fee_paise,
+          status: "active",
+          archived_at: null,
+          created_at: now,
+          updated_at: now,
+        };
+        state.batches.push(row);
+        return send(row);
+      }
+      if (name === "update_batch") {
+        const row = state.batches.find((b) => b.id === body.p_batch_id);
+        if (!row) return send({ code: "P0002", message: "Not found" }, 404);
+        Object.assign(row, {
+          name: body.p_name,
+          is_default: body.p_is_default,
+          days: body.p_days,
+          start_time: body.p_start_time ? `${body.p_start_time}:00` : null,
+          end_time: body.p_end_time ? `${body.p_end_time}:00` : null,
+          capacity: body.p_capacity,
+          monthly_fee_paise: body.p_monthly_fee_paise,
+          updated_at: now,
+        });
+        return send(row);
+      }
+      if (name === "set_batch_status") {
+        const row = state.batches.find((b) => b.id === body.p_batch_id);
+        if (!row) return send({ code: "P0002", message: "Not found" }, 404);
+        row.status = body.p_status;
+        row.archived_at = body.p_status === "archived" ? now : null;
+        return send(row);
+      }
+      return send({ code: "PGRST202", message: "Unknown RPC " + name }, 404);
+    }
+
+    return route.abort();
+  });
+
+  return state;
+}
+
+async function loginAndOpenClasses(page: Page) {
+  await page.goto("/login/");
+  await page.getByLabel("Email address").fill(user.email);
+  await page.getByLabel("Password", { exact: true }).fill("fixture-only");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await page
+    .locator("aside nav, .mobile nav")
+    .getByRole("link", { name: "Classes" })
+    .first()
+    .click();
+  await expect(page.getByRole("heading", { name: "Classes" })).toBeVisible();
+}
+
+if (enabled) {
+  test("first-time guided setup creates session, class and default batch", async ({
+    page,
+    viewport,
+  }) => {
+    const state = await setupMock(page, { empty: true });
+    await loginAndOpenClasses(page);
+
+    await expect(
+      page.getByRole("heading", {
+        name: /Set up classes for Riverside Academy/,
+      }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      ),
+    ).toBe(0);
+
+    if (
+      process.env.CLASSES_SHOTS &&
+      (viewport!.width === 1440 || viewport!.width === 390)
+    ) {
+      await page.screenshot({
+        path: `${process.env.CLASSES_SHOTS}/empty-setup-${viewport!.width}.png`,
+        fullPage: true,
+      });
+    }
+
+    await page.getByRole("tab", { name: "Year-round ongoing" }).click();
+    await page.getByRole("button", { name: "Save session & continue" }).click();
+    await expect(page.getByText(/Session saved:/)).toBeVisible();
+
+    await page
+      .getByLabel(/First class or program name/)
+      .fill("Class 8 Science");
+    await page.getByLabel(/Default monthly fee/).fill("1400");
+    await page.getByRole("button", { name: "Continue to batch setup" }).click();
+    await page.getByRole("button", { name: "Create class & finish" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "Your first class is ready" }),
+    ).toBeVisible();
+    expect(state.rpcCalls.map((c) => c.name)).toEqual([
+      "create_session",
+      "create_class",
+    ]);
+    expect(state.rpcCalls[1].body.p_auto_create_batch).toBe(true);
+    expect(state.rpcCalls[1].body.p_monthly_fee_paise).toBe(140000);
+    expect(state.badFilterSeen).toBe(false);
+
+    if (process.env.CLASSES_SHOTS && viewport!.width === 1440) {
+      await page.screenshot({
+        path: `${process.env.CLASSES_SHOTS}/setup-done-1440.png`,
+        fullPage: true,
+      });
+    }
+
+    await page.getByRole("button", { name: "Open Classes workspace" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Class 8 Science" }),
+    ).toBeVisible();
+    await expect(page.getByText("Main batch")).toBeVisible();
+  });
+
+  test("populated workspace, search, CRUD, reload persistence and isolation", async ({
+    page,
+    viewport,
+  }) => {
+    const state = await setupMock(page);
+    await loginAndOpenClasses(page);
+
+    await expect(
+      page.getByRole("heading", { name: "Class 10 Maths" }),
+    ).toBeVisible();
+    await expect(page.getByText("25 / 49")).toBeVisible();
+    await expect(page.getByText("Secret Other Institute Class")).toHaveCount(0);
+    expect(state.badFilterSeen).toBe(false);
+
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      ),
+    ).toBe(0);
+
+    if (
+      process.env.CLASSES_SHOTS &&
+      (viewport!.width === 1440 || viewport!.width === 390)
+    ) {
+      await page.screenshot({
+        path: `${process.env.CLASSES_SHOTS}/populated-${viewport!.width}.png`,
+        fullPage: true,
+      });
+    }
+
+    // Search filters down accurately.
+    await page.getByLabel("Search classes or batches").fill("Cricket");
+    await expect(
+      page.getByRole("heading", { name: "Junior Cricket" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Class 10 Maths" }),
+    ).toHaveCount(0);
+    await page.getByLabel("Search classes or batches").fill("");
+
+    // Dirty guard protects unsaved edits.
+    await page.getByRole("button", { name: "New class" }).click();
+    await page.getByLabel(/Class \/ program name/).fill("Physics Lab");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByText("Discard unsaved changes?")).toBeVisible();
+    await page.getByRole("button", { name: "Discard" }).click();
+
+    // Duplicate error surfaces cleanly without closing dialog.
+    state.duplicateNextCreate = true;
+    await page.getByRole("button", { name: "New class" }).click();
+    await page.getByLabel(/Class \/ program name/).fill("Class 10 Maths");
+    await page.getByRole("button", { name: "Create class" }).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "already exists" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Discard" }).click();
+
+    // Create batch with double-submit protection.
+    state.rpcDelayMs = 150;
+    await page.getByRole("button", { name: "Add batch" }).first().click();
+    await page.getByLabel(/Batch name/).fill("Weekend Doubt");
+    await page.getByLabel(/Seat limit/).fill("15");
+    await page.locator(".ci-modal form").evaluate((form) => {
+      if (!(form instanceof HTMLFormElement)) throw new Error("Expected form");
+      form.requestSubmit();
+      form.requestSubmit();
+    });
+    await expect(
+      page.locator(".ci-batch-row").getByText("Weekend Doubt", { exact: true }),
+    ).toBeVisible();
+    expect(state.rpcCalls.filter((c) => c.name === "create_batch").length).toBe(
+      1,
+    );
+    state.rpcDelayMs = 0;
+
+    // Reload verifies database read persistence.
+    await page.reload();
+    await page
+      .locator("aside nav, .mobile nav")
+      .getByRole("link", { name: "Classes" })
+      .first()
+      .click();
+    await expect(
+      page.locator(".ci-batch-row").getByText("Weekend Doubt", { exact: true }),
+    ).toBeVisible();
+
+    // Archive and view in Archived tab.
+    await page
+      .getByRole("button", { name: "Archive batch Weekend Doubt" })
+      .click();
+    await page.getByRole("button", { name: "Confirm archive" }).click();
+    await expect(
+      page.locator(".ci-batch-row").getByText("Weekend Doubt", { exact: true }),
+    ).toHaveCount(0);
+    await page.getByRole("tab", { name: "Archived" }).click();
+    await expect(
+      page.locator(".ci-batch-row").getByText("Weekend Doubt", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Admissions closed")).toBeVisible();
+  });
+
+  test("accountant and expired subscription remain read-only", async ({
+    page,
+  }) => {
+    const state = await setupMock(page, { role: "accountant" });
+    await loginAndOpenClasses(page);
+    await expect(page.getByText(/Read-only view/)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Class 10 Maths" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "New class" })).toHaveCount(
+      0,
+    );
+    await expect(page.getByRole("button", { name: "Add batch" })).toHaveCount(
+      0,
+    );
+
+    // Expired admin keeps read access with warning banner.
+    state.role = "admin";
+    state.subStatus = "expired";
+    await page.reload();
+    await page
+      .locator("aside nav, .mobile nav")
+      .getByRole("link", { name: "Classes" })
+      .first()
+      .click();
+    await expect(page.getByText(/Subscription is read-only/)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Class 10 Maths" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "New class" })).toHaveCount(
+      0,
+    );
+  });
+
+  test("handles missing migration and network retry without fictional fallback", async ({
+    page,
+  }) => {
+    const state = await setupMock(page, { missingMigration: true });
+    await loginAndOpenClasses(page);
+    await expect(
+      page.getByText(/Classes & batches setup is not enabled yet/),
+    ).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("The Hunt Football");
+
+    state.missingMigration = false;
+    state.failNextLoad = true;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(
+      page.getByText(/Could not load classes and batches/),
+    ).toBeVisible();
+
+    state.failNextLoad = false;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Class 10 Maths" }),
+    ).toBeVisible();
+  });
+}
