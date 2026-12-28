@@ -1,16 +1,8 @@
 # Sourced only by run.sh in the private test cluster.
-# Rehearses upgrading a populated pre-00600 (post-00500) database to Phase 04B.1.
-sql -c "create database legacy_04b1 template postgres"
+# Rehearses upgrading a populated pre-00600 (post-00500) database to Phase 04B.1
+# by cloning the already-upgraded `legacy` database created by upgrade.sh.
+sql -c "create database legacy_04b1 template legacy"
 legacy4() { sql -d legacy_04b1 "$@"; }
-
-# Bootstrap + apply all migrations UP TO 00500, seed legacy students (active + inactive).
-legacy4 -1 -f tests/bootstrap.sql
-for f in migrations/*.sql; do
-  if [[ $f == "$migration" ]]; then break; fi
-  legacy4 -1 -f "$f"
-done
-legacy4 -1 -f tests/legacy.sql
-legacy4 -1 -f "$migration"
 
 # Read-only preflight check must succeed inside READ ONLY transaction.
 legacy4 -1 -c 'set transaction read only' -f verification/preflight_04b1.sql >"$dir/preflight_04b1"
