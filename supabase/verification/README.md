@@ -2,6 +2,8 @@
 
 Use a separate, disposable **staging** project with the reviewed migrations through 20261226000500 (after separate approval), normal RLS and grants, Data API enabled and email/password sign-in available. Keep fee_private outside the exposed schemas. No real users or records. Never use the current live project. This is a manual test, outside CI.
 
+**Version boundary.** Finish cleanup before 00600. The 00500 rehearsal depends on direct student writes and deletion of disposable fixtures. It is incompatible with RPC-only writes and append-only history. Do not reuse old generated files on an upgraded project. Use the local lifecycle suite and a separately approved, disposable RPC rehearsal for 00600.
+
 ## 1. Prepare offline
 
 Open PowerShell in this folder with Node.js 24 installed. No npm install is needed. Copy the two 20-character references from Project Settings. The live reference only guards against accidental targeting. The script cannot verify which project you own.

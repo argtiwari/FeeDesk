@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Always start a new socket-only cluster. Never use a configured database URL.
 dir=$(mktemp -d /tmp/fee-test.XXXXXXXX)
+export TZ=Asia/Kolkata PGTZ=Asia/Kolkata
 export PGHOST="$dir" PGUSER=postgres PGDATABASE=postgres PGPORT=5432
 unset PGHOSTADDR PGSERVICE PGOPTIONS
 initdb -D "$dir/data" -U postgres -A trust --no-locale -E UTF8 >/dev/null
@@ -11,12 +12,14 @@ trap 'pg_ctl -D "$dir/data" -m immediate -w stop; rm -rf -- "$dir"' EXIT
 sql() { psql -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 echo "PostgreSQL: $(sql -c 'select version()')"
 migration=migrations/20261226000500_classes_batches_foundation.sql
+migration_04b1=migrations/20261228000600_student_lifecycle.sql
 sql -1 -f tests/bootstrap.sql
 for file in migrations/*.sql; do
   if [[ $file == "$migration" ]]; then source tests/upgrade.sh; fi
+  if [[ $file == "$migration_04b1" ]]; then source tests/upgrade_04b1.sh; fi
   sql -1 -f "$file"
 done
-for file in tests/access.sql tests/classes.sql tests/defense.sql; do
+for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql; do
   sql -1 -f "$file" >/dev/null
 done
 
@@ -29,7 +32,7 @@ race_pair() {
     if [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]; then break; fi
     sleep .02
   done
-  sql -c "$stmt2" 2>"$dir/second" &
+  sql -c "$stmt2" >"$dir/second_result" 2>"$dir/second" &
   local second=$!
   local blocked=no
   for i in {1..100}; do
@@ -54,88 +57,131 @@ race_pair() {
 
 race() {
   local label=$1 setup=$2 insert=$3 check=$4 expected='(limit|capacity) exceeded'
-  if [[ $label == numbering || $label == approval ]]; then expected=''; fi
+  if [[ $label == numbering || $label == approval || $label == idempotent_admit ]]; then expected=''; fi
   race_pair "$label" "$setup ${insert//CANDIDATE/5}" "$setup ${insert//CANDIDATE/6}" "$expected" "$check"
 }
-race admissions "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';" \
-  "insert into students(institute_id,student_id,name,guardian_name,mobile,batch_id)
-   select institute_id,gen_random_uuid()::text,'Race','Guardian','0000000000',id from batches where id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';" \
-  "select count(*)=49 from students where active and institute_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'"
+
+tenant_a=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+tenant_b=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+admin_a="set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';"
+admin_b="set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';"
+
+# Last-seat Free plan admission race (49/49) via admit_student RPC.
+race admissions "$admin_a" \
+  "select public.admit_student('$tenant_a','race-adm-CANDIDATE','$tenant_a','Race CANDIDATE','Guardian','980000000CANDIDATE',current_date,'RACE-CANDIDATE');" \
+  "select count(*)=49 from students where active and institute_id='$tenant_a'"
+
+# Accountant activation race (Starter limit = 1).
 race accountants "set role service_role;" \
   "insert into institute_memberships select institute_id,
     lpad('CANDIDATE',32,'0')::uuid, 'accountant','active'
    from institute_subscriptions where plan_code='starter';" \
   "select count(*)=1 from institute_memberships where status='active' and role='accountant'"
-race numbering "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';" \
-  "insert into students(institute_id,name,guardian_name,mobile,batch_id)
-   select institute_id,'Concurrent','Guardian','0000000000',id from batches where id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';" \
-  "select array_agg(student_id order by student_id)=array['STU-0004','STU-0005'] from students where name='Concurrent'"
 
-# Phase 05B.1 concurrency checks: last batch seat + admission vs archive (both orders).
-cap_batch=$(sql -c "select id from public.batches where institute_id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' and name='Cap Two'")
-race batch_capacity "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';" \
-  "insert into public.students(institute_id,student_id,name,guardian_name,mobile,batch_id)
-   values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','BR-'||'CANDIDATE','BatchRace','Parent','9876543210','$cap_batch');" \
+# Concurrent automatic STU-XXXX numbering race via admit_student RPC.
+race numbering "$admin_b" \
+  "select public.admit_student('$tenant_b','race-num-CANDIDATE','$tenant_b','Concurrent CANDIDATE','Guardian','980000000CANDIDATE');" \
+  "select array_agg(student_id order by student_id)=array['STU-0004','STU-0005'] from students where name like 'Concurrent %'"
+
+# Concurrent same-key idempotency retry race -> 1 student, 1 event, second returns replayed=true.
+race_pair idempotent_admit \
+  "$admin_b select public.admit_student('$tenant_b','race-idem-00001','$tenant_b','Idem Student','Guardian','9811223344',current_date,'IDEM-001');" \
+  "$admin_b select public.admit_student('$tenant_b','race-idem-00001','$tenant_b','Idem Student','Guardian','9811223344',current_date,'IDEM-001');" \
+  "" \
+  "select (select count(*)=1 from students where student_id='IDEM-001') and (select count(*)=1 from student_enrollment_events e join students s on s.id=e.student_id where s.student_id='IDEM-001' and e.event_type='admitted')"
+
+grep -q '"replayed": true' "$dir/second_result"
+
+# Phase 05B.1/04B.1 concurrency checks: last batch seat + admission vs archive (both orders).
+cap_batch=$(sql -c "select id from public.batches where institute_id='$tenant_b' and name='Cap Two'")
+race batch_capacity "$admin_b" \
+  "select public.admit_student('$tenant_b','race-cap-CANDIDATE','$cap_batch','BatchRace CANDIDATE','Parent','987654321CANDIDATE',current_date,'BR-CANDIDATE');" \
   "select count(*)=2 from public.students where active and batch_id='$cap_batch'"
 
-cls_b=$(sql -c "select id from public.classes where institute_id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' and name='Senior Youth'")
-arch_a=$(sql -c "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; select (public.create_batch('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','$cls_b','ArchRace1')).id;" | tail -n1)
-arch_b=$(sql -c "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; select (public.create_batch('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','$cls_b','ArchRace2')).id;" | tail -n1)
+cls_b=$(sql -c "select id from public.classes where institute_id='$tenant_b' and name='Senior Youth'")
+arch_a=$(sql -c "$admin_b select (public.create_batch('$tenant_b','$tenant_b','$cls_b','ArchRace1')).id;" | tail -n1)
+arch_b=$(sql -c "$admin_b select (public.create_batch('$tenant_b','$tenant_b','$cls_b','ArchRace2')).id;" | tail -n1)
 
 race_pair admit_then_archive \
-  "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; insert into public.students(institute_id,student_id,name,guardian_name,mobile,batch_id) values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','AR-001','ArchRace','Parent','9876543210','$arch_a');" \
-  "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; select public.set_batch_status('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','$arch_a','archived');" \
+  "$admin_b select public.admit_student('$tenant_b','race-aa-0000001','$arch_a','ArchRace','Parent','9876543210',current_date,'AR-001');" \
+  "$admin_b select public.set_batch_status('$tenant_b','$arch_a','archived');" \
   "active students" \
   "select (select status='active' from public.batches where id='$arch_a') and (select count(*)=1 from public.students where active and batch_id='$arch_a')"
 
 race_pair archive_then_admit \
-  "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; select public.set_batch_status('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','$arch_b','archived');" \
-  "set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'; insert into public.students(institute_id,student_id,name,guardian_name,mobile,batch_id) values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','AR-002','ArchRace','Parent','9876543210','$arch_b');" \
+  "$admin_b select public.set_batch_status('$tenant_b','$arch_b','archived');" \
+  "$admin_b select public.admit_student('$tenant_b','race-ab-0000001','$arch_b','ArchRace Two','Parent','9876543299',current_date,'AR-002');" \
   "archived batch" \
   "select (select status='archived' from public.batches where id='$arch_b') and (select count(*)=0 from public.students where active and batch_id='$arch_b')"
 
-tenant=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
-admin="set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';"
-resize=$(sql -c "$admin select (create_batch('$tenant','$tenant','$cls_b','Resize',false,null,null,null,2)).id")
-admit="$admin insert into students(institute_id,name,guardian_name,mobile,batch_id)
- values ('$tenant','Enrolled','Parent','9876543210','$resize');"
-shrink="$admin select update_batch('$tenant','$resize','Resize',false,null,null,null,1,null);"
-sql -c "$admit"
-race_pair admit_then_shrink "$admit" "$shrink" 'Capacity cannot be less' \
+resize=$(sql -c "$admin_b select (create_batch('$tenant_b','$tenant_b','$cls_b','Resize',false,null,null,null,2)).id")
+admit_r1="$admin_b select public.admit_student('$tenant_b','race-rsz-000001','$resize','Enrolled 1','Parent','9876543210');"
+admit_r2="$admin_b select public.admit_student('$tenant_b','race-rsz-000002','$resize','Enrolled 2','Parent','9876543211');"
+shrink="$admin_b select update_batch('$tenant_b','$resize','Resize',false,null,null,null,1,null);"
+sql -c "$admit_r1" >/dev/null
+race_pair admit_then_shrink "$admit_r2" "$shrink" 'Capacity cannot be less' \
   "select capacity=2 and (select count(*)=2 from students where batch_id='$resize' and active) from batches where id='$resize'"
-sql -c "$admin update students set active=false where batch_id='$resize' and student_id='STU-0007';"
-race_pair shrink_then_admit "$shrink" "$admit" 'Batch capacity exceeded' \
+r2_id=$(sql -c "select id from students where batch_id='$resize' and name='Enrolled 2'")
+sql -c "$admin_b select public.deactivate_student('$tenant_b','race-rsz-de0001','$r2_id',current_date,'paused','Free seat',p_expected_version=>1);" >/dev/null
+admit_r3="$admin_b select public.admit_student('$tenant_b','race-rsz-000003','$resize','Enrolled 3','Parent','9876543212');"
+race_pair shrink_then_admit "$shrink" "$admit_r3" 'Batch capacity exceeded' \
   "select capacity=1 and (select count(*)=1 from students where batch_id='$resize' and active) from batches where id='$resize'"
+
+# Opposing transfers (no deadlock thanks to subscription lock + id ASC batch locking).
+opp_a=$(sql -c "$admin_b select (public.create_batch('$tenant_b','$tenant_b','$cls_b','OppA')).id")
+opp_b=$(sql -c "$admin_b select (public.create_batch('$tenant_b','$tenant_b','$cls_b','OppB')).id")
+stu_1=$(sql -c "$admin_b select (public.admit_student('$tenant_b','race-opp-s1-001','$opp_a','Opp One','Parent','9822001101')->'student'->>'id');")
+stu_2=$(sql -c "$admin_b select (public.admit_student('$tenant_b','race-opp-s2-001','$opp_b','Opp Two','Parent','9822001102')->'student'->>'id');")
+race_pair opposing_transfers \
+  "$admin_b select public.transfer_student_batch('$tenant_b','race-opp-t1-001','$stu_1','$opp_b',current_date,'Swap A->B',p_expected_version=>1);" \
+  "$admin_b select public.transfer_student_batch('$tenant_b','race-opp-t2-001','$stu_2','$opp_a',current_date,'Swap B->A',p_expected_version=>1);" \
+  "" \
+  "select (select batch_id='$opp_b' from students where id='$stu_1') and (select batch_id='$opp_a' from students where id='$stu_2')"
+
+# Transfer vs Deactivation on the SAME student.
+race_pair deactivate_then_transfer \
+  "$admin_b select public.deactivate_student('$tenant_b','race-dt-de-0001','$stu_1',current_date,'paused','Leaving',p_expected_version=>2);" \
+  "$admin_b select public.transfer_student_batch('$tenant_b','race-dt-tr-0001','$stu_1','$opp_a',current_date,'Late move',p_expected_version=>3);" \
+  "Inactive students cannot be transferred" \
+  "select not active from students where id='$stu_1'"
+
+# Competing edits from the same version must serialize and preserve the winner.
+race_pair same_version_edit \
+  "$admin_b select public.update_student_profile('$tenant_b','edit-first-0001','$stu_2',2,'Winner','Parent','9822001102',current_date);" \
+  "$admin_b select public.update_student_profile('$tenant_b','edit-second-0001','$stu_2',2,'Stale','Parent','9822001102',current_date);" \
+  "Stale student update" \
+  "select name='Winner' and version=3 and (select count(*)=1 from student_enrollment_events where student_id='$stu_2' and event_type='updated') from students where id='$stu_2'"
 
 # Competing subscription and membership decisions must be observed after lock wait.
 race_pair suspend_then_manage \
- "set role service_role; update institute_subscriptions set status='suspended' where institute_id='$tenant';" \
- "$admin select create_session('$tenant','Stale term','ongoing');" 'Access denied' \
+ "set role service_role; update institute_subscriptions set status='suspended' where institute_id='$tenant_b';" \
+ "$admin_b select create_session('$tenant_b','Stale term','ongoing');" 'Access denied' \
  "select not exists(select from academic_sessions where name='Stale term')"
-sql -c "set role service_role; update institute_subscriptions set status='active' where institute_id='$tenant'"
+sql -c "set role service_role; update institute_subscriptions set status='active' where institute_id='$tenant_b'"
+
 race_pair revoke_then_admit \
- "update institute_subscriptions set quota_revision=quota_revision+1 where institute_id='$tenant';
-  update institute_memberships set status='suspended' where institute_id='$tenant' and role='admin';" \
- "$admin insert into students(institute_id,name,guardian_name,mobile,batch_id)
-   values ('$tenant','Stale member','Parent','9876543210','$tenant');" 'Access denied' \
+ "update institute_subscriptions set quota_revision=quota_revision+1 where institute_id='$tenant_b';
+  update institute_memberships set status='suspended' where institute_id='$tenant_b' and role='admin';" \
+ "$admin_b select public.admit_student('$tenant_b','race-rev-000001','$tenant_b','Stale member','Parent','9876543210');" 'Access denied' \
  "select not exists(select from students where name='Stale member')"
-sql -c "update institute_memberships set status='active' where institute_id='$tenant' and role='admin'"
+sql -c "update institute_memberships set status='active' where institute_id='$tenant_b' and role='admin'"
 
 # B must commit while A still holds its subscription and numbering locks.
 sql -c "begin; set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
- insert into students(institute_id,name,guardian_name,mobile,batch_id,active)
- select id,'Parallel A','Parent','9876543210',id,false from batches where name='Morning';
+ select public.create_session('$tenant_a','Parallel Session A','ongoing');
+ select public.deactivate_student('$tenant_a','parallel-free-seat',id,current_date,'paused',null,version)
+   from students where student_id='S1';
+ select public.admit_student('$tenant_a','race-par-a-0001','$tenant_a','Parallel A','Parent','9876543210');
  select pg_sleep(3); commit;" >"$dir/first" &
 first=$!
 for i in {1..100}; do
   if [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]; then break; fi
   sleep .02
 done
-sql -c "$admin set lock_timeout='1s'; insert into students(institute_id,name,guardian_name,mobile,batch_id)
- values ('$tenant','Parallel B','Parent','9876543210','$tenant');"
+sql -c "$admin_b set lock_timeout='1s'; select public.admit_student('$tenant_b','race-par-b-0001','$tenant_b','Parallel B','Parent','9876543210');" >/dev/null
 [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]
 wait "$first"
-[[ $(sql -c "select count(distinct institute_id) from students where name in ('Parallel A','Parallel B')") == 2 ]]
+[[ $(sql -c "select exists(select from academic_sessions where name='Parallel Session A') and (select count(distinct institute_id)=2 from students where name in ('Parallel A','Parallel B'))") == t ]]
 echo 'PASS concurrent independent institutes'
 
 race approval "" \

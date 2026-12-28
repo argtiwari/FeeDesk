@@ -78,6 +78,11 @@
 - With Playwright Chromium installed, run `npm run dev -- --hostname 127.0.0.1 --port 4312` and in another terminal run `node scripts/check-prototypes.mjs`. This exercises the two development routes. The normal Playwright suite uses only the production export.
 - Before production wiring, require tenant-scoped constraints, transactional capacity and history checks, and server-enforced permissions. Reconcile Starter's existing 250 with the intended 199 separately across data, existing terms and pricing.
 
+## Phase 04B.1 — Student lifecycle database
+
+- Draft PR #15 adds RPC-only writes, version checks, scoped retries, directory counts and admin enrollment history. See the [frontend contract](docs/student-rpc.md).
+- Local upgrade and rollback coverage includes legacy identities, timestamps, audit history and numbering. Hosted rollout and frontend wiring are pending. Reconcile 00400 and 00500 before 00600.
+
 ## Phase 05B.1 — Classes and batches database
 
 - Draft 00500 includes guarded enrollment, legacy upgrade and rollback fixtures, and concurrent admission tests. See the [database guide](docs/database.md).
