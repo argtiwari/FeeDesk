@@ -57,20 +57,20 @@ select pg_temp.reject(format($q$select public.admit_student(%L,'def-late-00001',
 select (create_batch(:'b',:'b',:'b','One seat',false,null,null,null,1)).id as seat \gset
 select (public.admit_student(:'b','def-seat-00001',:'seat','Seated','Guardian','9876543210')->'student'->>'id')::uuid as seated_id \gset
 select (public.admit_student(:'b','def-inact-0001',:'b','Inactive','Guardian','9876543211')->'student'->>'id')::uuid as inactive_id \gset
-select public.deactivate_student(:'b','def-inact-de01',:'inactive_id',current_date,'paused','Temporary break');
-select pg_temp.reject(format($q$select public.reactivate_student(%L,'def-re-full-01',%L,%L,current_date)$q$,:'b',:'inactive_id',:'seat'),
+select public.deactivate_student(:'b','def-inact-de01',:'inactive_id',current_date,'paused','Temporary break',p_expected_version=>1);
+select pg_temp.reject(format($q$select public.reactivate_student(%L,'def-re-full-01',%L,%L,current_date,p_expected_version=>2)$q$,:'b',:'inactive_id',:'seat'),
  '23514','reactivation into full batch denied');
 select id as s1_id from students where institute_id=:'b' and student_id='S1' \gset
-select pg_temp.reject(format($q$select public.transfer_student_batch(%L,'def-tr-full-01',%L,%L,current_date,'Full move')$q$,:'b',:'s1_id',:'seat'),
+select pg_temp.reject(format($q$select public.transfer_student_batch(%L,'def-tr-full-01',%L,%L,current_date,'Full move',p_expected_version=>1)$q$,:'b',:'s1_id',:'seat'),
  '23514','active move into full batch denied');
-select public.deactivate_student(:'b','def-seat-de001',:'seated_id',current_date,'paused','Free seat');
+select public.deactivate_student(:'b','def-seat-de001',:'seated_id',current_date,'paused','Free seat',p_expected_version=>1);
 select set_batch_status(:'b',:'seat','archived');
-select pg_temp.reject(format($q$select public.reactivate_student(%L,'def-re-arch-01',%L,%L,current_date)$q$,:'b',:'inactive_id',:'seat'),
+select pg_temp.reject(format($q$select public.reactivate_student(%L,'def-re-arch-01',%L,%L,current_date,p_expected_version=>2)$q$,:'b',:'inactive_id',:'seat'),
  '23514','reactivation into archived batch denied');
 select pg_temp.expect((select count(*)=1 and bool_and(not active) from students where batch_id=:'seat'),
  'failed reactivations preserve inactive history');
 select set_batch_status(:'b',:'seat','active');
-select public.reactivate_student(:'b','def-re-ok-0001',:'inactive_id',:'seat',current_date,'Back');
+select public.reactivate_student(:'b','def-re-ok-0001',:'inactive_id',:'seat',current_date,'Back',p_expected_version=>2);
 select pg_temp.expect((select active from students where id=:'inactive_id'),'reactivation after restore succeeds');
 select pg_temp.expect(exists(select from audit_logs where entity='batches' and record_id=:'seat'
   and actor_id=auth.uid() and new_state::jsonb->>'class_id'=:'b')

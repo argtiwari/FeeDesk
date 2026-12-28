@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Always start a new socket-only cluster. Never use a configured database URL.
 dir=$(mktemp -d /tmp/fee-test.XXXXXXXX)
+export TZ=Asia/Kolkata PGTZ=Asia/Kolkata
 export PGHOST="$dir" PGUSER=postgres PGDATABASE=postgres PGPORT=5432
 unset PGHOSTADDR PGSERVICE PGOPTIONS
 initdb -D "$dir/data" -U postgres -A trust --no-locale -E UTF8 >/dev/null
@@ -31,7 +32,7 @@ race_pair() {
     if [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]; then break; fi
     sleep .02
   done
-  sql -c "$stmt2" 2>"$dir/second" &
+  sql -c "$stmt2" >"$dir/second_result" 2>"$dir/second" &
   local second=$!
   local blocked=no
   for i in {1..100}; do
@@ -89,6 +90,8 @@ race_pair idempotent_admit \
   "" \
   "select (select count(*)=1 from students where student_id='IDEM-001') and (select count(*)=1 from student_enrollment_events e join students s on s.id=e.student_id where s.student_id='IDEM-001' and e.event_type='admitted')"
 
+grep -q '"replayed": true' "$dir/second_result"
+
 # Phase 05B.1/04B.1 concurrency checks: last batch seat + admission vs archive (both orders).
 cap_batch=$(sql -c "select id from public.batches where institute_id='$tenant_b' and name='Cap Two'")
 race batch_capacity "$admin_b" \
@@ -119,7 +122,7 @@ sql -c "$admit_r1" >/dev/null
 race_pair admit_then_shrink "$admit_r2" "$shrink" 'Capacity cannot be less' \
   "select capacity=2 and (select count(*)=2 from students where batch_id='$resize' and active) from batches where id='$resize'"
 r2_id=$(sql -c "select id from students where batch_id='$resize' and name='Enrolled 2'")
-sql -c "$admin_b select public.deactivate_student('$tenant_b','race-rsz-de0001','$r2_id',current_date,'paused','Free seat');" >/dev/null
+sql -c "$admin_b select public.deactivate_student('$tenant_b','race-rsz-de0001','$r2_id',current_date,'paused','Free seat',p_expected_version=>1);" >/dev/null
 admit_r3="$admin_b select public.admit_student('$tenant_b','race-rsz-000003','$resize','Enrolled 3','Parent','9876543212');"
 race_pair shrink_then_admit "$shrink" "$admit_r3" 'Batch capacity exceeded' \
   "select capacity=1 and (select count(*)=1 from students where batch_id='$resize' and active) from batches where id='$resize'"
@@ -130,17 +133,24 @@ opp_b=$(sql -c "$admin_b select (public.create_batch('$tenant_b','$tenant_b','$c
 stu_1=$(sql -c "$admin_b select (public.admit_student('$tenant_b','race-opp-s1-001','$opp_a','Opp One','Parent','9822001101')->'student'->>'id');")
 stu_2=$(sql -c "$admin_b select (public.admit_student('$tenant_b','race-opp-s2-001','$opp_b','Opp Two','Parent','9822001102')->'student'->>'id');")
 race_pair opposing_transfers \
-  "$admin_b select public.transfer_student_batch('$tenant_b','race-opp-t1-001','$stu_1','$opp_b',current_date,'Swap A->B');" \
-  "$admin_b select public.transfer_student_batch('$tenant_b','race-opp-t2-001','$stu_2','$opp_a',current_date,'Swap B->A');" \
+  "$admin_b select public.transfer_student_batch('$tenant_b','race-opp-t1-001','$stu_1','$opp_b',current_date,'Swap A->B',p_expected_version=>1);" \
+  "$admin_b select public.transfer_student_batch('$tenant_b','race-opp-t2-001','$stu_2','$opp_a',current_date,'Swap B->A',p_expected_version=>1);" \
   "" \
   "select (select batch_id='$opp_b' from students where id='$stu_1') and (select batch_id='$opp_a' from students where id='$stu_2')"
 
 # Transfer vs Deactivation on the SAME student.
 race_pair deactivate_then_transfer \
-  "$admin_b select public.deactivate_student('$tenant_b','race-dt-de-0001','$stu_1',current_date,'paused','Leaving');" \
-  "$admin_b select public.transfer_student_batch('$tenant_b','race-dt-tr-0001','$stu_1','$opp_a',current_date,'Late move');" \
+  "$admin_b select public.deactivate_student('$tenant_b','race-dt-de-0001','$stu_1',current_date,'paused','Leaving',p_expected_version=>2);" \
+  "$admin_b select public.transfer_student_batch('$tenant_b','race-dt-tr-0001','$stu_1','$opp_a',current_date,'Late move',p_expected_version=>3);" \
   "Inactive students cannot be transferred" \
   "select not active from students where id='$stu_1'"
+
+# Competing edits from the same version must serialize and preserve the winner.
+race_pair same_version_edit \
+  "$admin_b select public.update_student_profile('$tenant_b','edit-first-0001','$stu_2',2,'Winner','Parent','9822001102',current_date);" \
+  "$admin_b select public.update_student_profile('$tenant_b','edit-second-0001','$stu_2',2,'Stale','Parent','9822001102',current_date);" \
+  "Stale student update" \
+  "select name='Winner' and version=3 and (select count(*)=1 from student_enrollment_events where student_id='$stu_2' and event_type='updated') from students where id='$stu_2'"
 
 # Competing subscription and membership decisions must be observed after lock wait.
 race_pair suspend_then_manage \
@@ -159,6 +169,9 @@ sql -c "update institute_memberships set status='active' where institute_id='$te
 # B must commit while A still holds its subscription and numbering locks.
 sql -c "begin; set role authenticated; set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
  select public.create_session('$tenant_a','Parallel Session A','ongoing');
+ select public.deactivate_student('$tenant_a','parallel-free-seat',id,current_date,'paused',null,version)
+   from students where student_id='S1';
+ select public.admit_student('$tenant_a','race-par-a-0001','$tenant_a','Parallel A','Parent','9876543210');
  select pg_sleep(3); commit;" >"$dir/first" &
 first=$!
 for i in {1..100}; do
@@ -168,7 +181,7 @@ done
 sql -c "$admin_b set lock_timeout='1s'; select public.admit_student('$tenant_b','race-par-b-0001','$tenant_b','Parallel B','Parent','9876543210');" >/dev/null
 [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]
 wait "$first"
-[[ $(sql -c "select exists(select from academic_sessions where name='Parallel Session A') and exists(select from students where name='Parallel B')") == t ]]
+[[ $(sql -c "select exists(select from academic_sessions where name='Parallel Session A') and (select count(distinct institute_id)=2 from students where name in ('Parallel A','Parallel B'))") == t ]]
 echo 'PASS concurrent independent institutes'
 
 race approval "" \

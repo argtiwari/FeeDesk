@@ -21,7 +21,9 @@ select pg_temp.expect(
   (select c.relrowsecurity
     and not has_any_column_privilege('authenticated', c.oid, 'INSERT, UPDATE, REFERENCES')
     and not has_table_privilege('authenticated', c.oid, 'DELETE, TRUNCATE, TRIGGER')
-    and has_table_privilege('authenticated', c.oid, 'SELECT')
+    and not has_table_privilege('authenticated', c.oid, 'SELECT')
+    and has_column_privilege('authenticated', c.oid, 'id','SELECT')
+    and not has_column_privilege('authenticated', c.oid, 'remarks','SELECT')
     and not has_table_privilege('anon', c.oid, 'SELECT, INSERT, UPDATE, DELETE')
     and not has_table_privilege('service_role', c.oid, 'SELECT, INSERT, UPDATE, DELETE')
    from pg_class c where c.oid = 'public.students'::regclass),
@@ -41,7 +43,7 @@ select pg_temp.expect(
 
 select pg_temp.expect(
   count(*) = 5 and bool_and(
-    p.prosecdef and coalesce('search_path=""' = any(p.proconfig), false)
+    p.prosecdef and pg_get_userbyid(p.proowner)=current_user and coalesce('search_path=""' = any(p.proconfig), false)
     and has_function_privilege('authenticated', p.oid, 'execute')
     and not has_function_privilege('anon', p.oid, 'execute')
     and not has_function_privilege('service_role', p.oid, 'execute')
@@ -53,17 +55,17 @@ where p.pronamespace = 'public'::regnamespace
   and p.proname in ('admit_student','update_student_profile','transfer_student_batch','deactivate_student','reactivate_student');
 
 select pg_temp.expect(
-  count(*) = 3 and bool_and(
-    not p.prosecdef and coalesce('search_path=""' = any(p.proconfig), false)
+  count(*) = 4 and bool_and(
+    not p.prosecdef and pg_get_userbyid(p.proowner)=current_user and coalesce('search_path=""' = any(p.proconfig), false)
     and has_function_privilege('authenticated', p.oid, 'execute')
     and not has_function_privilege('anon', p.oid, 'execute')
     and not has_function_privilege('service_role', p.oid, 'execute')
   ),
-  'three read RPCs are SECURITY INVOKER with empty search_path and restricted execute'
+  'four read RPCs are SECURITY INVOKER with empty search_path and restricted execute'
 )
 from pg_proc p
 where p.pronamespace = 'public'::regnamespace
-  and p.proname in ('check_student_duplicates','search_students','get_student_profile');
+  and p.proname in ('check_student_duplicates','search_students','get_student_profile','student_counts');
 
 select pg_temp.expect(
   bool_and(not has_function_privilege(r, p.oid, 'execute')),
@@ -71,9 +73,10 @@ select pg_temp.expect(
 )
 from pg_proc p cross join unnest(array['anon','authenticated','service_role']) r
 where p.pronamespace = 'fee_private'::regnamespace
-  and p.proname in ('check_idempotency','student_payload_hash','append_only_guard');
+  and p.proname in ('check_idempotency','finish_student_write','lock_student_write','student_payload_hash','append_only_guard');
 
 -- Append-only guard blocks UPDATE/DELETE even for table owner.
+savepoint append_guard;
 insert into public.student_enrollment_events(institute_id, student_id, event_type, to_batch_id, reason_code)
 select institute_id, id, 'baseline', batch_id, 'test_append_only'
 from public.students limit 1;
@@ -86,12 +89,14 @@ select pg_temp.reject(
   format('delete from public.student_enrollment_events where id = %s', :'evt_guard_id'),
   '42501', 'enrollment events reject DELETE'
 );
--- Clean up test row safely via session_replication_role? No — keep test strictly isolated inside savepoint.
--- Actually remove it with disabled user trigger only as superuser test setup.
-alter table public.student_enrollment_events disable trigger enrollment_events_append_only;
-delete from public.student_enrollment_events where id = :'evt_guard_id';
-alter table public.student_enrollment_events enable trigger enrollment_events_append_only;
+rollback to append_guard;
 
+set role authenticated;
+set request.jwt.claim.sub='00000000-0000-0000-0000-000000000003';
+select pg_temp.expect(not exists(select from student_counts('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'))
+  and not exists(select from search_students('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')), 'suspended directory and counts denied');
+reset role;
+reset request.jwt.claim.sub;
 -- Restore Accountant B active & keep Institute B subscription active for lifecycle tests.
 set role service_role;
 update public.institute_memberships set status = 'active'
@@ -236,6 +241,13 @@ select pg_temp.reject(
   '40001', 'stale student update version rejected'
 );
 
+savepoint preservation;
+select pg_temp.expect(
+  (update_student_profile(:'b','omit-fields-test',:'aarav_id',1,'Aarav Singh','Rakesh Singh','9876543210',current_date-10,
+    p_address=>null,p_whatsapp_mobile=>null)->'student') - 'version' - 'updated_at'
+    = (:'r_full'::jsonb->'student') - 'version' - 'updated_at',
+  'omitted and null profile fields preserve all registered information');
+rollback to preservation;
 select (public.update_student_profile(
   p_institute_id := :'b',
   p_request_key := 'req-upd-ok-00001',
@@ -245,9 +257,8 @@ select (public.update_student_profile(
   p_guardian_name := 'Rakesh Singh',
   p_mobile := '9876543210',
   p_admitted_on := current_date - 10,
-  p_admission_number := 'ADM-2026-09',
   p_roll_number := 'R-12',
-  p_previous_school := null,
+  p_clear_fields := array['previous_school'],
   p_reason_note := 'Corrected roll number'
 )) as r_upd \gset
 select pg_temp.expect(
@@ -255,7 +266,7 @@ select pg_temp.expect(
   and (:'r_upd'::jsonb->'student'->>'admission_number') = 'ADM-2026-09'
   and (:'r_upd'::jsonb->'student'->>'roll_number') = 'R-12'
   and (:'r_upd'::jsonb->'student'->>'previous_school') is null,
-  'profile update increments version, saves fields, and clears explicit null'
+  'profile update increments version, saves fields, and clears only requested field'
 );
 
 -- Create second batch to test transfer, deactivation, reactivation & backdating.
@@ -263,7 +274,7 @@ select (public.create_batch(:'b', :'b', :'b', 'Evening Transfer', false, array['
 
 -- Backdated transfer before admitted_on rejected.
 select pg_temp.reject(
-  format($q$select public.transfer_student_batch(%L,'req-tr-bad-date-01',%L,%L,current_date-20,'Too early')$q$, :'b', :'aarav_id', :'tr_batch'),
+  format($q$select public.transfer_student_batch(%L,'req-tr-bad-date-01',%L,%L,current_date-20,'Too early',p_expected_version=>2)$q$, :'b', :'aarav_id', :'tr_batch'),
   '23514', 'transfer before admission date rejected'
 );
 
@@ -279,18 +290,18 @@ select pg_temp.expect(
 
 -- Cannot transfer to same batch (no-op).
 select pg_temp.reject(
-  format($q$select public.transfer_student_batch(%L,'req-tr-noop-0001',%L,%L,current_date,'Same')$q$, :'b', :'aarav_id', :'tr_batch'),
+  format($q$select public.transfer_student_batch(%L,'req-tr-noop-0001',%L,%L,current_date,'Same',p_expected_version=>3)$q$, :'b', :'aarav_id', :'tr_batch'),
   '22023', 'transfer to current batch rejected'
 );
 
 -- Cannot deactivate with date earlier than latest transfer!
 select pg_temp.reject(
-  format($q$select public.deactivate_student(%L,'req-deact-bad-001',%L,current_date-6,'relocated','Too early')$q$, :'b', :'aarav_id'),
+  format($q$select public.deactivate_student(%L,'req-deact-bad-001',%L,current_date-6,'relocated','Too early',p_expected_version=>3)$q$, :'b', :'aarav_id'),
   '23514', 'deactivation before latest transfer rejected'
 );
 -- Cannot deactivate without reason.
 select pg_temp.reject(
-  format($q$select public.deactivate_student(%L,'req-deact-norsn-1',%L,current_date,'   ')$q$, :'b', :'aarav_id'),
+  format($q$select public.deactivate_student(%L,'req-deact-norsn-1',%L,current_date,'   ',p_expected_version=>3)$q$, :'b', :'aarav_id'),
   '22023', 'deactivation requires non-empty reason'
 );
 
@@ -305,12 +316,12 @@ select pg_temp.expect(
 
 -- Inactive student cannot be transferred directly; must use reactivation!
 select pg_temp.reject(
-  format($q$select public.transfer_student_batch(%L,'req-tr-inact-0001',%L,%L,current_date,'Move inactive')$q$, :'b', :'aarav_id', :'b'),
+  format($q$select public.transfer_student_batch(%L,'req-tr-inact-0001',%L,%L,current_date,'Move inactive',p_expected_version=>4)$q$, :'b', :'aarav_id', :'b'),
   '23514', 'inactive student cannot be transferred'
 );
 -- Reactivation before deactivation date rejected.
 select pg_temp.reject(
-  format($q$select public.reactivate_student(%L,'req-re-bad-00001',%L,%L,current_date-3,'Too early')$q$, :'b', :'aarav_id', :'b'),
+  format($q$select public.reactivate_student(%L,'req-re-bad-00001',%L,%L,current_date-3,'Too early',p_expected_version=>4)$q$, :'b', :'aarav_id', :'b'),
   '23514', 'reactivation before deactivation date rejected'
 );
 -- Valid reactivation back into original open batch succeeds.
@@ -343,6 +354,8 @@ select pg_temp.expect(
   and (select jsonb_array_length(public.get_student_profile(:'b', :'aarav_id')->'events') = 5),
   'search_students and get_student_profile return expected records and history'
 );
+
+\ir student_review.sql
 
 -- Accountant B permissions: admit auto ID allowed, explicit student_id & lifecycle RPCs denied!
 set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000003';
@@ -380,12 +393,20 @@ select pg_temp.expect(
 -- After access.sql, Institute A has 48 active students; fill the 49th seat inside savepoint first.
 select public.admit_student(:'a', 'req-a-fill-49-01', :'a', 'Seat 49', 'Parent', '9800004949', current_date, 'FILL-49');
 select pg_temp.expect(
+  (select count(*)=50 from search_students(:'a',p_limit=>500))
+  and (select active_count=49 and inactive_count=3 and student_limit=49 from student_counts(:'a')),
+  'directory cap and unpaginated active and inactive totals');
+select pg_temp.expect(
   (select count(*) = 49 from public.students where institute_id = :'a' and active),
   'Institute A filled to 49/49 Free plan limit before transfer'
 );
 select (public.create_batch(:'a', :'a', :'a', 'Overflow Transfer', false, null, null, null, 5, null)).id as a_tr_batch \gset
-select id as a_stu_id from public.students where institute_id = :'a' and active order by id limit 1 \gset
-select (public.transfer_student_batch(:'a', 'req-a-full-tr-001', :'a_stu_id', :'a_tr_batch', current_date, 'Full plan transfer')) as r_a_tr \gset
+select id as a_stu_id,version as a_ver from public.students where institute_id = :'a' and active order by id limit 1 \gset
+select (public.transfer_student_batch(:'a', 'req-a-full-tr-001', :'a_stu_id', :'a_tr_batch', current_date, 'Full plan transfer',p_expected_version=>:'a_ver')) as r_a_tr \gset
+select pg_temp.expect(
+  (select active_count=1 and batch_capacity=5 from student_counts(:'a',:'a_tr_batch'))
+  and (select active_count=49 and inactive_count=3 from student_counts(:'a')),
+  'transfer consumes only a destination seat');
 select pg_temp.expect(
   (select count(*) = 49 from public.students where institute_id = :'a' and active)
   and (:'r_a_tr'::jsonb->'student'->>'batch_id')::uuid = :'a_tr_batch',

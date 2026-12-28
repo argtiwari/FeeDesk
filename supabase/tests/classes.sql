@@ -386,6 +386,12 @@ select pg_temp.reject(
 );
 -- Fill second seat temporarily, verify shrinking below 2 and 3rd admission are rejected, then deactivate CAP-0002
 -- so Cap Two stays at 1/2 for run.sh's concurrent last-seat batch race.
+select pg_temp.reject(format($q$select public.admit_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+  'cls-atomic-'||i,%L,'Overflow '||i,'Parent','9876543210',current_date,'OVF-'||i)
+  from generate_series(1,2) i$q$, :'b_cap_batch_id'),
+  '23514','multi-row admission cannot exceed batch capacity');
+select pg_temp.expect((select count(*)=1 from students where batch_id=:'b_cap_batch_id' and active),
+  'failed multi-row admission rolled back cleanly');
 select (public.admit_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cls-cap-000002',:'b_cap_batch_id','Cap Seat 2','Parent','9876543211',current_date,'CAP-0002')->'student'->>'id')::uuid as cap2_id \gset
 select pg_temp.reject(
   format(
@@ -405,7 +411,7 @@ select pg_temp.reject(
   ),
   '23514', 'cannot shrink batch capacity below active enrollment'
 );
-select public.deactivate_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cls-cap-de-001',:'cap2_id',current_date,'paused','Keep 1/2 for race');
+select public.deactivate_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cls-cap-de-001',:'cap2_id',current_date,'paused','Keep 1/2 for race',p_expected_version=>1);
 
 -- Expired subscription blocks class/batch RPC mutations while retaining reads.
 reset role;

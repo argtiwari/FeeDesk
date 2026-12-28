@@ -72,6 +72,7 @@ alter table public.students
   add column deactivated_on date check (deactivated_on is null or isfinite(deactivated_on)),
   add column deactivation_reason text check (deactivation_reason is null or length(btrim(deactivation_reason)) between 2 and 240),
   add column version bigint not null default 1 check (version >= 1),
+  add constraint students_distinct_mobile check (alternate_mobile <> fee_private.normalize_phone(mobile)),
   add constraint students_whatsapp_consistent check (whatsapp_same or whatsapp_mobile is not null),
   add constraint students_active_deactivation_clear check (not active or (deactivated_on is null and deactivation_reason is null)),
   add constraint students_deactivation_pair check (active or (deactivated_on is null) = (deactivation_reason is null)),
@@ -86,8 +87,8 @@ create index students_roll_no
   where roll_number is not null;
 create index students_dup_lookup
   on public.students (institute_id, fee_private.normalize_label(name), fee_private.normalize_phone(mobile));
-create index students_dir_name_page
-  on public.students (institute_id, active, fee_private.normalize_label(name), id);
+create index students_phone_prefix on public.students
+  (institute_id, fee_private.normalize_phone(mobile) text_pattern_ops);
 
 -- ---------------------------------------------------------------------------
 -- 4. Append-only student enrollment events (tenant-scoped, minimal non-PII)
@@ -122,7 +123,7 @@ revoke all on public.student_enrollment_events from public, anon, authenticated,
 revoke all on sequence public.student_enrollment_events_id_seq from public, anon, authenticated, service_role;
 grant select on public.student_enrollment_events to authenticated;
 create policy read_member on public.student_enrollment_events for select to authenticated
-  using (fee_private.member(institute_id));
+  using (fee_private.member(institute_id, true));
 
 create function fee_private.append_only_guard() returns trigger
 language plpgsql set search_path = '' as $$
@@ -150,14 +151,51 @@ create table fee_private.idempotency_requests (
   request_key text not null check (length(btrim(request_key)) between 8 and 128),
   operation text not null check (operation in ('admit_student', 'update_student', 'transfer_student', 'deactivate_student', 'reactivate_student')),
   payload_hash text not null,
-  actor_id uuid,
-  student_id uuid,
-  response jsonb not null,
+  actor_id uuid not null,
+  student_id uuid not null,
+  event_id bigint not null references public.student_enrollment_events(id),
+  foreign key (institute_id,student_id) references public.students(institute_id,id),
   created_at timestamptz not null default clock_timestamp(),
   primary key (institute_id, request_key)
 );
 alter table fee_private.idempotency_requests enable row level security;
 revoke all on fee_private.idempotency_requests from public, anon, authenticated, service_role;
+
+-- Only return private fields to a currently authorized admin. Never persist a
+-- second copy of contact data. Replays read the current row, not a stale snapshot.
+create function fee_private.student_details(tenant uuid, student uuid) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select case when fee_private.member(tenant,true) then jsonb_build_object(
+      'id',s.id,'institute_id',s.institute_id,'student_id',s.student_id,'name',s.name,
+      'guardian_name',s.guardian_name,'guardian_relation',s.guardian_relation,
+      'father_name',s.father_name,'mother_name',s.mother_name,'mobile',s.mobile,
+      'alternate_mobile',s.alternate_mobile,'whatsapp_same',s.whatsapp_same,
+      'whatsapp_mobile',s.whatsapp_mobile,'batch_id',s.batch_id,'active',s.active,
+      'admission_number',s.admission_number,'roll_number',s.roll_number,
+      'admitted_on',s.admitted_on,'date_of_birth',s.date_of_birth,'gender',s.gender,
+      'previous_school',s.previous_school,'address',s.address,'remarks',s.remarks,
+      'deactivated_on',s.deactivated_on,'deactivation_reason',s.deactivation_reason,
+      'version',s.version,'created_at',s.created_at,'updated_at',s.updated_at)
+    else jsonb_build_object('id',s.id,'institute_id',s.institute_id,'student_id',s.student_id,
+      'name',s.name,'guardian_name',s.guardian_name,'mobile',s.mobile,'batch_id',s.batch_id,
+      'admitted_on',s.admitted_on,'active',s.active,'version',s.version) end
+  from public.students s where s.institute_id=tenant and s.id=student and fee_private.member(tenant)
+$$;
+revoke all on function fee_private.student_details(uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function fee_private.student_details(uuid,uuid) to authenticated;
+
+create function fee_private.finish_student_write(
+  tenant uuid, key_text text, op text, fingerprint text, student uuid, event bigint
+) returns jsonb language plpgsql set search_path = '' as $$
+begin
+  insert into fee_private.idempotency_requests (
+    institute_id, request_key, operation, payload_hash, actor_id, student_id, event_id
+  ) values (tenant,btrim(key_text),op,fingerprint,auth.uid(),student,event);
+  return jsonb_build_object('student',fee_private.student_details(tenant,student),
+    'event_id',event,'replayed',false);
+end $$;
+revoke all on function fee_private.finish_student_write(uuid,text,text,text,uuid,bigint)
+  from public,anon,authenticated,service_role;
 
 create function fee_private.check_idempotency(
   p_institute_id uuid,
@@ -170,7 +208,7 @@ declare
   v_key text := btrim(coalesce(p_request_key, ''));
   v_existing fee_private.idempotency_requests;
 begin
-  if length(v_key) < 8 or length(v_key) > 128 then
+  if v_key ~ '[[:space:]]' or length(v_key) < 8 or length(v_key) > 128 then
     raise exception 'Request key must be between 8 and 128 characters' using errcode = '22023';
   end if;
   select * into v_existing
@@ -179,17 +217,21 @@ begin
   if not found then
     return null;
   end if;
+  if v_existing.actor_id is distinct from auth.uid() then
+    raise exception 'Access denied' using errcode = '42501';
+  end if;
   if v_existing.operation <> p_operation or v_existing.payload_hash <> p_payload_hash then
     raise exception 'Idempotency key reused with conflicting payload' using errcode = '22023';
   end if;
-  return jsonb_set(v_existing.response, '{replayed}', 'true'::jsonb, true);
+  return jsonb_build_object('student',fee_private.student_details(p_institute_id,v_existing.student_id),
+    'event_id',v_existing.event_id,'replayed',true);
 end $$;
 revoke all on function fee_private.check_idempotency(uuid, text, text, text) from public, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- 6. Strengthen student timestamp/version & date-guard triggers
 --    Lock order remains identical to Phase 05B.1:
---      1. Subscription row FOR UPDATE (lock_tenant_write)
+--      1. Subscription row FOR UPDATE, membership FOR SHARE NOWAIT, then existing student FOR UPDATE
 --      2. Session FOR SHARE
 --      3. Class FOR SHARE
 --      4. Batch(es) FOR UPDATE in id ASC order
@@ -307,7 +349,9 @@ create trigger "01_guard_student_enrollment"
 -- 7. Atomically revoke direct authenticated INSERT/UPDATE on public.students.
 --    Direct SELECT stays available under RLS. All mutations go through RPCs.
 -- ---------------------------------------------------------------------------
-revoke insert, update on public.students from authenticated;
+revoke insert, update, select on public.students from authenticated;
+grant select (id,institute_id,student_id,name,guardian_name,mobile,batch_id,admitted_on,
+  active,admission_number,roll_number,deactivated_on,version) on public.students to authenticated;
 drop policy add_admin on public.students;
 drop policy edit_admin on public.students;
 drop policy accountant_admission on public.students;
@@ -317,6 +361,19 @@ drop policy current_update on public.students;
 -- ---------------------------------------------------------------------------
 -- 8. Transactional Write RPCs (narrowly scoped, SECURITY DEFINER, empty search_path)
 -- ---------------------------------------------------------------------------
+create function fee_private.lock_student_write(tenant uuid, admin_only boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform fee_private.lock_tenant_write(tenant,admin_only);
+  perform 1 from public.institute_memberships
+    where institute_id=tenant and user_id=auth.uid() and status='active'
+      and (not admin_only or role='admin') for share nowait;
+  if not found then
+    raise exception 'Access denied' using errcode='42501';
+  end if;
+end $$;
+revoke all on function fee_private.lock_student_write(uuid,boolean) from public,anon,authenticated,service_role;
+
 create function public.admit_student(
   p_institute_id uuid,
   p_request_key text,
@@ -354,21 +411,27 @@ declare
   v_cached jsonb;
   v_row public.students;
   v_event_id bigint;
-  v_response jsonb;
 begin
   -- Both active admins and active accountants can admit (term must be active & unexpired).
-  perform fee_private.lock_tenant_write(p_institute_id, false);
+  perform fee_private.lock_student_write(p_institute_id, false);
 
+  if length(v_explicit_code)>100 or v_explicit_code ~ '[[:cntrl:]]' or v_explicit_code ~ '^[[:space:]]+$' then
+    raise exception 'Invalid imported student ID' using errcode='22023';
+  end if;
   if v_explicit_code is not null and not fee_private.member(p_institute_id, true) then
     raise exception 'Only institute admins can supply imported student IDs' using errcode = '42501';
   end if;
 
+  if length(fee_private.normalize_label(coalesce(p_name,''))) not between 2 and 100
+     or length(fee_private.normalize_label(coalesce(p_guardian_name,''))) not between 2 and 100 then
+    raise exception 'Invalid student or guardian name' using errcode='22023';
+  end if;
   v_payload_hash := fee_private.student_payload_hash(jsonb_build_object(
     'batch_id', p_batch_id,
     'name', btrim(coalesce(p_name, '')),
     'guardian_name', btrim(coalesce(p_guardian_name, '')),
     'mobile', v_mobile,
-    'admitted_on', v_admitted_on,
+    'admitted_on', p_admitted_on,
     'student_id', v_explicit_code,
     'guardian_relation', nullif(btrim(p_guardian_relation), ''),
     'father_name', nullif(btrim(p_father_name), ''),
@@ -391,8 +454,12 @@ begin
     return v_cached;
   end if;
 
-  if v_mobile !~ '^[0-9]{10,15}$' then
+  if v_mobile !~ '^[6-9][0-9]{9}$' or p_mobile !~ '^[+() 0-9-]+$' then
     raise exception 'Invalid primary mobile number' using errcode = '22023';
+  end if;
+  if (v_alt_mobile is not null and (p_alternate_mobile !~ '^[+() 0-9-]+$' or v_alt_mobile !~ '^[6-9][0-9]{9}$'))
+     or (v_wa_mobile is not null and (p_whatsapp_mobile !~ '^[+() 0-9-]+$' or v_wa_mobile !~ '^[6-9][0-9]{9}$')) then
+    raise exception 'Invalid alternate or WhatsApp number' using errcode='22023';
   end if;
   if not v_wa_same and v_wa_mobile is null then
     raise exception 'WhatsApp number is required when different from primary mobile' using errcode = '22023';
@@ -448,20 +515,8 @@ begin
   )
   returning id into v_event_id;
 
-  v_response := jsonb_build_object(
-    'student', to_jsonb(v_row),
-    'event_id', v_event_id,
-    'replayed', false
-  );
-
-  insert into fee_private.idempotency_requests (
-    institute_id, request_key, operation, payload_hash, actor_id, student_id, response
-  )
-  values (
-    p_institute_id, btrim(p_request_key), 'admit_student', v_payload_hash, auth.uid(), v_row.id, v_response
-  );
-
-  return v_response;
+  return fee_private.finish_student_write(p_institute_id,p_request_key,'admit_student',
+    v_payload_hash,v_row.id,v_event_id);
 end $$;
 
 create function public.update_student_profile(
@@ -477,7 +532,7 @@ create function public.update_student_profile(
   p_father_name text default null,
   p_mother_name text default null,
   p_alternate_mobile text default null,
-  p_whatsapp_same boolean default true,
+  p_whatsapp_same boolean default null,
   p_whatsapp_mobile text default null,
   p_admission_number text default null,
   p_roll_number text default null,
@@ -486,26 +541,28 @@ create function public.update_student_profile(
   p_previous_school text default null,
   p_address text default null,
   p_remarks text default null,
-  p_reason_note text default null
+  p_reason_note text default null,
+  p_clear_fields text[] default array[]::text[]
 ) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v_mobile text := fee_private.normalize_phone(coalesce(p_mobile, ''));
   v_alt_mobile text := case when nullif(btrim(p_alternate_mobile), '') is null then null else fee_private.normalize_phone(p_alternate_mobile) end;
-  v_wa_same boolean := coalesce(p_whatsapp_same, true);
+  v_wa_same boolean := p_whatsapp_same;
   v_wa_mobile text := case when v_wa_same or nullif(btrim(p_whatsapp_mobile), '') is null then null else fee_private.normalize_phone(p_whatsapp_mobile) end;
+  v_clear text[] := coalesce(p_clear_fields, array[]::text[]);
   v_payload_hash text;
   v_cached jsonb;
   v_row public.students;
   v_earliest_event date;
   v_event_id bigint;
-  v_response jsonb;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
 
   v_payload_hash := fee_private.student_payload_hash(jsonb_build_object(
     'student_id', p_student_id,
     'expected_version', p_expected_version,
+    'clear_fields', v_clear,
     'name', btrim(coalesce(p_name, '')),
     'guardian_name', btrim(coalesce(p_guardian_name, '')),
     'mobile', v_mobile,
@@ -540,8 +597,25 @@ begin
   if p_expected_version is null or v_row.version <> p_expected_version then
     raise exception 'Stale student update; reload and retry' using errcode = '40001';
   end if;
-  if v_mobile !~ '^[0-9]{10,15}$' then
+  if (btrim(p_name) is distinct from v_row.name and length(fee_private.normalize_label(coalesce(p_name,''))) not between 2 and 100)
+     or (btrim(p_guardian_name) is distinct from v_row.guardian_name and length(fee_private.normalize_label(coalesce(p_guardian_name,''))) not between 2 and 100) then
+    raise exception 'Invalid student or guardian name' using errcode='22023';
+  end if;
+  if p_mobile = v_row.mobile then
+    v_mobile := v_row.mobile; -- preserve unchanged legacy values
+  elsif v_mobile !~ '^[6-9][0-9]{9}$' or p_mobile !~ '^[+() 0-9-]+$' then
     raise exception 'Invalid primary mobile number' using errcode = '22023';
+  end if;
+  if coalesce(array_ndims(v_clear),1) <> 1 or exists (select from unnest(v_clear) k where k is null or k not in ('guardian_relation','father_name','mother_name','alternate_mobile','admission_number','roll_number','date_of_birth','gender','previous_school','address','remarks')) then
+    raise exception 'Unknown or protected clear field' using errcode='22023';
+  end if;
+  -- False selects a custom number. Supplying a number alone also selects it.
+  -- True explicitly resets WhatsApp to the primary mobile.
+  v_wa_same := coalesce(p_whatsapp_same, case when v_wa_mobile is not null then false else v_row.whatsapp_same end);
+  v_wa_mobile := case when not v_wa_same then coalesce(v_wa_mobile,v_row.whatsapp_mobile) end;
+  if (v_alt_mobile is not null and (p_alternate_mobile !~ '^[+() 0-9-]+$' or v_alt_mobile !~ '^[6-9][0-9]{9}$'))
+     or (v_wa_mobile is not null and (p_whatsapp_mobile !~ '^[+() 0-9-]+$' or v_wa_mobile !~ '^[6-9][0-9]{9}$')) then
+    raise exception 'Invalid alternate or WhatsApp number' using errcode='22023';
   end if;
   if not v_wa_same and v_wa_mobile is null then
     raise exception 'WhatsApp number is required when different from primary mobile' using errcode = '22023';
@@ -562,19 +636,19 @@ begin
       guardian_name = btrim(p_guardian_name),
       mobile = v_mobile,
       admitted_on = p_admitted_on,
-      guardian_relation = nullif(btrim(p_guardian_relation), ''),
-      father_name = nullif(btrim(p_father_name), ''),
-      mother_name = nullif(btrim(p_mother_name), ''),
-      alternate_mobile = v_alt_mobile,
+      guardian_relation = case when 'guardian_relation' = any(v_clear) then null else coalesce(nullif(btrim(p_guardian_relation), ''), v_row.guardian_relation) end,
+      father_name = case when 'father_name' = any(v_clear) then null else coalesce(nullif(btrim(p_father_name), ''), v_row.father_name) end,
+      mother_name = case when 'mother_name' = any(v_clear) then null else coalesce(nullif(btrim(p_mother_name), ''), v_row.mother_name) end,
+      alternate_mobile = case when 'alternate_mobile' = any(v_clear) then null else coalesce(v_alt_mobile, v_row.alternate_mobile) end,
       whatsapp_same = v_wa_same,
       whatsapp_mobile = v_wa_mobile,
-      admission_number = nullif(btrim(p_admission_number), ''),
-      roll_number = nullif(btrim(p_roll_number), ''),
-      date_of_birth = p_date_of_birth,
-      gender = nullif(btrim(p_gender), ''),
-      previous_school = nullif(btrim(p_previous_school), ''),
-      address = nullif(btrim(p_address), ''),
-      remarks = nullif(btrim(p_remarks), '')
+      admission_number = case when 'admission_number' = any(v_clear) then null else coalesce(nullif(btrim(p_admission_number), ''), v_row.admission_number) end,
+      roll_number = case when 'roll_number' = any(v_clear) then null else coalesce(nullif(btrim(p_roll_number), ''), v_row.roll_number) end,
+      date_of_birth = case when 'date_of_birth' = any(v_clear) then null else coalesce(p_date_of_birth, v_row.date_of_birth) end,
+      gender = case when 'gender' = any(v_clear) then null else coalesce(nullif(btrim(p_gender), ''), v_row.gender) end,
+      previous_school = case when 'previous_school' = any(v_clear) then null else coalesce(nullif(btrim(p_previous_school), ''), v_row.previous_school) end,
+      address = case when 'address' = any(v_clear) then null else coalesce(nullif(btrim(p_address), ''), v_row.address) end,
+      remarks = case when 'remarks' = any(v_clear) then null else coalesce(nullif(btrim(p_remarks), ''), v_row.remarks) end
   where institute_id = p_institute_id and id = p_student_id
   returning * into v_row;
 
@@ -588,20 +662,8 @@ begin
   )
   returning id into v_event_id;
 
-  v_response := jsonb_build_object(
-    'student', to_jsonb(v_row),
-    'event_id', v_event_id,
-    'replayed', false
-  );
-
-  insert into fee_private.idempotency_requests (
-    institute_id, request_key, operation, payload_hash, actor_id, student_id, response
-  )
-  values (
-    p_institute_id, btrim(p_request_key), 'update_student', v_payload_hash, auth.uid(), v_row.id, v_response
-  );
-
-  return v_response;
+  return fee_private.finish_student_write(p_institute_id,p_request_key,'update_student',
+    v_payload_hash,v_row.id,v_event_id);
 end $$;
 
 create function public.transfer_student_batch(
@@ -622,9 +684,8 @@ declare
   v_from_batch uuid;
   v_latest_event date;
   v_event_id bigint;
-  v_response jsonb;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
 
   v_payload_hash := fee_private.student_payload_hash(jsonb_build_object(
     'student_id', p_student_id,
@@ -649,7 +710,7 @@ begin
   if not found then
     raise exception 'Student not found' using errcode = 'P0002';
   end if;
-  if p_expected_version is not null and v_student.version <> p_expected_version then
+  if p_expected_version is null or v_student.version <> p_expected_version then
     raise exception 'Stale student update; reload and retry' using errcode = '40001';
   end if;
   if not v_student.active then
@@ -690,20 +751,8 @@ begin
   )
   returning id into v_event_id;
 
-  v_response := jsonb_build_object(
-    'student', to_jsonb(v_student),
-    'event_id', v_event_id,
-    'replayed', false
-  );
-
-  insert into fee_private.idempotency_requests (
-    institute_id, request_key, operation, payload_hash, actor_id, student_id, response
-  )
-  values (
-    p_institute_id, btrim(p_request_key), 'transfer_student', v_payload_hash, auth.uid(), v_student.id, v_response
-  );
-
-  return v_response;
+  return fee_private.finish_student_write(p_institute_id,p_request_key,'transfer_student',
+    v_payload_hash,v_student.id,v_event_id);
 end $$;
 
 create function public.deactivate_student(
@@ -725,9 +774,8 @@ declare
   v_student public.students;
   v_latest_event date;
   v_event_id bigint;
-  v_response jsonb;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
 
   v_payload_hash := fee_private.student_payload_hash(jsonb_build_object(
     'student_id', p_student_id,
@@ -742,7 +790,7 @@ begin
     return v_cached;
   end if;
 
-  if v_reason_code is null then
+  if length(coalesce(v_reason_code,'')) not between 2 and 80 then
     raise exception 'Deactivation reason is required' using errcode = '22023';
   end if;
   if p_effective_date is null or not isfinite(p_effective_date) or p_effective_date > v_today then
@@ -755,7 +803,7 @@ begin
   if not found then
     raise exception 'Student not found' using errcode = 'P0002';
   end if;
-  if p_expected_version is not null and v_student.version <> p_expected_version then
+  if p_expected_version is null or v_student.version <> p_expected_version then
     raise exception 'Stale student update; reload and retry' using errcode = '40001';
   end if;
   if not v_student.active then
@@ -792,20 +840,8 @@ begin
   )
   returning id into v_event_id;
 
-  v_response := jsonb_build_object(
-    'student', to_jsonb(v_student),
-    'event_id', v_event_id,
-    'replayed', false
-  );
-
-  insert into fee_private.idempotency_requests (
-    institute_id, request_key, operation, payload_hash, actor_id, student_id, response
-  )
-  values (
-    p_institute_id, btrim(p_request_key), 'deactivate_student', v_payload_hash, auth.uid(), v_student.id, v_response
-  );
-
-  return v_response;
+  return fee_private.finish_student_write(p_institute_id,p_request_key,'deactivate_student',
+    v_payload_hash,v_student.id,v_event_id);
 end $$;
 
 create function public.reactivate_student(
@@ -827,9 +863,8 @@ declare
   v_from_batch uuid;
   v_latest_event date;
   v_event_id bigint;
-  v_response jsonb;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
 
   v_payload_hash := fee_private.student_payload_hash(jsonb_build_object(
     'student_id', p_student_id,
@@ -857,7 +892,7 @@ begin
   if not found then
     raise exception 'Student not found' using errcode = 'P0002';
   end if;
-  if p_expected_version is not null and v_student.version <> p_expected_version then
+  if p_expected_version is null or v_student.version <> p_expected_version then
     raise exception 'Stale student update; reload and retry' using errcode = '40001';
   end if;
   if v_student.active then
@@ -902,20 +937,8 @@ begin
   )
   returning id into v_event_id;
 
-  v_response := jsonb_build_object(
-    'student', to_jsonb(v_student),
-    'event_id', v_event_id,
-    'replayed', false
-  );
-
-  insert into fee_private.idempotency_requests (
-    institute_id, request_key, operation, payload_hash, actor_id, student_id, response
-  )
-  values (
-    p_institute_id, btrim(p_request_key), 'reactivate_student', v_payload_hash, auth.uid(), v_student.id, v_response
-  );
-
-  return v_response;
+  return fee_private.finish_student_write(p_institute_id,p_request_key,'reactivate_student',
+    v_payload_hash,v_student.id,v_event_id);
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -1018,12 +1041,31 @@ language sql stable security invoker set search_path = '' as $$
       or (
         q.raw_q ~ '^[0-9+() -]+$'
         and length(q.digits_q) >= 3
-        and s.mobile like q.digits_q || '%'
+        and fee_private.normalize_phone(s.mobile) like fee_private.normalize_phone(q.digits_q) || '%'
       )
     )
   order by s.id
   limit (select lim from q)
 $$;
+
+-- One aggregate query even when the roster exceeds the Data API page limit.
+create function public.student_counts(p_institute_id uuid, p_batch_id uuid default null)
+returns table (active_count bigint, inactive_count bigint, student_limit integer, batch_capacity integer)
+language sql stable security invoker set search_path = '' as $$
+  select counts.active_count, counts.inactive_count,
+         p.student_limit::integer,b.capacity::integer
+  from public.institute_subscriptions t
+  join public.subscription_plans p on p.code=t.plan_code
+  left join public.batches b on b.institute_id=t.institute_id and b.id=p_batch_id
+  cross join lateral (
+    select count(*) filter (where s.active) active_count,
+           count(*) filter (where not s.active) inactive_count
+    from public.students s where s.institute_id=t.institute_id and (p_batch_id is null or s.batch_id=p_batch_id)
+  ) counts
+  where t.institute_id=p_institute_id and (p_batch_id is null or b.id is not null)
+$$;
+revoke all on function public.student_counts(uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function public.student_counts(uuid,uuid) to authenticated;
 
 create function public.get_student_profile(
   p_institute_id uuid,
@@ -1031,7 +1073,7 @@ create function public.get_student_profile(
 ) returns jsonb
 language sql stable security invoker set search_path = '' as $$
   select jsonb_build_object(
-    'student', to_jsonb(s),
+    'student', fee_private.student_details(s.institute_id,s.id),
     'batch', jsonb_build_object('id', b.id, 'name', b.name, 'status', b.status),
     'class', jsonb_build_object('id', c.id, 'name', c.name, 'status', c.status),
     'session', jsonb_build_object('id', ses.id, 'name', ses.name, 'kind', ses.kind, 'status', ses.status),
@@ -1058,7 +1100,7 @@ $$;
 -- 10. Lock down execution grants strictly to authenticated callers
 -- ---------------------------------------------------------------------------
 revoke all on function public.admit_student(uuid, text, uuid, text, text, text, date, text, text, text, text, text, boolean, text, text, text, date, text, text, text, text, boolean) from public, anon, authenticated, service_role;
-revoke all on function public.update_student_profile(uuid, text, uuid, bigint, text, text, text, date, text, text, text, text, boolean, text, text, text, date, text, text, text, text, text) from public, anon, authenticated, service_role;
+revoke all on function public.update_student_profile(uuid, text, uuid, bigint, text, text, text, date, text, text, text, text, boolean, text, text, text, date, text, text, text, text, text, text[]) from public, anon, authenticated, service_role;
 revoke all on function public.transfer_student_batch(uuid, text, uuid, uuid, date, text, bigint) from public, anon, authenticated, service_role;
 revoke all on function public.deactivate_student(uuid, text, uuid, date, text, text, bigint) from public, anon, authenticated, service_role;
 revoke all on function public.reactivate_student(uuid, text, uuid, uuid, date, text, bigint) from public, anon, authenticated, service_role;
@@ -1067,7 +1109,7 @@ revoke all on function public.search_students(uuid, boolean, uuid, uuid, text, u
 revoke all on function public.get_student_profile(uuid, uuid) from public, anon, authenticated, service_role;
 
 grant execute on function public.admit_student(uuid, text, uuid, text, text, text, date, text, text, text, text, text, boolean, text, text, text, date, text, text, text, text, boolean) to authenticated;
-grant execute on function public.update_student_profile(uuid, text, uuid, bigint, text, text, text, date, text, text, text, text, boolean, text, text, text, date, text, text, text, text, text) to authenticated;
+grant execute on function public.update_student_profile(uuid, text, uuid, bigint, text, text, text, date, text, text, text, text, boolean, text, text, text, date, text, text, text, text, text, text[]) to authenticated;
 grant execute on function public.transfer_student_batch(uuid, text, uuid, uuid, date, text, bigint) to authenticated;
 grant execute on function public.deactivate_student(uuid, text, uuid, date, text, text, bigint) to authenticated;
 grant execute on function public.reactivate_student(uuid, text, uuid, uuid, date, text, bigint) to authenticated;

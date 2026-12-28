@@ -9,18 +9,23 @@ legacy4 -1 -c 'set transaction read only' -f verification/preflight_04b1.sql >"$
 grep -q 'student_id_collisions' "$dir/preflight_04b1"
 echo "PASS read-only preflight_04b1.sql"
 
-fp4="select jsonb_agg(jsonb_build_object('id',id,'student_id',student_id,'name',name,'guardian_name',guardian_name,'mobile',mobile,'batch_id',batch_id,'admitted_on',admitted_on,'active',active) order by id) from public.students;"
+fp4="select jsonb_agg(t order by id) from (select id,institute_id,student_id,name,guardian_name,
+  mobile,batch_id,admitted_on,active,created_at,updated_at from public.students) t;
+  select jsonb_agg(n order by institute_id) from fee_private.student_numbers n;
+  select jsonb_agg(l order by id) from public.audit_logs l;
+  select jsonb_agg(t order by institute_id) from public.institute_subscriptions t;"
 before4=$(legacy4 -c "$fp4")
 
 # Forced migration failure after ALTER rolls back completely with unchanged student identities.
-legacy4 -c "create index students_dup_lookup on public.students(name)"
+legacy4 -c "create function public.student_counts(uuid,uuid) returns int language sql as 'select 1'"
 if legacy4 -1 -f "$migration_04b1" 2>"$dir/rejected_04b1"; then
   echo "Expected 04B.1 migration failure rollback test"; exit 1
 fi
-grep -Fqi 'students_dup_lookup' "$dir/rejected_04b1" || { cat "$dir/rejected_04b1"; exit 1; }
+grep -Fqi 'student_counts' "$dir/rejected_04b1" || { cat "$dir/rejected_04b1"; exit 1; }
 [[ $(legacy4 -c "$fp4") == "$before4" ]]
+[[ $(legacy4 -c "select has_column_privilege('authenticated','public.students','name','UPDATE')") == t ]]
 [[ $(legacy4 -c "select to_regclass('public.student_enrollment_events') is null") == t ]]
-legacy4 -c "drop index students_dup_lookup"
+legacy4 -c "drop function public.student_counts(uuid,uuid)"
 echo "PASS upgrade rollback: 20261228000600_student_lifecycle.sql"
 
 # Clean upgrade preserves all student values and creates honest baseline events (effective_date IS NULL).
