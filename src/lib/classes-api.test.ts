@@ -1,10 +1,15 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import {
+  MAX_OCCUPANCY_PAGES,
+  OCCUPANCY_PAGE_SIZE,
   countActiveStudentsByBatch,
   deriveSessionState,
+  fetchBatchStudentCount,
+  fetchClassesWorkspace,
   isTermWritable,
   mapClassesDbError,
+  parsePgCount,
   rpcCreateBatch,
   rpcCreateClass,
   rpcCreateSession,
@@ -311,6 +316,305 @@ describe("classes-api (Phase 05B.2 real database adapter)", () => {
       p_institute_id: instId,
       p_batch_id: batId,
       p_status: "archived",
+    });
+  });
+
+  it("parses bigint count values safely from numbers and strings", () => {
+    expect(parsePgCount(1250)).toBe(1250);
+    expect(parsePgCount("1250")).toBe(1250);
+    expect(parsePgCount(-3)).toBe(0);
+    expect(parsePgCount("invalid")).toBe(0);
+  });
+
+  it("loads occupancy above 1,000 students with student_counts and bounded keyset pagination", async () => {
+    const bat2 = "44444444-4444-4444-4444-444444444444";
+    const allStudents = Array.from({ length: 1250 }, (_, i) => ({
+      id: `00000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`,
+      batch_id: i < 700 ? batId : bat2,
+    }));
+    let studentQueries = 0;
+    let studentCountsCalls = 0;
+
+    const makeTableBuilder = (table: string) => {
+      let gtId: string | null = null;
+      const b = {
+        select: () => b,
+        eq: () => b,
+        order: () => b,
+        limit: () => b,
+        gt: (_col: string, val: string) => {
+          gtId = val;
+          return b;
+        },
+        abortSignal: () => b,
+        maybeSingle: () => {
+          const val = Promise.resolve({
+            data:
+              table === "institute_subscriptions"
+                ? {
+                    institute_id: instId,
+                    plan_code: "growth",
+                    billing_interval: "monthly",
+                    status: "active",
+                    starts_at: "2026-01-01T00:00:00Z",
+                    expires_at: "2027-01-01T00:00:00Z",
+                  }
+                : { student_limit: 1500 },
+            error: null,
+          });
+          return Object.assign(val, { throwOnError: () => val });
+        },
+        throwOnError: () => {
+          if (table === "students") {
+            studentQueries++;
+            const startIdx = gtId
+              ? allStudents.findIndex((s) => s.id === gtId) + 1
+              : 0;
+            const page = allStudents.slice(
+              startIdx,
+              startIdx + OCCUPANCY_PAGE_SIZE,
+            );
+            return Promise.resolve({ data: page, error: null });
+          }
+          return Promise.resolve({ data: [], error: null });
+        },
+      };
+      return b;
+    };
+
+    const db = {
+      from: (table: string) => makeTableBuilder(table),
+      rpc: (name: string) => {
+        if (name === "student_counts") studentCountsCalls++;
+        return {
+          abortSignal: () =>
+            Promise.resolve({
+              data: [
+                {
+                  active_count: "1250",
+                  inactive_count: "37",
+                  student_limit: 1500,
+                  batch_capacity: null,
+                },
+              ],
+              error: null,
+            }),
+        };
+      },
+    } as unknown as SupabaseClient;
+
+    const res = await fetchClassesWorkspace(
+      db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(studentCountsCalls).toBe(1);
+    expect(studentQueries).toBe(2);
+    expect(res.activeStudentTotal).toBe(1250);
+    expect(res.inactiveStudentTotal).toBe(37);
+    expect(res.studentLimit).toBe(1500);
+    expect(res.batchCountsComplete).toBe(true);
+    expect(res.countsSource).toBe("student_counts");
+    expect(res.activeByBatch).toEqual({ [batId]: 700, [bat2]: 550 });
+  });
+
+  it("bounds scan pages for huge institutes and marks per-batch counts incomplete", async () => {
+    let studentQueries = 0;
+    const makeTableBuilder = (table: string) => {
+      let pageIdx = 0;
+      let gtId: string | null = null;
+      const b = {
+        select: () => b,
+        eq: () => b,
+        order: () => b,
+        limit: () => b,
+        gt: (_col: string, val: string) => {
+          gtId = val;
+          pageIdx = Number(val.split("-").pop()) / OCCUPANCY_PAGE_SIZE;
+          return b;
+        },
+        abortSignal: () => b,
+        maybeSingle: () => {
+          const val = Promise.resolve({ data: null, error: null });
+          return Object.assign(val, { throwOnError: () => val });
+        },
+        throwOnError: () => {
+          if (table === "students") {
+            studentQueries++;
+            const base = gtId ? pageIdx * OCCUPANCY_PAGE_SIZE : 0;
+            const page = Array.from(
+              { length: OCCUPANCY_PAGE_SIZE },
+              (_, i) => ({
+                id: `00000000-0000-0000-0000-${String(base + i + 1).padStart(12, "0")}`,
+                batch_id: batId,
+              }),
+            );
+            return Promise.resolve({ data: page, error: null });
+          }
+          return Promise.resolve({ data: [], error: null });
+        },
+      };
+      return b;
+    };
+
+    const db = {
+      from: (table: string) => makeTableBuilder(table),
+      rpc: () => ({
+        abortSignal: () =>
+          Promise.resolve({
+            data: [
+              {
+                active_count: 15000,
+                inactive_count: 0,
+                student_limit: 20000,
+                batch_capacity: null,
+              },
+            ],
+            error: null,
+          }),
+      }),
+    } as unknown as SupabaseClient;
+
+    const res = await fetchClassesWorkspace(
+      db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(studentQueries).toBe(MAX_OCCUPANCY_PAGES);
+    expect(res.activeStudentTotal).toBe(15000);
+    expect(res.batchCountsComplete).toBe(false);
+    expect(res.countsSource).toBe("student_counts");
+  });
+
+  it("handles zero active students, unavailable student_counts, and pre-00600 fallback", async () => {
+    let studentQueries = 0;
+    const baseFrom = (table: string) => {
+      const b = {
+        select: () => b,
+        eq: () => b,
+        order: () => b,
+        limit: () => b,
+        gt: () => b,
+        abortSignal: () => b,
+        maybeSingle: () => {
+          const val = Promise.resolve({
+            data:
+              table === "subscription_plans"
+                ? { student_limit: 49 }
+                : {
+                    institute_id: instId,
+                    plan_code: "free",
+                    billing_interval: "free",
+                    status: "active",
+                    starts_at: "2026-01-01T00:00:00Z",
+                    expires_at: null,
+                  },
+            error: null,
+          });
+          return Object.assign(val, { throwOnError: () => val });
+        },
+        throwOnError: () => {
+          if (table === "students") studentQueries++;
+          return Promise.resolve({ data: [], error: null });
+        },
+      };
+      return b;
+    };
+
+    // 0 active students -> skips student scan completely
+    const zeroDb = {
+      from: baseFrom,
+      rpc: () => ({
+        abortSignal: () =>
+          Promise.resolve({
+            data: [
+              {
+                active_count: 0,
+                inactive_count: 4,
+                student_limit: 49,
+                batch_capacity: null,
+              },
+            ],
+            error: null,
+          }),
+      }),
+    } as unknown as SupabaseClient;
+    const zeroRes = await fetchClassesWorkspace(
+      zeroDb,
+      instId,
+      new AbortController().signal,
+    );
+    expect(studentQueries).toBe(0);
+    expect(zeroRes.batchCountsComplete).toBe(true);
+    expect(zeroRes.inactiveStudentTotal).toBe(4);
+
+    // 0 rows -> unavailable
+    const emptyDb = {
+      from: baseFrom,
+      rpc: () => ({
+        abortSignal: () => Promise.resolve({ data: [], error: null }),
+      }),
+    } as unknown as SupabaseClient;
+    const emptyRes = await fetchClassesWorkspace(
+      emptyDb,
+      instId,
+      new AbortController().signal,
+    );
+    expect(studentQueries).toBe(0);
+    expect(emptyRes.countsSource).toBe("unavailable");
+    expect(emptyRes.activeStudentTotal).toBeNull();
+    expect(emptyRes.batchCountsComplete).toBe(false);
+
+    // Missing student_counts (PGRST202) -> fallback to subscription_plans + bounded scan
+    const fallbackDb = {
+      from: baseFrom,
+      rpc: () => ({
+        abortSignal: () =>
+          Promise.resolve({
+            data: null,
+            error: {
+              code: "PGRST202",
+              message: "Could not find the function public.student_counts",
+            },
+          }),
+      }),
+    } as unknown as SupabaseClient;
+    const fallbackRes = await fetchClassesWorkspace(
+      fallbackDb,
+      instId,
+      new AbortController().signal,
+    );
+    expect(fallbackRes.countsSource).toBe("fallback");
+    expect(fallbackRes.studentLimit).toBe(49);
+    expect(fallbackRes.activeStudentTotal).toBe(0);
+    expect(fallbackRes.batchCountsComplete).toBe(true);
+
+    // Targeted single-batch student_counts lookup
+    const singleRpc = vi.fn().mockResolvedValue({
+      data: [
+        {
+          active_count: "18",
+          inactive_count: "2",
+          student_limit: 49,
+          batch_capacity: 20,
+        },
+      ],
+      error: null,
+    });
+    const batchRow = await fetchBatchStudentCount(
+      { rpc: singleRpc } as unknown as SupabaseClient,
+      instId,
+      batId,
+    );
+    expect(singleRpc).toHaveBeenCalledWith("student_counts", {
+      p_institute_id: instId,
+      p_batch_id: batId,
+    });
+    expect(batchRow).toEqual({
+      active_count: 18,
+      inactive_count: 2,
+      student_limit: 49,
+      batch_capacity: 20,
     });
   });
 });

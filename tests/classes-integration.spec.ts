@@ -32,11 +32,64 @@ async function setupMock(
     failNextLoad?: boolean;
     duplicateNextCreate?: boolean;
     rpcDelayMs?: number;
+    multiInstitute?: boolean;
+    largeRoster?: boolean;
+    specialBatches?: boolean;
   },
 ) {
   let seq = 100;
   const uid = (prefix: string) =>
     `${prefix}-0000-0000-0000-${String(seq++).padStart(12, "0")}`;
+
+  const largeActiveStudents: DbRow[] = opts?.largeRoster
+    ? Array.from({ length: 1250 }, (_, i) => ({
+        id: `40000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`,
+        institute_id: instA.id,
+        batch_id:
+          i < 500
+            ? "30000000-0000-0000-0000-000000000001"
+            : i < 950
+              ? "30000000-0000-0000-0000-000000000002"
+              : "30000000-0000-0000-0000-000000000003",
+        active: true,
+      }))
+    : [];
+  const largeInactiveStudents: DbRow[] = opts?.largeRoster
+    ? Array.from({ length: 35 }, (_, i) => ({
+        id: `50000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`,
+        institute_id: instA.id,
+        batch_id: "30000000-0000-0000-0000-000000000001",
+        active: false,
+      }))
+    : [];
+
+  const defaultStudents: DbRow[] = opts?.specialBatches
+    ? Array.from({ length: 20 }, (_, i) => ({
+        id: `40000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`,
+        institute_id: instA.id,
+        batch_id: "30000000-0000-0000-0000-000000000002", // Full batch: 20/20
+        active: true,
+      }))
+    : [
+        ...Array.from({ length: 12 }, (_, i) => ({
+          id: `40000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`,
+          institute_id: instA.id,
+          batch_id: "30000000-0000-0000-0000-000000000001",
+          active: true,
+        })),
+        ...Array.from({ length: 8 }, (_, i) => ({
+          id: `40000000-0000-0000-0000-${String(i + 101).padStart(12, "0")}`,
+          institute_id: instA.id,
+          batch_id: "30000000-0000-0000-0000-000000000002",
+          active: true,
+        })),
+        ...Array.from({ length: 5 }, (_, i) => ({
+          id: `40000000-0000-0000-0000-${String(i + 201).padStart(12, "0")}`,
+          institute_id: instA.id,
+          batch_id: "30000000-0000-0000-0000-000000000003",
+          active: true,
+        })),
+      ];
 
   const state = {
     role: opts?.role ?? "admin",
@@ -45,6 +98,10 @@ async function setupMock(
     failNextLoad: opts?.failNextLoad ?? false,
     duplicateNextCreate: opts?.duplicateNextCreate ?? false,
     rpcDelayMs: opts?.rpcDelayMs ?? 0,
+    delayFirstClassesMs: 0,
+    classesLoadSeq: 0,
+    studentCountsCalls: [] as DbRow[],
+    studentPageRequests: 0,
     rpcCalls: [] as { name: string; body: DbRow }[],
     sessions: (opts?.empty
       ? []
@@ -73,7 +130,7 @@ async function setupMock(
             created_at: "2026-05-01T00:00:00Z",
             updated_at: "2026-05-01T00:00:00Z",
           },
-          // Other institute's session with colliding name — must never leak.
+          // Other institute's session with colliding name — must never leak across tenants.
           {
             institute_id: instB.id,
             id: "19999999-0000-0000-0000-000000000099",
@@ -119,7 +176,7 @@ async function setupMock(
             id: "29999999-0000-0000-0000-000000000099",
             session_id: "19999999-0000-0000-0000-000000000099",
             name: "Secret Other Institute Class",
-            description: null,
+            description: "Sunrise exclusive class",
             monthly_fee_paise: 90000,
             status: "active",
             archived_at: null,
@@ -140,7 +197,7 @@ async function setupMock(
             days: ["Mon", "Wed", "Fri"],
             start_time: "07:00:00",
             end_time: "08:30:00",
-            capacity: 25,
+            capacity: opts?.largeRoster ? 600 : opts?.specialBatches ? 15 : 25,
             monthly_fee_paise: null,
             status: "active",
             archived_at: null,
@@ -157,7 +214,7 @@ async function setupMock(
             days: ["Tue", "Thu", "Sat"],
             start_time: "17:00:00",
             end_time: "18:30:00",
-            capacity: 20,
+            capacity: opts?.largeRoster ? 500 : 20,
             monthly_fee_paise: 170000,
             status: "active",
             archived_at: null,
@@ -176,33 +233,42 @@ async function setupMock(
             end_time: "08:00:00",
             capacity: null,
             monthly_fee_paise: null,
-            status: "active",
-            archived_at: null,
+            status: opts?.specialBatches ? "archived" : "active",
+            archived_at: opts?.specialBatches ? "2026-06-01T00:00:00Z" : null,
             created_at: "2026-05-02T00:00:00Z",
             updated_at: "2026-05-02T00:00:00Z",
+          },
+          {
+            institute_id: instB.id,
+            id: "39999999-0000-0000-0000-000000000099",
+            session_id: "19999999-0000-0000-0000-000000000099",
+            class_id: "29999999-0000-0000-0000-000000000099",
+            name: "Sunrise Batch",
+            is_default: true,
+            days: ["Mon", "Fri"],
+            start_time: "16:00:00",
+            end_time: "17:00:00",
+            capacity: 30,
+            monthly_fee_paise: null,
+            status: "active",
+            archived_at: null,
+            created_at: "2026-04-02T00:00:00Z",
+            updated_at: "2026-04-02T00:00:00Z",
           },
         ]) as DbRow[],
     students: (opts?.empty
       ? []
-      : [
-          ...Array.from({ length: 12 }, () => ({
-            institute_id: instA.id,
-            batch_id: "30000000-0000-0000-0000-000000000001",
-            active: true,
-          })),
-          ...Array.from({ length: 8 }, () => ({
-            institute_id: instA.id,
-            batch_id: "30000000-0000-0000-0000-000000000002",
-            active: true,
-          })),
-          ...Array.from({ length: 5 }, () => ({
-            institute_id: instA.id,
-            batch_id: "30000000-0000-0000-0000-000000000003",
-            active: true,
-          })),
-        ]) as DbRow[],
+      : opts?.largeRoster
+        ? [...largeActiveStudents, ...largeInactiveStudents]
+        : defaultStudents) as DbRow[],
     badFilterSeen: false,
   };
+
+  const allowedIds = new Set(
+    opts?.multiInstitute ? [instA.id, instB.id] : [instA.id],
+  );
+  const parseEqInst = (url: URL) =>
+    (url.searchParams.get("institute_id") ?? "").replace(/^eq\./, "");
 
   await page.route("**/*.supabase.co/**", async (route) => {
     const request = route.request();
@@ -233,28 +299,35 @@ async function setupMock(
     if (p === "/auth/v1/user") return send(user);
     if (p === "/auth/v1/logout") return send({});
     if (p === "/rest/v1/institute_memberships") {
-      return send([{ role: state.role, institute_id: instA.id }]);
+      const rows = opts?.multiInstitute
+        ? [
+            { role: state.role, institute_id: instA.id },
+            { role: state.role, institute_id: instB.id },
+          ]
+        : [{ role: state.role, institute_id: instA.id }];
+      return send(rows);
     }
     if (p === "/rest/v1/profiles") {
       return send([{ display_name: "Anika Shah" }]);
     }
     if (p === "/rest/v1/institutes") {
-      return send([instA]);
+      return send(opts?.multiInstitute ? [instA, instB] : [instA]);
     }
     if (p === "/rest/v1/institute_subscriptions") {
-      const sub = {
-        institute_id: instA.id,
-        plan_code: "free",
-        billing_interval: "free",
+      const eq = parseEqInst(url);
+      if (!allowedIds.has(eq)) state.badFilterSeen = true;
+      return send({
+        institute_id: eq || instA.id,
+        plan_code: opts?.largeRoster ? "growth" : "free",
+        billing_interval: opts?.largeRoster ? "monthly" : "free",
         status: state.subStatus === "suspended" ? "suspended" : "active",
         starts_at: "2026-01-01T00:00:00Z",
         expires_at:
           state.subStatus === "expired" ? "2026-02-01T00:00:00Z" : null,
-      };
-      return send(sub);
+      });
     }
     if (p === "/rest/v1/subscription_plans") {
-      return send({ student_limit: 49 });
+      return send({ student_limit: opts?.largeRoster ? 1500 : 49 });
     }
     if (p === "/rest/v1/academic_sessions") {
       if (state.missingMigration) {
@@ -269,11 +342,16 @@ async function setupMock(
       if (state.failNextLoad) {
         return send({ message: "Database temporarily unavailable" }, 500);
       }
-      const eq = url.searchParams.get("institute_id");
-      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
-      return send(state.sessions.filter((s) => s.institute_id === instA.id));
+      const eq = parseEqInst(url);
+      if (!allowedIds.has(eq)) state.badFilterSeen = true;
+      return send(state.sessions.filter((s) => s.institute_id === eq));
     }
     if (p === "/rest/v1/classes") {
+      state.classesLoadSeq++;
+      const thisSeq = state.classesLoadSeq;
+      if (thisSeq === 1 && state.delayFirstClassesMs > 0) {
+        await new Promise((r) => setTimeout(r, state.delayFirstClassesMs));
+      }
       if (state.missingMigration) {
         return send(
           {
@@ -283,23 +361,32 @@ async function setupMock(
           404,
         );
       }
-      const eq = url.searchParams.get("institute_id");
-      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
-      return send(state.classes.filter((c) => c.institute_id === instA.id));
+      const eq = parseEqInst(url);
+      if (!allowedIds.has(eq)) state.badFilterSeen = true;
+      return send(state.classes.filter((c) => c.institute_id === eq));
     }
     if (p === "/rest/v1/batches") {
-      const eq = url.searchParams.get("institute_id");
-      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
-      return send(state.batches.filter((b) => b.institute_id === instA.id));
+      const eq = parseEqInst(url);
+      if (!allowedIds.has(eq)) state.badFilterSeen = true;
+      return send(state.batches.filter((b) => b.institute_id === eq));
     }
     if (p === "/rest/v1/students") {
-      const eq = url.searchParams.get("institute_id");
-      if (eq !== "eq." + instA.id) state.badFilterSeen = true;
-      return send(
-        state.students
-          .filter((s) => s.institute_id === instA.id && s.active)
-          .map((s) => ({ batch_id: s.batch_id })),
+      state.studentPageRequests++;
+      const eq = parseEqInst(url);
+      if (!allowedIds.has(eq)) state.badFilterSeen = true;
+      const gtRaw = url.searchParams.get("id") ?? "";
+      const gtId = gtRaw.startsWith("gt.") ? gtRaw.slice(3) : "";
+      const limit = Math.min(
+        1000,
+        Number(url.searchParams.get("limit") ?? 1000) || 1000,
       );
+      const filtered = state.students
+        .filter((s) => s.institute_id === eq && s.active)
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+        .filter((s) => !gtId || String(s.id) > gtId)
+        .slice(0, limit)
+        .map((s) => ({ id: s.id, batch_id: s.batch_id }));
+      return send(filtered);
     }
 
     if (p.startsWith("/rest/v1/rpc/")) {
@@ -309,6 +396,30 @@ async function setupMock(
       const name = p.replace("/rest/v1/rpc/", "");
       const body = request.postDataJSON() as DbRow;
       state.rpcCalls.push({ name, body });
+
+      if (name === "student_counts") {
+        state.studentCountsCalls.push(body);
+        const instId = String(body.p_institute_id ?? "");
+        const batId = body.p_batch_id ? String(body.p_batch_id) : null;
+        if (!allowedIds.has(instId)) return send([]);
+        const pool = state.students.filter(
+          (s) => s.institute_id === instId && (!batId || s.batch_id === batId),
+        );
+        const active_count = pool.filter((s) => s.active).length;
+        const inactive_count = pool.filter((s) => !s.active).length;
+        const batch = batId
+          ? state.batches.find((b) => b.id === batId)
+          : undefined;
+        return send([
+          {
+            active_count,
+            inactive_count,
+            student_limit: opts?.largeRoster ? 1500 : 49,
+            batch_capacity: batch ? (batch.capacity ?? null) : null,
+          },
+        ]);
+      }
+
       if (state.missingMigration) {
         return send(
           { code: "PGRST202", message: "Could not find the function" },
@@ -440,7 +551,9 @@ async function loginAndOpenClasses(page: Page) {
     .getByRole("link", { name: "Classes" })
     .first()
     .click();
-  await expect(page.getByRole("heading", { name: "Classes" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Classes", exact: true }),
+  ).toBeVisible();
 }
 
 if (enabled) {
@@ -461,6 +574,8 @@ if (enabled) {
         () => document.documentElement.scrollWidth - innerWidth,
       ),
     ).toBe(0);
+    // 0 active students -> zero paginated student scan requests.
+    expect(state.studentPageRequests).toBe(0);
 
     if (
       process.env.CLASSES_SHOTS &&
@@ -486,20 +601,20 @@ if (enabled) {
     await expect(
       page.getByRole("heading", { name: "Your first class is ready" }),
     ).toBeVisible();
-    expect(state.rpcCalls.map((c) => c.name)).toEqual([
-      "create_session",
-      "create_class",
-    ]);
-    expect(state.rpcCalls[1].body.p_auto_create_batch).toBe(true);
-    expect(state.rpcCalls[1].body.p_monthly_fee_paise).toBe(140000);
+    expect(
+      state.rpcCalls
+        .filter((c) => c.name !== "student_counts")
+        .map((c) => c.name),
+    ).toEqual(["create_session", "create_class"]);
+    expect(
+      state.rpcCalls.find((c) => c.name === "create_class")?.body
+        .p_auto_create_batch,
+    ).toBe(true);
+    expect(
+      state.rpcCalls.find((c) => c.name === "create_class")?.body
+        .p_monthly_fee_paise,
+    ).toBe(140000);
     expect(state.badFilterSeen).toBe(false);
-
-    if (process.env.CLASSES_SHOTS && viewport!.width === 1440) {
-      await page.screenshot({
-        path: `${process.env.CLASSES_SHOTS}/setup-done-1440.png`,
-        fullPage: true,
-      });
-    }
 
     await page.getByRole("button", { name: "Open Classes workspace" }).click();
     await expect(
@@ -608,6 +723,81 @@ if (enabled) {
       page.locator(".ci-batch-row").getByText("Weekend Doubt", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText("Admissions closed")).toBeVisible();
+  });
+
+  test("handles >1,000 students accurately with student_counts and bounded pagination", async ({
+    page,
+  }) => {
+    const state = await setupMock(page, { largeRoster: true });
+    await loginAndOpenClasses(page);
+
+    await expect(page.getByText("1250 / 1500")).toBeVisible();
+    await expect(
+      page.getByText(/250 plan places left · 35 inactive/),
+    ).toBeVisible();
+    await expect(page.getByText("500/600 seats (100 left)")).toBeVisible();
+    await expect(page.getByText("450/500 seats (50 left)")).toBeVisible();
+    await expect(page.getByText("300 enrolled · Unlimited")).toBeVisible();
+    // Single institute-wide aggregate RPC + 2 bounded keyset pages (no N+1 per batch).
+    expect(state.studentCountsCalls.length).toBe(1);
+    expect(state.studentPageRequests).toBe(2);
+  });
+
+  test("shows empty, full, and archived batch states accurately", async ({
+    page,
+  }) => {
+    await setupMock(page, { specialBatches: true });
+    await loginAndOpenClasses(page);
+
+    await expect(page.getByText("0/15 seats (15 left)")).toBeVisible();
+    await expect(page.getByText("20/20 seats (0 left)")).toBeVisible();
+    await expect(page.getByText("Full", { exact: true })).toBeVisible();
+    await expect(page.getByText("Main batch")).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "Archived" }).click();
+    await expect(page.getByText("Main batch")).toBeVisible();
+    await expect(page.getByText("Admissions closed")).toBeVisible();
+  });
+
+  test("switches institutes cleanly and drops stale in-flight responses", async ({
+    page,
+  }) => {
+    const state = await setupMock(page, { multiInstitute: true });
+    // Delay the very first classes response for Institute A (simulates slow network).
+    state.delayFirstClassesMs = 800;
+    await page.goto("/login/");
+    await page.getByLabel("Email address").fill(user.email);
+    await page.getByLabel("Password", { exact: true }).fill("fixture-only");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Dashboard" }),
+    ).toBeVisible();
+    await page
+      .locator("aside nav, .mobile nav")
+      .getByRole("link", { name: "Classes" })
+      .first()
+      .click();
+
+    // While Institute A's classes request is still in flight, switch immediately to Institute B.
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await page.getByLabel("Institute").selectOption({ label: instB.name });
+    state.delayFirstClassesMs = 0;
+    await page
+      .locator("aside nav, .mobile nav")
+      .getByRole("link", { name: "Classes" })
+      .first()
+      .click();
+
+    // Wait past Institute A's delayed response and confirm B stays cleanly displayed.
+    await page.waitForTimeout(950);
+    await expect(
+      page.getByRole("heading", { name: "Secret Other Institute Class" }),
+    ).toBeVisible();
+    await expect(page.getByText("Sunrise Batch")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Class 10 Maths" }),
+    ).toHaveCount(0);
+    expect(state.badFilterSeen).toBe(false);
   });
 
   test("accountant and expired subscription remain read-only", async ({

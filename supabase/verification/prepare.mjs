@@ -45,6 +45,9 @@ const tag = "MFD-" + run;
 save(
   "setup.sql",
   `${header}
+  if to_regclass('public.student_enrollment_events') is not null then
+    raise exception 'This direct-write rehearsal requires 00500. Stop before creating fixtures on 00600.';
+  end if;
   insert into public.institutes(id,name) values (a,'${tag}-A'),(b,'${tag}-B');
   insert into public.institute_subscriptions(institute_id,plan_code,billing_interval,expires_at)
     values (a,'starter','monthly',now()+interval '1 month'),(b,'free','free',null);

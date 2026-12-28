@@ -22,6 +22,7 @@ import {
 import { browserClient } from "@/lib/supabase";
 import {
   deriveSessionState,
+  fetchBatchStudentCount,
   fetchClassesWorkspace,
   formatDbTime,
   isTermWritable,
@@ -134,6 +135,7 @@ export default function RealClassesWorkspace({
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
   const toastTimer = useRef<number | null>(null);
   const today = useMemo(() => todayInKolkata(), []);
 
@@ -165,6 +167,7 @@ export default function RealClassesWorkspace({
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      const reqId = ++requestIdRef.current;
 
       if (!opts?.initial) {
         if (opts?.silent) setRefreshing(true);
@@ -174,7 +177,9 @@ export default function RealClassesWorkspace({
       }
 
       const slowTimer = window.setTimeout(() => {
-        if (!ctrl.signal.aborted) setSlow(true);
+        if (!ctrl.signal.aborted && requestIdRef.current === reqId) {
+          setSlow(true);
+        }
       }, 4000);
 
       try {
@@ -183,7 +188,7 @@ export default function RealClassesWorkspace({
           institute.id,
           ctrl.signal,
         );
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || requestIdRef.current !== reqId) return;
         setData(result);
         setSessionFilter((prev) =>
           prev === "all" || result.sessions.some((s) => s.id === prev)
@@ -191,11 +196,11 @@ export default function RealClassesWorkspace({
             : "all",
         );
       } catch (err) {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || requestIdRef.current !== reqId) return;
         setLoadError(mapClassesDbError(err));
       } finally {
         window.clearTimeout(slowTimer);
-        if (!ctrl.signal.aborted) {
+        if (!ctrl.signal.aborted && requestIdRef.current === reqId) {
           setLoading(false);
           setRefreshing(false);
           setSlow(false);
@@ -221,13 +226,14 @@ export default function RealClassesWorkspace({
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const reqId = ++requestIdRef.current;
     const slowTimer = window.setTimeout(() => {
-      if (!ctrl.signal.aborted) setSlow(true);
+      if (!ctrl.signal.aborted && requestIdRef.current === reqId) setSlow(true);
     }, 4000);
 
     fetchClassesWorkspace(db, institute.id, ctrl.signal)
       .then((result) => {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || requestIdRef.current !== reqId) return;
         setData(result);
         setSessionFilter((prev) =>
           prev === "all" || result.sessions.some((s) => s.id === prev)
@@ -236,12 +242,12 @@ export default function RealClassesWorkspace({
         );
       })
       .catch((err) => {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || requestIdRef.current !== reqId) return;
         setLoadError(mapClassesDbError(err));
       })
       .finally(() => {
         window.clearTimeout(slowTimer);
-        if (!ctrl.signal.aborted) {
+        if (!ctrl.signal.aborted && requestIdRef.current === reqId) {
           setLoading(false);
           setRefreshing(false);
           setSlow(false);
@@ -461,9 +467,9 @@ export default function RealClassesWorkspace({
           <div className="ci-banner ci-banner--info">
             <Info size={17} />
             <span>
-              Next, add more classes or batch timings anytime. Live student
-              admissions into these batches will connect in Phase 04B.2 once the
-              student lifecycle database update is reviewed and released.
+              Next, add more classes or batch timings anytime. Student
+              admissions and transfers are managed in the Students workspace
+              once enabled.
             </span>
           </div>
           <div className="ci-actions" style={{ justifyContent: "center" }}>
@@ -659,14 +665,20 @@ export default function RealClassesWorkspace({
         <div className="panel ci-stat">
           <small>Active students</small>
           <strong>
-            {data.studentLimit !== null
-              ? `${data.activeStudentTotal} / ${data.studentLimit}`
-              : data.activeStudentTotal}
+            {data.activeStudentTotal === null
+              ? "—"
+              : data.studentLimit !== null
+                ? `${data.activeStudentTotal} / ${data.studentLimit}`
+                : data.activeStudentTotal}
           </strong>
           <span>
-            {data.studentLimit !== null
-              ? `${Math.max(0, data.studentLimit - data.activeStudentTotal)} plan places left`
-              : "Active enrolled"}
+            {data.activeStudentTotal === null
+              ? "Count unavailable"
+              : data.studentLimit !== null
+                ? `${Math.max(0, data.studentLimit - data.activeStudentTotal)} plan places left${data.inactiveStudentTotal ? ` · ${data.inactiveStudentTotal} inactive` : ""}`
+                : data.inactiveStudentTotal
+                  ? `Active enrolled · ${data.inactiveStudentTotal} inactive`
+                  : "Active enrolled"}
           </span>
         </div>
         <div className="panel ci-stat">
@@ -683,11 +695,13 @@ export default function RealClassesWorkspace({
           <small>Active batches</small>
           <strong>{stats.activeBatches}</strong>
           <span>
-            {stats.limitedSeatsTotal > 0
-              ? `${stats.limitedSeatsUsed}/${stats.limitedSeatsTotal} capped seats${stats.hasUnlimitedBatch ? " + unlimited" : ""}`
-              : stats.hasUnlimitedBatch
-                ? "Unlimited seating"
-                : "No seats configured"}
+            {!data.batchCountsComplete && stats.limitedSeatsTotal > 0
+              ? `${stats.limitedSeatsTotal} capped seats (live check on edit)`
+              : stats.limitedSeatsTotal > 0
+                ? `${stats.limitedSeatsUsed}/${stats.limitedSeatsTotal} capped seats${stats.hasUnlimitedBatch ? " + unlimited" : ""}`
+                : stats.hasUnlimitedBatch
+                  ? "Unlimited seating"
+                  : "No seats configured"}
           </span>
         </div>
       </div>
@@ -797,8 +811,8 @@ export default function RealClassesWorkspace({
 
       <p style={{ margin: 0, fontSize: 12, color: "#64748b" }}>
         Fee defaults shown below are reference previews only and never generate
-        invoices. Real student admissions and transfers will connect in Phase
-        04B.2.
+        invoices. Manage individual admissions and transfers in the Students
+        workspace once enabled.
       </p>
 
       {filteredClasses.length === 0 ? (
@@ -899,8 +913,9 @@ export default function RealClassesWorkspace({
                           size={13}
                           style={{ display: "inline", verticalAlign: "-2px" }}
                         />{" "}
-                        {classActiveStudents} active student
-                        {classActiveStudents === 1 ? "" : "s"}
+                        {data.batchCountsComplete
+                          ? `${classActiveStudents} active student${classActiveStudents === 1 ? "" : "s"}`
+                          : "Live count per batch"}
                       </span>
                       <span>
                         {clsBatches.length} batch
@@ -972,11 +987,19 @@ export default function RealClassesWorkspace({
                 ) : (
                   <div className="ci-batch-grid">
                     {clsBatches.map((batch) => {
-                      const enrolled = data.activeByBatch[batch.id] ?? 0;
+                      const hasCount = data.batchCountsComplete;
+                      const enrolled = hasCount
+                        ? (data.activeByBatch[batch.id] ?? 0)
+                        : null;
                       const isOpen =
                         batch.status === "active" &&
                         cls.status === "active" &&
                         sState === "active";
+                      const isFull =
+                        isOpen &&
+                        enrolled !== null &&
+                        batch.capacity !== null &&
+                        enrolled >= batch.capacity;
                       const effectiveFee =
                         batch.monthly_fee_paise ?? cls.monthly_fee_paise;
                       const schedule = formatBatchSchedule({
@@ -985,7 +1008,7 @@ export default function RealClassesWorkspace({
                         end_time: formatDbTime(batch.end_time) || undefined,
                       });
                       const seatsLeft =
-                        batch.capacity !== null
+                        enrolled !== null && batch.capacity !== null
                           ? Math.max(0, batch.capacity - enrolled)
                           : null;
                       return (
@@ -1010,6 +1033,11 @@ export default function RealClassesWorkspace({
                               {batch.is_default && (
                                 <span className="ci-badge ci-badge--info">
                                   Default
+                                </span>
+                              )}
+                              {isFull && (
+                                <span className="ci-badge ci-badge--warn">
+                                  Full
                                 </span>
                               )}
                               {!isOpen && (
@@ -1062,9 +1090,13 @@ export default function RealClassesWorkspace({
                           <div className="ci-batch-meta">
                             <span>{schedule}</span>
                             <span>
-                              {batch.capacity !== null
-                                ? `${enrolled}/${batch.capacity} seats (${seatsLeft} left)`
-                                : `${enrolled} enrolled · Unlimited`}
+                              {enrolled === null
+                                ? batch.capacity !== null
+                                  ? `Seat limit: ${batch.capacity}`
+                                  : "Unlimited seats"
+                                : batch.capacity !== null
+                                  ? `${enrolled}/${batch.capacity} seats (${seatsLeft} left)`
+                                  : `${enrolled} enrolled · Unlimited`}
                             </span>
                             <span>
                               {effectiveFee !== null
@@ -1123,9 +1155,9 @@ export default function RealClassesWorkspace({
           instituteId={institute.id}
           state={batchModal}
           enrolledCount={
-            batchModal.mode === "edit"
+            batchModal.mode === "edit" && data.batchCountsComplete
               ? (data.activeByBatch[batchModal.batch.id] ?? 0)
-              : 0
+              : null
           }
           onClose={() => setBatchModal(null)}
           onSaved={async (saved) => {
@@ -2048,11 +2080,14 @@ function BatchModal({
 }: {
   instituteId: string;
   state: BatchModalState;
-  enrolledCount: number;
+  enrolledCount: number | null;
   onClose: () => void;
   onSaved: (b: DbBatch) => Promise<void>;
 }) {
   const initial = state.mode === "edit" ? state.batch : null;
+  const [liveEnrolled, setLiveEnrolled] = useState<number | null>(
+    state.mode === "edit" ? enrolledCount : 0,
+  );
   const [name, setName] = useState(initial?.name ?? "");
   const [isDefault, setIsDefault] = useState(initial?.is_default ?? false);
   const [days, setDays] = useState<Weekday[]>(initial?.days ?? []);
@@ -2076,6 +2111,22 @@ function BatchModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+
+  // When workspace occupancy scan was bounded/unavailable, fetch this single batch count on demand.
+  useEffect(() => {
+    if (state.mode !== "edit" || enrolledCount !== null) return;
+    const db = browserClient();
+    if (!db) return;
+    const ctrl = new AbortController();
+    fetchBatchStudentCount(db, instituteId, state.batch.id, ctrl.signal)
+      .then((row) => {
+        if (!ctrl.signal.aborted && row) setLiveEnrolled(row.active_count);
+      })
+      .catch(() => {
+        // Server RPC remains authoritative if on-demand lookup fails.
+      });
+    return () => ctrl.abort();
+  }, [enrolledCount, instituteId, state]);
 
   const toggleDay = (d: Weekday) =>
     setDays((prev) =>
@@ -2125,9 +2176,13 @@ function BatchModal({
         return;
       }
       capVal = Number(capacity.trim());
-      if (state.mode === "edit" && capVal < enrolledCount) {
+      if (
+        state.mode === "edit" &&
+        liveEnrolled !== null &&
+        capVal < liveEnrolled
+      ) {
         setError(
-          `Capacity cannot be less than ${enrolledCount} currently active students.`,
+          `Capacity cannot be less than ${liveEnrolled} currently active students.`,
         );
         return;
       }

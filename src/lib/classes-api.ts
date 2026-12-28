@@ -5,6 +5,43 @@ import type { Weekday } from "./classes-types";
 export const classesEnabled =
   process.env.NEXT_PUBLIC_CLASSES_ENABLED === "true";
 
+// Bounded keyset pagination for per-batch occupancy (prevents N+1 per-batch requests
+// and avoids silent PostgREST 1,000-row truncation).
+export const OCCUPANCY_PAGE_SIZE = 1000;
+export const MAX_OCCUPANCY_PAGES = 10;
+
+export type StudentCountsRow = {
+  active_count: number;
+  inactive_count: number;
+  student_limit: number | null;
+  batch_capacity: number | null;
+};
+
+export type CountsSource = "student_counts" | "fallback" | "unavailable";
+
+export function parsePgCount(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.max(0, Math.trunc(value));
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const n = Number(value.trim());
+    if (Number.isSafeInteger(n)) return n;
+  }
+  return 0;
+}
+
+export function isMissingFunctionError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = typeof e.code === "string" ? e.code : "";
+  const msg = typeof e.message === "string" ? e.message.toLowerCase() : "";
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    msg.includes("could not find the function")
+  );
+}
+
 export type DbSession = {
   institute_id: string;
   id: string;
@@ -63,10 +100,14 @@ export type ClassesWorkspaceData = {
   sessions: DbSession[];
   classes: DbClass[];
   batches: DbBatch[];
-  // Active student count per batch_id (read via permitted SELECT RLS — no PR #15 RPCs).
+  // Active student count per batch_id (keyset-paginated read of id,batch_id — no N+1 per batch).
   activeByBatch: Record<string, number>;
-  activeStudentTotal: number;
+  activeStudentTotal: number | null;
+  inactiveStudentTotal: number | null;
   studentLimit: number | null;
+  // False if student_counts returned no row or bounded scan stopped before reaching total.
+  batchCountsComplete: boolean;
+  countsSource: CountsSource;
 };
 
 export type ClassesErrorKind =
@@ -263,12 +304,90 @@ export function formatDbTime(t: string | null): string {
   return t.slice(0, 5); // "HH:MM:SS" -> "HH:MM"
 }
 
+export async function fetchBatchStudentCount(
+  db: SupabaseClient,
+  instituteId: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<StudentCountsRow | null> {
+  const query = db.rpc("student_counts", {
+    p_institute_id: instituteId,
+    p_batch_id: batchId,
+  });
+  const { data, error } = signal
+    ? await query.abortSignal(signal)
+    : await query;
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row !== "object") return null;
+  const r = row as Record<string, unknown>;
+  return {
+    active_count: parsePgCount(r.active_count),
+    inactive_count: parsePgCount(r.inactive_count),
+    student_limit: typeof r.student_limit === "number" ? r.student_limit : null,
+    batch_capacity:
+      typeof r.batch_capacity === "number" ? r.batch_capacity : null,
+  };
+}
+
+async function scanActiveStudentsByBatch(
+  db: SupabaseClient,
+  instituteId: string,
+  expectedActiveTotal: number | null,
+  signal: AbortSignal,
+): Promise<{
+  activeByBatch: Record<string, number>;
+  rowsSeen: number;
+  complete: boolean;
+}> {
+  const activeByBatch: Record<string, number> = {};
+  let rowsSeen = 0;
+  let lastId: string | null = null;
+  let reachedEnd = false;
+
+  for (let page = 0; page < MAX_OCCUPANCY_PAGES; page++) {
+    let q = db
+      .from("students")
+      .select("id,batch_id")
+      .eq("institute_id", instituteId)
+      .eq("active", true)
+      .order("id", { ascending: true })
+      .limit(OCCUPANCY_PAGE_SIZE);
+    if (lastId) q = q.gt("id", lastId);
+    const res = await q.abortSignal(signal).throwOnError();
+    const rows = (res.data ?? []) as { id?: string; batch_id: string }[];
+    if (rows.length === 0) {
+      reachedEnd = true;
+      break;
+    }
+    for (const row of rows) {
+      activeByBatch[row.batch_id] = (activeByBatch[row.batch_id] ?? 0) + 1;
+    }
+    rowsSeen += rows.length;
+
+    if (expectedActiveTotal !== null && rowsSeen >= expectedActiveTotal) {
+      reachedEnd = true;
+      break;
+    }
+    const nextCursor = rows[rows.length - 1]?.id;
+    // If rows don't carry id (older fixture) or page was strictly below expected page size
+    // in fallback mode (no authoritative total), stop safely.
+    if (!nextCursor || nextCursor === lastId) {
+      reachedEnd = rows.length < OCCUPANCY_PAGE_SIZE;
+      break;
+    }
+    lastId = nextCursor;
+  }
+
+  return { activeByBatch, rowsSeen, complete: reachedEnd };
+}
+
 export async function fetchClassesWorkspace(
   db: SupabaseClient,
   instituteId: string,
   signal: AbortSignal,
 ): Promise<ClassesWorkspaceData> {
-  const [subRes, sesRes, clsRes, batRes, stuRes] = await Promise.all([
+  const [subRes, sesRes, clsRes, batRes, countsRes] = await Promise.all([
     db
       .from("institute_subscriptions")
       .select(
@@ -307,37 +426,85 @@ export async function fetchClassesWorkspace(
       .abortSignal(signal)
       .throwOnError(),
     db
-      .from("students")
-      .select("batch_id")
-      .eq("institute_id", instituteId)
-      .eq("active", true)
-      .abortSignal(signal)
-      .throwOnError(),
+      .rpc("student_counts", { p_institute_id: instituteId })
+      .abortSignal(signal),
   ]);
 
   const subscription = (subRes.data as DbSubscriptionTerm | null) ?? null;
+
+  let activeStudentTotal: number | null = null;
+  let inactiveStudentTotal: number | null = null;
   let studentLimit: number | null = null;
-  if (subscription?.plan_code) {
-    const planRes = await db
-      .from("subscription_plans")
-      .select("student_limit")
-      .eq("code", subscription.plan_code)
-      .abortSignal(signal)
-      .maybeSingle();
-    if (planRes.data && typeof planRes.data.student_limit === "number") {
-      studentLimit = planRes.data.student_limit;
+  let countsSource: CountsSource = "student_counts";
+
+  if (countsRes.error) {
+    if (isMissingFunctionError(countsRes.error)) {
+      // Pre-00600 environment (only 00500 applied): read plan limit separately.
+      countsSource = "fallback";
+      if (subscription?.plan_code) {
+        const planRes = await db
+          .from("subscription_plans")
+          .select("student_limit")
+          .eq("code", subscription.plan_code)
+          .abortSignal(signal)
+          .maybeSingle();
+        if (planRes.data && typeof planRes.data.student_limit === "number") {
+          studentLimit = planRes.data.student_limit;
+        }
+      }
+    } else {
+      throw countsRes.error;
+    }
+  } else {
+    const raw = Array.isArray(countsRes.data)
+      ? countsRes.data[0]
+      : countsRes.data;
+    if (!raw || typeof raw !== "object") {
+      // Per docs/student-rpc.md: no row means unavailable (e.g. suspended/foreign/no term).
+      countsSource = "unavailable";
+    } else {
+      const r = raw as Record<string, unknown>;
+      activeStudentTotal = parsePgCount(r.active_count);
+      inactiveStudentTotal = parsePgCount(r.inactive_count);
+      studentLimit =
+        typeof r.student_limit === "number" ? r.student_limit : null;
     }
   }
 
-  const studentRows = (stuRes.data ?? []) as { batch_id: string }[];
+  let activeByBatch: Record<string, number> = {};
+  let batchCountsComplete = false;
+
+  if (countsSource === "unavailable") {
+    activeByBatch = {};
+    batchCountsComplete = false;
+  } else if (countsSource === "student_counts" && activeStudentTotal === 0) {
+    activeByBatch = {};
+    batchCountsComplete = true;
+  } else {
+    const scan = await scanActiveStudentsByBatch(
+      db,
+      instituteId,
+      countsSource === "student_counts" ? activeStudentTotal : null,
+      signal,
+    );
+    activeByBatch = scan.activeByBatch;
+    batchCountsComplete = scan.complete;
+    if (countsSource === "fallback") {
+      activeStudentTotal = scan.rowsSeen;
+    }
+  }
+
   return {
     subscription,
     sessions: (sesRes.data ?? []) as DbSession[],
     classes: (clsRes.data ?? []) as DbClass[],
     batches: (batRes.data ?? []) as DbBatch[],
-    activeByBatch: countActiveStudentsByBatch(studentRows),
-    activeStudentTotal: studentRows.length,
+    activeByBatch,
+    activeStudentTotal,
+    inactiveStudentTotal,
     studentLimit,
+    batchCountsComplete,
+    countsSource,
   };
 }
 
