@@ -56,6 +56,7 @@ import {
   daysInMonth,
   canReversePayment,
   deriveStudentAccount,
+  recordLateFeeWaiver,
   formatMonthLabel,
   hasOverlappingConcession,
   isDuplicatePaymentSubmission,
@@ -1242,22 +1243,34 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
 
   const waiveLateFee = useCallback(
     (chargeId: string, amountPaise: number, reason: string): boolean => {
-      if (role !== "admin" || !reason.trim() || amountPaise <= 0) return false;
+      const charge = charges.find((c) => c.id === chargeId);
+      if (!charge) return false;
+      const line = deriveStudentAccount(
+        charge.studentId,
+        charges,
+        payments,
+        refunds,
+        todayInKolkata(),
+        lateFeePolicy,
+      ).charges.find((c) => c.id === chargeId);
+      if (!line) return false;
+      const lateFeeWaivers = recordLateFeeWaiver(line, role, {
+        id: crypto.randomUUID(),
+        chargeId,
+        amountPaise,
+        reason,
+        waivedBy: PROTOTYPE_INSTITUTE.userName,
+        createdAt: new Date().toISOString(),
+        assessedLatePaise: line.lateFeeGrossPaise,
+      });
+      if (!lateFeeWaivers) return false;
       setCharges((prev) =>
-        prev.map((c) =>
-          c.id === chargeId
-            ? {
-                ...c,
-                lateFeeWaivedPaise:
-                  c.lateFeeWaivedPaise + Math.trunc(amountPaise),
-              }
-            : c,
-        ),
+        prev.map((c) => (c === charge ? { ...c, lateFeeWaivers } : c)),
       );
-      showToast(`Waived late fee — ${reason.trim()}.`);
+      showToast("Late fee waiver recorded.");
       return true;
     },
-    [role, showToast],
+    [role, charges, payments, refunds, lateFeePolicy, showToast],
   );
 
   const addCustomCharge = useCallback(
@@ -1289,7 +1302,6 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         originalPaise: Math.trunc(input.amountPaise),
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
         isFuture: input.isFuture,
       };
       setCharges((prev) => [...prev, chg]);
@@ -1337,7 +1349,6 @@ export function PrototypeProvider({ children }: { children: ReactNode }) {
         originalPaise: amountPaise,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
         isFuture: periodMonth > todayYM,
       };
       const line = concessions.reduce(

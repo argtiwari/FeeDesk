@@ -85,9 +85,10 @@
 
 ## Phase 06A — Fee management preview
 
-- Draft PR #14 shares the in-memory student and batch store. The development routes are `/prototype/fees/`, `/prototype/collect/`, `/prototype/pending/` and `/prototype/receipts/`. Refresh resets the fictional ledger. No real transactions or database writes.
+- PR #14 shares the in-memory student and batch store. The development routes are `/prototype/fees/`, `/prototype/collect/`, `/prototype/pending/` and `/prototype/receipts/`. Refresh resets the fictional ledger. No real transactions or database writes.
 - Run `node scripts/check-fees.mjs` and `node scripts/check-prototypes.mjs` against the development server on port 4312 with Playwright Chromium installed. The fee test fixes the browser clock to December 2026 to match the examples.
 - Current outstanding excludes upcoming periods. Gross collections exclude cancellations and credit applications. Refunds are separate. Credit applied plus fresh funds must equal fee allocations plus new credit.
-- Preview assumptions for review: only fully funded, previously unpaid future tuition months qualify for the configured advance discount. Round the combined amount once in paise. Excess funds become visible credit. A positive late fee is fixed on the first payment that includes it. Active receipt allocations carry both adjustments so cancellation can restore dues.
+- Only fully funded, previously unpaid future tuition months qualify for the configured advance discount. Round the combined amount once in paise. Excess funds become visible credit. A positive late fee is fixed on the first payment that includes it. Active receipt allocations carry both adjustments so cancellation can restore dues.
 - Prospective tuition uses the latest applicable student, batch or class rate on the due date. Existing charges stay unchanged. Parent statements omit private adjustment reasons.
-- Before backend integration, confirm these rules and define posting dates for historical adjustments. Persistent idempotency, concurrent transactions and authorization require separate backend work.
+- Admin can waive unpaid late fees with a reason. The statement keeps the assessment and dated waiver separate. Reprints preserve the balance at payment.
+- Before backend integration, define posting dates for historical adjustments. Persistent idempotency, concurrent transactions and authorization require separate backend work.

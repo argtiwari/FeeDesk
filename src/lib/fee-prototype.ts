@@ -269,7 +269,6 @@ export function createInitialFeeSeed(
       originalPaise: baseFee,
       discountPaise: disc,
       waiverPaise: 0,
-      lateFeeWaivedPaise: 0,
       discountNote: isMerit ? "Merit player concession" : undefined,
     };
     // Give a few unpaid students a late-month Dec due date so "Current due" and "Overdue" are clearly distinct!
@@ -285,7 +284,6 @@ export function createInitialFeeSeed(
       originalPaise: baseFee,
       discountPaise: disc,
       waiverPaise: 0,
-      lateFeeWaivedPaise: 0,
       discountNote: isMerit ? "Merit player concession" : undefined,
     };
     const jan: FeeCharge = {
@@ -299,7 +297,6 @@ export function createInitialFeeSeed(
       originalPaise: baseFee,
       discountPaise: disc,
       waiverPaise: 0,
-      lateFeeWaivedPaise: 0,
       discountNote: isMerit ? "Merit player concession" : undefined,
       isFuture: true,
     };
@@ -335,7 +332,6 @@ export function createInitialFeeSeed(
         originalPaise: baseFee,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       });
     }
 
@@ -352,7 +348,6 @@ export function createInitialFeeSeed(
         originalPaise: 120000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       });
     }
 

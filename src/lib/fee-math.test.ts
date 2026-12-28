@@ -18,6 +18,7 @@ import {
   computeRoundedPercentages,
   daysInMonth,
   deriveStudentAccount,
+  recordLateFeeWaiver,
   findRecentDuplicatePayment,
   formatISTDate,
   formatMoneyINR,
@@ -138,7 +139,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 100000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
       {
         id: "c-feb",
@@ -151,7 +151,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 100000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
     ];
     const janPay: PaymentRecord = {
@@ -220,7 +219,6 @@ describe("fee-math (integer paise engine)", () => {
           originalPaise: 50000,
           discountPaise: 0,
           waiverPaise: 0,
-          lateFeeWaivedPaise: 0,
           paidPaise: 0,
           lateFeeGrossPaise: 0,
           lateFeeNetPaise: 0,
@@ -259,7 +257,6 @@ describe("fee-math (integer paise engine)", () => {
           originalPaise: 50000,
           discountPaise: 0,
           waiverPaise: 0,
-          lateFeeWaivedPaise: 0,
           paidPaise: 0,
           lateFeeGrossPaise: 0,
           lateFeeNetPaise: 0,
@@ -383,7 +380,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 100000,
         discountPaise: 10000,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
       {
         id: "c2",
@@ -396,7 +392,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 100000,
         discountPaise: 0,
         waiverPaise: 20000,
-        lateFeeWaivedPaise: 0,
       },
     ];
     const payments: PaymentRecord[] = [
@@ -492,7 +487,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 400000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
       {
         id: "jan",
@@ -505,7 +499,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 400000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
         isFuture: true,
       },
     ];
@@ -673,7 +666,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 0,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
       {
         id: "c-dec",
@@ -686,7 +678,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 100000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
     ];
     const p1: PaymentRecord = {
@@ -835,7 +826,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 300000,
         discountPaise: 0,
         waiverPaise: 300000,
-        lateFeeWaivedPaise: 0,
         waiverNote: "Medical leave — sensitive injury detail",
       },
     ];
@@ -884,7 +874,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 100000,
         discountPaise: 60000,
         waiverPaise: 70000, // combined exceeds original!
-        lateFeeWaivedPaise: 0,
       },
       {
         id: "c-curr",
@@ -897,7 +886,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 50000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
     ];
     const dash = computeFeeDashboardTotals(
@@ -938,7 +926,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 300000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       });
       // First 22 months fully paid; month 23 (Nov 2026) overdue; month 24 (Dec 2026) paid; Jan 2027 upcoming
       if (i < 22 || i === 23) {
@@ -984,7 +971,6 @@ describe("fee-math (integer paise engine)", () => {
       originalPaise: 350000, // Revised future fee
       discountPaise: 0,
       waiverPaise: 0,
-      lateFeeWaivedPaise: 0,
       isFuture: true,
     });
 
@@ -1034,7 +1020,6 @@ describe("fee-math (integer paise engine)", () => {
         originalPaise: 200000,
         discountPaise: 0,
         waiverPaise: 0,
-        lateFeeWaivedPaise: 0,
       },
     ];
     const cancelled: PaymentRecord = {
@@ -1133,7 +1118,6 @@ describe("review to ledger reconciliation", () => {
     originalPaise: 100000,
     discountPaise: 0,
     waiverPaise: 0,
-    lateFeeWaivedPaise: 0,
   });
   const future = ["2027-01", "2027-02", "2027-03"].map(line);
   const terms = {
@@ -1232,13 +1216,92 @@ describe("review to ledger reconciliation", () => {
     expect(jan.currentFeesPaise).toBe(100000);
     expect(jan.futureChargesPaise).toBe(0);
   });
+  it("retains the ₹100 late debit and ₹1,000 receipt when an admin waives the remaining ₹100", () => {
+    const charge = line("2026-11");
+    const policy = { ...lateOff, enabled: true };
+    const payment = collect(account([charge], [], policy), 100000);
+    const original = structuredClone(payment);
+    const paid = account([charge], [payment], policy);
+    expect(paid.totalPayableNowPaise).toBe(10000);
+    const event = {
+      id: "w1",
+      chargeId: charge.id,
+      assessedLatePaise: 10000,
+      amountPaise: 10000,
+      reason: "Private hardship",
+      waivedBy: "Admin",
+      createdAt: "2026-12-28T19:00:00Z",
+    };
+    const apply = (changes: Partial<typeof event>) =>
+      recordLateFeeWaiver(paid.charges[0], "admin", { ...event, ...changes });
+    expect(
+      recordLateFeeWaiver(paid.charges[0], "accountant", event),
+    ).toBeNull();
+    expect(apply({ reason: " " })).toBeNull();
+    expect(apply({ amountPaise: 10001 })).toBeNull();
+    const partial = {
+      ...charge,
+      lateFeeWaivers: apply({ amountPaise: 4000 })!,
+    };
+    const next = collect(account([partial], [payment], policy), 2000);
+    expect(next.allocations[0].assessedLatePaise).toBe(10000);
+    const remaining = account(
+      [partial],
+      [payment, { ...next, id: "p2" }],
+      policy,
+    ).charges[0];
+    expect(remaining.balancePaise).toBe(4000);
+    expect(
+      recordLateFeeWaiver(remaining, "admin", {
+        ...event,
+        id: "w2",
+        amountPaise: 4001,
+      }),
+    ).toBeNull();
+    const updated = { ...charge, lateFeeWaivers: apply({})! };
+    const after = account([updated], [payment], policy);
+    expect(after.totalPayableNowPaise).toBe(0);
+    expect(after.totalWaiversPaise).toBe(10000);
+    expect(after.charges[0].lateFeeGrossPaise).toBe(10000);
+    const statement = (end: string, redact = false) =>
+      buildStudentStatement(
+        "s",
+        "2026-11-01",
+        end,
+        [updated],
+        [payment],
+        [],
+        "2026-12-29",
+        policy,
+        { redactSensitiveNotes: redact },
+      );
+    expect(statement(today).closingBalancePaise).toBe(10000);
+    const final = statement("2026-12-29");
+    expect(final.rows.map((r) => [r.kind, r.runningBalancePaise])).toEqual([
+      ["opening", 0],
+      ["charge", 100000],
+      ["late_fee", 110000],
+      ["payment", 10000],
+      ["waiver", 0],
+      ["closing", 0],
+    ]);
+    expect(final.rows[4].label).toContain("Private hardship");
+    expect(JSON.stringify(statement("2026-12-29", true))).not.toContain(
+      "Private hardship",
+    );
+    expect(payment).toEqual(original);
+  });
   it("preserves assessed late fees after principal is paid, including full settlement", () => {
     const lines = [line("2026-11")];
     const enabled = { ...lateOff, enabled: true };
-    for (const amount of [100000, 110000]) {
+    for (const amount of [100000, 105000, 110000]) {
       const p = collect(account(lines, [], enabled), amount);
       const after = account(lines, [p], enabled);
       expect(after.totalLateFeesPaise).toBe(10000);
+      expect(
+        computeFeeDashboardTotals(["s"], lines, [p], [], today, enabled)
+          .overdueLateFeesPaise,
+      ).toBe(110000 - amount);
       expect(after.previousDuesPaise).toBe(110000 - amount);
       expect(waivablePrincipal(after.charges[0])).toBe(0);
       expect(

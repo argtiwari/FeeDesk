@@ -383,8 +383,8 @@ export function FeeOverviewWorkspace() {
             <small>Overdue</small>
             <strong>{formatMoneyINR(totals.overdueAmountPaise)}</strong>
             <span>
-              {store.lateFeePolicy.enabled
-                ? `Incl. ${formatMoneyINR(totals.totalLateFeesPaise)} late fees`
+              {store.lateFeePolicy.enabled || totals.overdueLateFeesPaise > 0
+                ? `Incl. ${formatMoneyINR(totals.overdueLateFeesPaise)} late fees`
                 : `Late fees OFF · ${totals.pendingStudentCount} due`}
             </span>
           </div>
@@ -1751,7 +1751,7 @@ export function FeeOverviewWorkspace() {
               <div className="fm-calc-box">
                 <div className="fm-calc-row">
                   <span>Current overdue late fee total across institute</span>
-                  <strong>{formatMoneyINR(totals.totalLateFeesPaise)}</strong>
+                  <strong>{formatMoneyINR(totals.overdueLateFeesPaise)}</strong>
                 </div>
                 <p style={{ margin: 0, fontSize: "11.5px" }}>
                   No compounding. Fully waived months (e.g. Diya Nair&apos;s Nov

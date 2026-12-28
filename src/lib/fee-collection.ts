@@ -120,7 +120,7 @@ export function prepareCollection(
       ...a,
       amountPaise,
       advanceDiscountPaise: discount,
-      assessedLatePaise: c.lateFeeNetPaise,
+      assessedLatePaise: c.lateFeeGrossPaise,
     };
   });
   const creditUsedPaise = Math.min(allocated, availableCredit);

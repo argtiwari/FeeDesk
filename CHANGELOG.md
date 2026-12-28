@@ -4,6 +4,7 @@
 
 - Added development-only fee structures, dues, collection, receipt and statement screens with fictional records.
 - Reconciled payment allocations, advance discounts, credit, refunds, late fees and reversals. Added mobile navigation, duplicate warning, receipt and statement checks.
+- Preserved assessed late fees on payment and added reasoned Admin waivers. Overdue totals include only the unpaid portion. Parent statements omit staff reasons.
 
 ## Classes and batches database (draft)
 

@@ -4,6 +4,7 @@ import {
   type DerivedCharge,
   type FeeCharge,
   type LateFeePolicy,
+  type LateFeeWaiver,
   type PaymentAllocation,
   type PaymentMethod,
   type PaymentRecord,
@@ -473,6 +474,33 @@ export function calculateLateFeePaise(
 // Authoritative Student Account Derivation (single source of truth)
 // ---------------------------------------------------------------------------
 
+export function waivableLateFee(line: DerivedCharge) {
+  return Math.min(line.balancePaise, line.lateFeeNetPaise);
+}
+
+export function recordLateFeeWaiver(
+  line: DerivedCharge,
+  role: import("./student-types").UserRole,
+  event: LateFeeWaiver,
+): LateFeeWaiver[] | null {
+  if (
+    role !== "admin" ||
+    line.id !== event.chargeId ||
+    !event.reason.trim() ||
+    !event.waivedBy.trim() ||
+    event.assessedLatePaise !== line.lateFeeGrossPaise ||
+    !Number.isSafeInteger(event.amountPaise) ||
+    event.amountPaise <= 0 ||
+    event.amountPaise > waivableLateFee(line) ||
+    line.lateFeeWaivers?.some((w) => w.id === event.id)
+  )
+    return null;
+  return [
+    ...(line.lateFeeWaivers ?? []),
+    { ...event, reason: event.reason.trim() },
+  ];
+}
+
 export function deriveStudentAccount(
   studentId: string,
   allCharges: FeeCharge[],
@@ -541,9 +569,14 @@ export function deriveStudentAccount(
         c.originalPaise - c.discountPaise - c.waiverPaise,
       );
       const late = calculateLateFeePaise(c, paidPaise, todayIso, latePolicy);
-      const lateFeeNetPaise =
+      // Freeze the gross assessment, never the net after concessions.
+      const lateFeeGrossPaise =
+        c.lateFeeWaivers?.[0]?.assessedLatePaise ??
         assessedLate.get(c.id) ??
-        Math.max(0, late.grossPaise - c.lateFeeWaivedPaise);
+        late.grossPaise;
+      const waivedLate =
+        c.lateFeeWaivers?.reduce((sum, w) => sum + w.amountPaise, 0) ?? 0;
+      const lateFeeNetPaise = Math.max(0, lateFeeGrossPaise - waivedLate);
       const totalChargeablePaise = netDueBeforeLatePaise + lateFeeNetPaise;
       const balancePaise = Math.max(0, totalChargeablePaise - paidPaise);
       const isFuture = c.periodMonth > currentYM;
@@ -559,9 +592,7 @@ export function deriveStudentAccount(
         ...c,
         isFuture,
         paidPaise,
-        lateFeeGrossPaise: assessedLate.has(c.id)
-          ? lateFeeNetPaise + c.lateFeeWaivedPaise
-          : late.grossPaise,
+        lateFeeGrossPaise,
         lateFeeNetPaise,
         netDueBeforeLatePaise,
         totalChargeablePaise,
@@ -587,7 +618,8 @@ export function deriveStudentAccount(
   for (const c of charges) {
     totalOriginalPaise += c.originalPaise;
     totalDiscountsPaise += c.discountPaise;
-    totalWaiversPaise += c.waiverPaise;
+    totalWaiversPaise +=
+      c.waiverPaise + (c.lateFeeGrossPaise - c.lateFeeNetPaise);
     totalLateFeesPaise += c.lateFeeNetPaise;
     totalPaidAllocatedPaise += c.paidPaise;
     if (c.isFuture) {
@@ -782,6 +814,7 @@ export function buildStudentStatement(
 
   type RawEvent = Omit<StatementRow, "runningBalancePaise">;
   const events: RawEvent[] = [];
+  const postedAt = new Map<string, number>();
 
   for (const c of account.charges) {
     events.push({
@@ -819,15 +852,31 @@ export function buildStudentStatement(
         creditPaise: c.waiverPaise,
       });
     }
-    if (c.lateFeeNetPaise > 0) {
+    if (c.lateFeeGrossPaise > 0) {
       events.push({
         id: `late-${c.id}`,
         date: c.dueDate,
         kind: "late_fee",
         label: `Late fee: ${c.description}`,
         ref: formatMonthLabel(c.periodMonth),
-        debitPaise: c.lateFeeNetPaise,
+        debitPaise: c.lateFeeGrossPaise,
         creditPaise: 0,
+      });
+    }
+    for (const w of c.lateFeeWaivers ?? []) {
+      postedAt.set("late-waiver-" + w.id, Date.parse(w.createdAt));
+      events.push({
+        id: "late-waiver-" + w.id,
+        date: new Intl.DateTimeFormat("sv-SE", {
+          timeZone: "Asia/Kolkata",
+        }).format(new Date(w.createdAt)),
+        kind: "waiver",
+        label: redact
+          ? "Late fee waiver"
+          : `Late fee waiver by ${w.waivedBy}: ${w.reason}`,
+        ref: formatMonthLabel(c.periodMonth),
+        debitPaise: 0,
+        creditPaise: w.amountPaise,
       });
     }
   }
@@ -835,6 +884,7 @@ export function buildStudentStatement(
   for (const p of allPayments.filter((x) => x.studentId === studentId)) {
     const methodSummary = p.splits.map((s) => s.method).join(" + ");
     if (p.totalReceivedPaise > 0) {
+      postedAt.set("pay-" + p.id, Date.parse(p.paidAtIso));
       events.push({
         id: `pay-${p.id}`,
         date: p.paidOn,
@@ -903,10 +953,14 @@ export function buildStudentStatement(
     reversal: 8,
     closing: 9,
   };
+  const rank = (e: RawEvent) =>
+    postedAt.has(e.id) ? orderRank.payment : orderRank[e.kind];
   events.sort((a, b) => {
     if (a.date !== b.date) return a.date.localeCompare(b.date);
-    if (orderRank[a.kind] !== orderRank[b.kind])
-      return orderRank[a.kind] - orderRank[b.kind];
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    const elapsed = (postedAt.get(a.id) ?? 0) - (postedAt.get(b.id) ?? 0);
+    if (elapsed) return elapsed;
+    if (a.kind !== b.kind) return orderRank[b.kind] - orderRank[a.kind];
     return a.id.localeCompare(b.id);
   });
 
@@ -999,7 +1053,7 @@ export function computeFeeDashboardTotals(
   let totalCreditsPaise = 0;
   let totalDiscountsPaise = 0;
   let totalWaiversPaise = 0;
-  let totalLateFeesPaise = 0;
+  let overdueLateFeesPaise = 0;
   let pendingStudentCount = 0;
 
   const accounts = [...new Set(studentIds)].map((id) =>
@@ -1013,7 +1067,8 @@ export function computeFeeDashboardTotals(
     totalCreditsPaise += a.creditBalancePaise;
     totalDiscountsPaise += a.totalDiscountsPaise;
     totalWaiversPaise += a.totalWaiversPaise;
-    totalLateFeesPaise += a.totalLateFeesPaise;
+    for (const charge of a.charges)
+      if (charge.isOverdue) overdueLateFeesPaise += waivableLateFee(charge);
     if (a.previousDuesPaise + a.currentFeesPaise > 0) pendingStudentCount += 1;
   }
 
@@ -1048,7 +1103,7 @@ export function computeFeeDashboardTotals(
     totalDiscountsPaise,
     totalWaiversPaise,
     combinedConcessionsPaise: totalDiscountsPaise + totalWaiversPaise,
-    totalLateFeesPaise,
+    overdueLateFeesPaise,
     pendingStudentCount,
     byMethod,
     methodPercentages,

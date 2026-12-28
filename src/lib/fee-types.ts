@@ -97,6 +97,7 @@ export type LateFeePolicy = {
 };
 
 export type LateFeeWaiver = {
+  assessedLatePaise: number;
   id: string;
   chargeId: string;
   amountPaise: number;
@@ -117,7 +118,7 @@ export type FeeCharge = {
   originalPaise: number;
   discountPaise: number; // From concession / advance discount
   waiverPaise: number; // From approved month waivers (no fee freeze module)
-  lateFeeWaivedPaise: number;
+  lateFeeWaivers?: LateFeeWaiver[];
   discountNote?: string;
   waiverNote?: string;
   isFuture?: boolean;

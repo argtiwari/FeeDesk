@@ -24,6 +24,7 @@ import {
   formatMonthLabel,
   parseMoneyRupees,
   validateManualAllocations,
+  waivableLateFee,
 } from "@/lib/fee-math";
 import {
   PAYMENT_METHODS,
@@ -754,6 +755,51 @@ export function CollectFeeWorkspace() {
                                 </span>
                               ) : null}
                             </div>
+                            {store.role === "admin" &&
+                              waivableLateFee(c) > 0 && (
+                                <details className="fm-late-waiver">
+                                  <summary>
+                                    Waive {formatMoneyINR(waivableLateFee(c))}{" "}
+                                    late fee
+                                  </summary>
+                                  <form
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      const reason = String(
+                                        new FormData(e.currentTarget).get(
+                                          "reason",
+                                        ) ?? "",
+                                      );
+                                      if (
+                                        !store.waiveLateFee(
+                                          c.id,
+                                          waivableLateFee(c),
+                                          reason,
+                                        )
+                                      )
+                                        store.showToast(
+                                          "Enter a reason and check the remaining late fee.",
+                                        );
+                                    }}
+                                  >
+                                    <label className="sm-field">
+                                      Waiver reason (staff only)
+                                      <input
+                                        name="reason"
+                                        required
+                                        maxLength={200}
+                                        pattern=".*\S.*"
+                                      />
+                                    </label>
+                                    <button
+                                      type="submit"
+                                      className="sm-btn sm-btn--secondary"
+                                    >
+                                      Confirm waiver
+                                    </button>
+                                  </form>
+                                </details>
+                              )}
                           </div>
                         );
                       })}
