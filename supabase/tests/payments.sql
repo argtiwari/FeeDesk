@@ -84,8 +84,8 @@ declare
   v_t1 constant uuid := 'c1111111-1111-1111-1111-111111111111';
   v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
   v_cur_ym text := to_char(v_today, 'YYYY-MM');
-  v_cur_late bigint := case when v_today > fee_private.billing_due_date(to_char(v_today, 'YYYY-MM'), 10) then 5000::bigint else 0::bigint end;
-  v_dues_total bigint := 205000::bigint + case when v_today > fee_private.billing_due_date(to_char(v_today, 'YYYY-MM'), 10) then 5000::bigint else 0::bigint end;
+  v_cur_late bigint := case when extract(day from v_today)::int > 10 then 5000::bigint else 0::bigint end;
+  v_dues_total bigint := 205000::bigint + case when extract(day from v_today)::int > 10 then 5000::bigint else 0::bigint end;
   v_prev_ym text := to_char((date_trunc('month', v_today) - interval '1 month')::date, 'YYYY-MM');
   v_fut1 text := to_char((date_trunc('month', v_today) + interval '1 month')::date, 'YYYY-MM');
   v_fut2 text := to_char((date_trunc('month', v_today) + interval '2 months')::date, 'YYYY-MM');
