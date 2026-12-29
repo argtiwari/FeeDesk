@@ -15,15 +15,17 @@ migration=migrations/20261226000500_classes_batches_foundation.sql
 migration_04b1=migrations/20261228000600_student_lifecycle.sql
 migration_06b1=migrations/20261229000700_fee_generation_foundation.sql
 migration_06b2=migrations/20261230000800_payment_ledger.sql
+migration_06b3=migrations/20261231000900_financial_reports.sql
 sql -1 -f tests/bootstrap.sql
 for file in migrations/*.sql; do
   if [[ $file == "$migration" ]]; then source tests/upgrade.sh; fi
   if [[ $file == "$migration_04b1" ]]; then source tests/upgrade_04b1.sh; fi
   if [[ $file == "$migration_06b1" ]]; then source tests/upgrade_06b1.sh; fi
   if [[ $file == "$migration_06b2" ]]; then source tests/upgrade_06b2.sh; fi
+  if [[ $file == "$migration_06b3" ]]; then source tests/upgrade_06b3.sh; fi
   sql -1 -f "$file"
 done
-for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql tests/fees.sql tests/payments.sql; do
+for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql tests/fees.sql tests/payments.sql tests/reports.sql; do
   sql -1 -f "$file" >/dev/null
 done
 
