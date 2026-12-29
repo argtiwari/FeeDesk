@@ -474,7 +474,7 @@ begin
   -- (1) Source payment refund cap: ₹1,000 future charge paid by A (₹300) and B (₹700).
   v_c_cap := (public.create_one_time_charge(v_t4, 'p4-cap-chg-01', v_s_cap, 'exam', 'one_time', v_f1, 'Future Exam Cap', 100000)->>'charge_id')::uuid;
   v_prev := public.preview_payment_collection(v_t4, v_s_cap, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 30000)));
-  v_p_a := (public.collect_payment(v_t4, 'p4-pay-a-0001', v_s_cap, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 30000)), false, true, v_prev->>'preview_hash', true, false, false, 'Confidential internal note XYZ')->'payment_id')::uuid;
+  v_p_a := (public.collect_payment(v_t4, 'p4-pay-a-0001', v_s_cap, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 30000)), false, true, v_prev->>'preview_hash', true, false, false, 'Confidential internal note XYZ')->>'payment_id')::uuid;
   v_prev := public.preview_payment_collection(v_t4, v_s_cap, '[{"method":"UPI","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 70000)));
   v_p_b := (public.collect_payment(v_t4, 'p4-pay-b-0001', v_s_cap, '[{"method":"UPI","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 70000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
 
