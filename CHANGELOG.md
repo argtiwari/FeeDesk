@@ -1,5 +1,14 @@
 # Changelog
 
+## Connected classes and student verification
+
+- Integrated the merged Classes workspace and exercised both modules against a shared synthetic roster. Both build flags remain opt-in.
+
+## Student workspace integration (Phase 04B.2)
+
+- Added the opt-in authenticated student directory, admission, profile edits, batch transfers, deactivation, reactivation and enrollment history.
+- Added plan and batch capacity, duplicate confirmation, version conflict handling and same-request retries. The production default remains disabled.
+
 ## Fee management preview (Phase 06A)
 
 - Added development-only fee structures, dues, collection, receipt and statement screens with fictional records.

@@ -1,5 +1,7 @@
 "use client";
 import { useState, useRef } from "react";
+import dynamic from "next/dynamic";
+import { studentsEnabled } from "@/lib/student-api";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -36,6 +38,9 @@ const sections = [
     description: "Class management isn’t available yet.",
   },
 ];
+const Students = dynamic(() => import("./students-integration"), {
+  loading: () => <p role="status">Loading students…</p>,
+});
 export default function WorkspaceView({
   workspace,
   logout,
@@ -155,7 +160,12 @@ export default function WorkspaceView({
         </header>
         <main id="workspace" tabIndex={-1}>
           <h1 className="pagehead">{title}</h1>
-          {page === 0 ? (
+          {page === 1 && studentsEnabled ? (
+            <Students
+              key={office.id + String(office.admin)}
+              institute={office}
+            />
+          ) : page === 0 ? (
             <>
               <section className="panel welcome-panel">
                 <div>
