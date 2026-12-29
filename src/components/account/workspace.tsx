@@ -1,5 +1,7 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
+import dynamic from "next/dynamic";
+import { studentsEnabled } from "@/lib/student-api";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -15,6 +17,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { Workspace } from "@/lib/supabase";
+import { classesEnabled } from "@/lib/classes-api";
+import RealClassesWorkspace from "./classes-integration";
 
 import Settings from "./settings";
 import { Logo, useLogo } from "./branding";
@@ -38,6 +42,9 @@ const sections = [
   },
   { title: "Settings", icon: Gear, description: "" },
 ];
+const Students = dynamic(() => import("./students-integration"), {
+  loading: () => <p role="status">Loading students…</p>,
+});
 export default function WorkspaceView({
   workspace,
   logout,
@@ -71,7 +78,7 @@ export default function WorkspaceView({
   }
   const role = office.admin ? "Institute Admin" : "Accountant";
   const available = sections.filter(
-    (item) => office.admin || item.title !== "Classes",
+    (item) => office.admin || classesEnabled || item.title !== "Classes",
   );
   const links = available.map(({ title, icon: Icon }, index) => (
     <a
@@ -206,6 +213,11 @@ export default function WorkspaceView({
               mark={mark}
               logo={logo}
             />
+          ) : title === "Students" && studentsEnabled ? (
+            <Students
+              key={office.id + String(office.admin)}
+              institute={office}
+            />
           ) : page === 0 ? (
             <>
               <section className="panel welcome-panel">
@@ -240,6 +252,12 @@ export default function WorkspaceView({
                 </div>
               </section>
             </>
+          ) : title === "Classes" && classesEnabled ? (
+            <RealClassesWorkspace
+              key={office.id}
+              institute={office}
+              onBackToDashboard={() => go(0)}
+            />
           ) : (
             <section className="panel module-empty">
               <Icon />

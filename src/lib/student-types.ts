@@ -7,6 +7,7 @@ export type EnrollmentEvent = {
   id: string;
   date: string; // YYYY-MM-DD (Asia/Kolkata) or ISO timestamp
   action:
+    | "Baseline"
     | "Admitted"
     | "Imported"
     | "Updated"
@@ -93,6 +94,22 @@ export type DuplicateCheck = {
   mobileMatches: StudentRecord[];
 };
 
+type GuardianRecord = Pick<
+  StudentRecord,
+  | "id"
+  | "name"
+  | "student_id"
+  | "batch_id"
+  | "guardian_name"
+  | "mobile"
+  | "guardian_relation"
+  | "father_name"
+  | "mother_name"
+  | "alternate_mobile"
+  | "whatsapp_same"
+  | "whatsapp_mobile"
+  | "address"
+>;
 export type GuardianSuggestion = {
   key: string;
   guardian_name: string;
@@ -104,7 +121,7 @@ export type GuardianSuggestion = {
   whatsapp_same: boolean;
   whatsapp_mobile?: string;
   address?: string;
-  students: StudentRecord[];
+  students: GuardianRecord[];
 };
 
 export const DEACTIVATION_REASONS = [
@@ -331,7 +348,7 @@ export function validateStudentDraft(
 // so operators can explicitly choose "Use guardian details" or "Continue separately".
 export function findGuardianMatches(
   rawMobile: string,
-  students: StudentRecord[],
+  students: GuardianRecord[],
   excludeId?: string,
 ): GuardianSuggestion[] {
   const mobile = normalizeMobile(rawMobile);

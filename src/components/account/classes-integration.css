@@ -1,0 +1,494 @@
+/* MyFeeDesk Phase 05B.2 — Authenticated Classes & Batches Integration */
+/* Reuses dashboard design tokens (#101828, #2563eb, #f8fafc, #e2e8f0). */
+
+.ci-wrap {
+  display: grid;
+  gap: 14px;
+  padding-bottom: 24px;
+}
+
+.ci-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ci-head-sub {
+  font-size: 13.5px;
+  color: #475569;
+  margin-top: 3px;
+}
+
+.ci-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.ci-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition:
+    background-color 0.14s,
+    border-color 0.14s;
+}
+.ci-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ci-btn--primary {
+  background: #2563eb;
+  color: #fff;
+}
+.ci-btn--primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+.ci-btn--secondary {
+  background: #fff;
+  color: #1e293b;
+  border-color: #cbd5e1;
+}
+.ci-btn--secondary:hover:not(:disabled) {
+  background: #f8fafc;
+}
+.ci-btn--danger {
+  background: #dc2626;
+  color: #fff;
+}
+.ci-btn--ghost-danger {
+  background: #fff;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.ci-btn--sm {
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.ci-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  border: 1px solid;
+}
+.ci-banner--info {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e40af;
+}
+.ci-banner--warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+.ci-banner--danger {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.ci-card {
+  padding: 16px;
+}
+
+.ci-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+@media (min-width: 768px) {
+  .ci-stats {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+.ci-stat {
+  padding: 12px 14px;
+  display: grid;
+  gap: 3px;
+}
+.ci-stat small {
+  font-size: 11.5px;
+  color: #64748b;
+  font-weight: 560;
+}
+.ci-stat strong {
+  font-size: 20px;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.ci-stat span {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.ci-toolbar {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  padding: 12px 14px;
+}
+@media (min-width: 768px) {
+  .ci-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+}
+.ci-toolbar select,
+.ci-toolbar input[type="search"] {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #fff;
+  font-size: 13.5px;
+  color: #0f172a;
+}
+.ci-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+}
+.ci-search-wrap svg {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #64748b;
+  pointer-events: none;
+}
+.ci-search-wrap input {
+  width: 100%;
+  padding-left: 34px !important;
+}
+
+.ci-pills {
+  display: inline-flex;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 9px;
+  gap: 2px;
+}
+.ci-pills button {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+}
+@media (max-width: 767px) {
+  .ci-toolbar .ci-pills {
+    display: flex;
+    width: 100%;
+  }
+  .ci-toolbar .ci-pills button {
+    flex: 1;
+  }
+}
+.ci-pills button[aria-selected="true"] {
+  background: #fff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px #0f172a14;
+}
+
+.ci-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.ci-badge--ok {
+  background: #ecfdf5;
+  color: #047857;
+}
+.ci-badge--info {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.ci-badge--warn {
+  background: #fffbeb;
+  color: #b45309;
+}
+.ci-badge--muted {
+  background: #f1f5f9;
+  color: #475569;
+}
+.ci-badge--danger {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.ci-class-list {
+  display: grid;
+  gap: 12px;
+}
+.ci-class-card {
+  padding: 15px;
+  display: grid;
+  gap: 12px;
+}
+.ci-class-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ci-class-top h3 {
+  margin: 0;
+  font-size: 16px;
+  color: #0f172a;
+}
+.ci-class-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 12.5px;
+  color: #475569;
+  margin-top: 4px;
+}
+
+.ci-batch-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+@media (min-width: 768px) {
+  .ci-batch-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+.ci-batch-row {
+  padding: 11px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  display: grid;
+  gap: 6px;
+}
+.ci-batch-row.is-archived {
+  opacity: 0.72;
+}
+.ci-batch-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ci-batch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: #475569;
+}
+
+/* First-time guided setup */
+.ci-wizard {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+}
+.ci-steps {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.ci-step {
+  padding: 8px 4px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+@media (max-width: 420px) {
+  .ci-wizard {
+    padding: 14px;
+  }
+  .ci-step {
+    font-size: 10px;
+    padding: 7px 2px;
+  }
+}
+.ci-step.is-active {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+.ci-step.is-done {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+/* Forms & Modals */
+.ci-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: #0f172a70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+.ci-modal {
+  width: min(100%, 500px);
+  max-height: 90dvh;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 14px;
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  box-shadow: 0 20px 50px #0f172a30;
+}
+.ci-modal h2 {
+  margin: 0;
+  font-size: 18px;
+  color: #0f172a;
+}
+.ci-field {
+  display: grid;
+  gap: 4px;
+}
+.ci-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+}
+.ci-field input,
+.ci-field select,
+.ci-field textarea {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  font-size: 14px;
+  color: #0f172a;
+  background: #fff;
+}
+.ci-field textarea {
+  min-height: 68px;
+  resize: vertical;
+}
+.ci-row-2 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+@media (min-width: 520px) {
+  .ci-row-2 {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.ci-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ci-day-btn {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+.ci-day-btn.is-selected {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+}
+.ci-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #1e293b;
+}
+.ci-check input {
+  width: auto;
+  min-height: auto;
+}
+.ci-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.ci-err {
+  font-size: 12.5px;
+  color: #b91c1c;
+  margin: 0;
+}
+.ci-toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  background: #0f172a;
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 560;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 10px 28px #0f172a40;
+}
+@media (max-width: 1023px) {
+  .ci-toast {
+    bottom: 84px;
+  }
+}
+.ci-skeleton {
+  height: 92px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+  background-size: 200% 100%;
+  animation: ci-shimmer 1.3s ease-in-out infinite;
+}
+@keyframes ci-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

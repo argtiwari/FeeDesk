@@ -1,4 +1,5 @@
 "use client";
+import { StudentList } from "./student-list";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -6,13 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  EllipsisVertical,
-  Eye,
   FileSpreadsheet,
   History,
   Inbox,
   MessageCircle,
-  Pencil,
   Phone,
   Plus,
   Printer,
@@ -29,7 +27,6 @@ import {
   buildStudentsCsv,
   DEACTIVATION_REASONS,
   effectiveWhatsAppNumber,
-  formatDateIN,
   formatIndianMobile,
   normalizeMobile,
   todayInKolkata,
@@ -40,7 +37,7 @@ import { usePrototypeStore } from "@/components/prototype/prototype-store";
 import { checkAdmissionCapacity } from "@/lib/classes-types";
 import { TransferDialog } from "@/components/classes/transfer-dialog";
 import { StudentShell } from "./student-shell";
-import { StudentAvatar } from "./student-avatar";
+
 import { AdmissionDrawer } from "./admission-drawer";
 import { StudentProfile } from "./student-profile";
 import { AdmissionPrintView } from "./admission-print";
@@ -601,249 +598,31 @@ export function StudentManagementPrototype() {
         ) : (
           <>
             {/* Desktop table */}
-            <div className="sm-table-wrap">
-              <table className="sm-table">
-                <thead>
-                  <tr>
-                    <th>Student</th>
-                    <th>Student ID</th>
-                    <th>Class / Batch</th>
-                    <th>Guardian &amp; Mobile</th>
-                    <th>
-                      {statusFilter === "inactive" ? "Deactivated" : "Admitted"}
-                    </th>
-                    <th>Status</th>
-                    <th className="sm-th-actions">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pagedStudents.map((s) => {
-                    const batch = batchMap.get(s.batch_id);
-                    return (
-                      <tr key={s.id} className={s.active ? "" : "is-inactive"}>
-                        <td>
-                          <button
-                            type="button"
-                            className="sm-row-student"
-                            aria-label={`Open profile for ${s.name} (${s.student_id})`}
-                            onClick={(e) => {
-                              captureReturnPoint(e.currentTarget);
-                              setProfileState({
-                                id: s.id,
-                                section: "overview",
-                              });
-                            }}
-                          >
-                            <StudentAvatar name={s.name} seed={s.student_id} />
-                            <span>
-                              <strong>{s.name}</strong>
-                              {(s.roll_number || s.admission_number) && (
-                                <small>
-                                  {s.roll_number
-                                    ? `Roll ${s.roll_number}`
-                                    : s.admission_number}
-                                </small>
-                              )}
-                            </span>
-                          </button>
-                        </td>
-                        <td className="sm-mono sm-id-cell">{s.student_id}</td>
-                        <td>
-                          <span className="sm-batch-name">{batch?.label}</span>
-                          <small className="sm-batch-class">
-                            {batch?.className}
-                          </small>
-                        </td>
-                        <td>
-                          <span className="sm-guardian-name">
-                            {s.guardian_name}
-                          </span>
-                          <small className="sm-mono">
-                            +91 {formatIndianMobile(s.mobile)}
-                          </small>
-                        </td>
-                        <td className="sm-date-cell">
-                          {s.active ? (
-                            formatDateIN(s.admitted_on)
-                          ) : (
-                            <>
-                              <span>{formatDateIN(s.deactivated_on)}</span>
-                              <small className="sm-deact-reason">
-                                {s.deactivation_reason || "Inactive"}
-                              </small>
-                            </>
-                          )}
-                        </td>
-                        <td>
-                          <span
-                            className={
-                              "sm-status-pill " +
-                              (s.active
-                                ? "sm-status-pill--active"
-                                : "sm-status-pill--inactive")
-                            }
-                          >
-                            {s.active ? "Active" : "Inactive"}
-                          </span>
-                        </td>
-                        <td className="sm-td-actions">
-                          <div className="sm-row-actions">
-                            <button
-                              type="button"
-                              className="sm-icon-btn"
-                              aria-label={`View profile for ${s.name}`}
-                              title="View profile"
-                              onClick={(e) => {
-                                captureReturnPoint(e.currentTarget);
-                                setProfileState({
-                                  id: s.id,
-                                  section: "overview",
-                                });
-                              }}
-                            >
-                              <Eye size={17} />
-                            </button>
-                            {canAdmin && (
-                              <button
-                                type="button"
-                                className="sm-icon-btn"
-                                aria-label={`Edit ${s.name}`}
-                                title="Edit student"
-                                onClick={(e) => {
-                                  captureReturnPoint(e.currentTarget);
-                                  setAdmissionState({
-                                    mode: "edit",
-                                    student: s,
-                                  });
-                                }}
-                              >
-                                <Pencil size={16} />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="sm-icon-btn"
-                              aria-label={`Print admission form for ${s.name}`}
-                              title="Print admission form"
-                              onClick={(e) => {
-                                captureReturnPoint(e.currentTarget);
-                                setPrintStudent(s);
-                              }}
-                            >
-                              <Printer size={16} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Mobile cards: clean hierarchy — View profile | Edit | More */}
-            <div className="sm-card-list">
-              {pagedStudents.map((s) => {
-                const batch = batchMap.get(s.batch_id);
-                return (
-                  <article
-                    key={s.id}
-                    className={
-                      "sm-student-card" + (s.active ? "" : " is-inactive")
+            <StudentList
+              pagedStudents={pagedStudents}
+              batchMap={batchMap}
+              statusFilter={statusFilter}
+              view={(s, button) => {
+                captureReturnPoint(button);
+                setProfileState({ id: s.id, section: "overview" });
+              }}
+              edit={
+                canAdmin
+                  ? (s, button) => {
+                      captureReturnPoint(button);
+                      setAdmissionState({ mode: "edit", student: s });
                     }
-                  >
-                    <button
-                      type="button"
-                      className="sm-card-main"
-                      aria-label={`Open profile for ${s.name} (${s.student_id})`}
-                      onClick={(e) => {
-                        captureReturnPoint(e.currentTarget);
-                        setProfileState({ id: s.id, section: "overview" });
-                      }}
-                    >
-                      <StudentAvatar
-                        name={s.name}
-                        seed={s.student_id}
-                        size="md"
-                      />
-                      <div className="sm-card-info">
-                        <div className="sm-card-top">
-                          <strong>{s.name}</strong>
-                          <span
-                            className={
-                              "sm-status-pill " +
-                              (s.active
-                                ? "sm-status-pill--active"
-                                : "sm-status-pill--inactive")
-                            }
-                          >
-                            {s.active ? "Active" : "Inactive"}
-                          </span>
-                        </div>
-                        <p className="sm-card-meta">
-                          <span className="sm-mono">{s.student_id}</span> ·{" "}
-                          {batch?.label}
-                        </p>
-                        <p className="sm-card-guardian">
-                          {s.guardian_name} ·{" "}
-                          <span className="sm-mono">
-                            +91 {formatIndianMobile(s.mobile)}
-                          </span>
-                        </p>
-                        {!s.active && (
-                          <p className="sm-card-inactive-note">
-                            Inactive since {formatDateIN(s.deactivated_on)} ·{" "}
-                            {s.deactivation_reason || "Reason not recorded"}
-                          </p>
-                        )}
-                      </div>
-                    </button>
-                    <div
-                      className={
-                        "sm-card-actions" +
-                        (canAdmin ? "" : " sm-card-actions--two")
-                      }
-                    >
-                      <button
-                        type="button"
-                        className="sm-card-action-btn"
-                        onClick={(e) => {
-                          captureReturnPoint(e.currentTarget);
-                          setProfileState({ id: s.id, section: "overview" });
-                        }}
-                      >
-                        <Eye size={15} /> View profile
-                      </button>
-                      {canAdmin && (
-                        <button
-                          type="button"
-                          className="sm-card-action-btn"
-                          onClick={(e) => {
-                            captureReturnPoint(e.currentTarget);
-                            setAdmissionState({ mode: "edit", student: s });
-                          }}
-                        >
-                          <Pencil size={15} /> Edit
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="sm-card-action-btn"
-                        aria-haspopup="dialog"
-                        aria-label={`More actions for ${s.name}`}
-                        onClick={(e) => {
-                          captureReturnPoint(e.currentTarget);
-                          setMoreStudent(s);
-                        }}
-                      >
-                        <EllipsisVertical size={15} /> More
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-
+                  : undefined
+              }
+              print={(s, button) => {
+                captureReturnPoint(button);
+                setPrintStudent(s);
+              }}
+              more={(s, button) => {
+                captureReturnPoint(button);
+                setMoreStudent(s);
+              }}
+            />
             {/* Pagination */}
             <div className="sm-pagination">
               <p>

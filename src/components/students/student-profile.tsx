@@ -49,7 +49,8 @@ type Props = {
   onDeactivate: (s: StudentRecord, date: string, reason: string) => void;
   onReactivate: (s: StudentRecord) => void;
   onTransfer?: (s: StudentRecord) => void;
-  onPrint: (s: StudentRecord) => void;
+  live?: { readOnly: boolean; onRestore: () => void };
+  onPrint?: (s: StudentRecord) => void;
   onSelectStudent: (s: StudentRecord) => void;
   onClose: () => void;
 };
@@ -69,6 +70,7 @@ export function StudentProfile({
   onDeactivate,
   onReactivate,
   onTransfer,
+  live,
   onPrint,
   onSelectStudent,
   onClose,
@@ -84,10 +86,11 @@ export function StudentProfile({
   const [copied, setCopied] = useState(false);
   const historyRef = useRef<HTMLElement>(null);
 
-  const canManage = role === "admin";
+  const canManage = role === "admin" && !live?.readOnly;
+  const restricted = Boolean(live && role === "accountant");
   const canReactivate =
     !student.active && activeCount < planLimit && !reactivationBlockReason;
-  const waNumber = effectiveWhatsAppNumber(student);
+  const waNumber = restricted ? null : effectiveWhatsAppNumber(student);
 
   useEffect(() => {
     if (initialSection === "history") {
@@ -189,7 +192,9 @@ export function StudentProfile({
                   }
                   onClick={copyStudentId}
                 >
-                  <span className="sm-code-prefix">{institutePrefix}</span>
+                  {institutePrefix && (
+                    <span className="sm-code-prefix">{institutePrefix}</span>
+                  )}
                   <span>{student.student_id}</span>
                   {copied ? <Check size={12} /> : <Copy size={12} />}
                 </button>
@@ -201,7 +206,6 @@ export function StudentProfile({
               </p>
             </div>
           </div>
-
           {/* Primary action strip */}
           <div className="sm-profile-actions">
             {canManage && (
@@ -213,13 +217,18 @@ export function StudentProfile({
                 <Pencil size={16} /> Edit details
               </button>
             )}
-            <button
-              type="button"
-              className="sm-btn sm-btn--secondary"
-              onClick={() => onPrint(student)}
-            >
-              <Printer size={16} /> Admission form
-            </button>
+            {onPrint && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="sm-btn sm-btn--secondary"
+                  onClick={() => onPrint(student)}
+                >
+                  <Printer size={16} /> Admission form
+                </button>
+              </>
+            )}{" "}
             {canManage && student.active && onTransfer && (
               <button
                 type="button"
@@ -246,7 +255,11 @@ export function StudentProfile({
                     : undefined
                 }
                 onClick={() =>
-                  setConfirmMode(student.active ? "deactivate" : "reactivate")
+                  live && !student.active
+                    ? live.onRestore()
+                    : setConfirmMode(
+                        student.active ? "deactivate" : "reactivate",
+                      )
                 }
               >
                 {student.active ? (
@@ -261,7 +274,6 @@ export function StudentProfile({
               </button>
             )}
           </div>
-
           {/* Quick guardian contact buttons (manual only, never auto-send) */}
           <div className="sm-contact-strip">
             <a
@@ -281,8 +293,7 @@ export function StudentProfile({
               </a>
             )}
           </div>
-
-          {!canManage && (
+          {role === "accountant" && (
             <div className="sm-banner sm-banner--info">
               <ShieldCheck size={17} />
               <div>
@@ -294,23 +305,28 @@ export function StudentProfile({
               </div>
             </div>
           )}
-
           {!student.active && (
             <div className="sm-banner sm-banner--neutral">
               <CalendarDays size={17} />
               <div>
                 <strong>
-                  Inactive since {formatDateIN(student.deactivated_on)}
+                  {student.deactivated_on
+                    ? "Inactive since " + formatDateIN(student.deactivated_on)
+                    : "Inactive"}
                 </strong>
                 <p>
-                  Reason: {student.deactivation_reason || "Not specified"}.
+                  {!restricted && (
+                    <>
+                      Reason: {student.deactivation_reason || "Not specified"}
+                      .{" "}
+                    </>
+                  )}
                   Record history is preserved and excluded from active capacity
                   ({activeCount} / {planLimit}).
                 </p>
               </div>
             </div>
           )}
-
           {/* Identifiers & Class */}
           <section className="sm-profile-card">
             <h4>
@@ -321,14 +337,19 @@ export function StudentProfile({
                 <dt>Permanent Student ID</dt>
                 <dd className="sm-mono">{student.student_id}</dd>
               </div>
-              <div>
-                <dt>Admission number</dt>
-                <dd>{student.admission_number || "Not assigned"}</dd>
-              </div>
-              <div>
-                <dt>Roll number</dt>
-                <dd>{student.roll_number || "Not assigned"}</dd>
-              </div>
+              {!restricted && (
+                <>
+                  {" "}
+                  <div>
+                    <dt>Admission number</dt>
+                    <dd>{student.admission_number || "Not assigned"}</dd>
+                  </div>
+                  <div>
+                    <dt>Roll number</dt>
+                    <dd>{student.roll_number || "Not assigned"}</dd>
+                  </div>
+                </>
+              )}{" "}
               <div>
                 <dt>Academic session</dt>
                 <dd>{batch?.sessionName ?? "—"}</dd>
@@ -339,44 +360,47 @@ export function StudentProfile({
               </div>
               <div>
                 <dt>Batch</dt>
-                <dd>{batch?.label ?? "—"}</dd>
+                <dd>{(live ? batch?.name : batch?.label) ?? "—"}</dd>
               </div>
             </dl>
           </section>
-
-          {/* Personal details */}
-          <section className="sm-profile-card">
-            <h4>
-              <User size={16} /> Personal information
-            </h4>
-            <dl className="sm-dl-grid">
-              <div>
-                <dt>Date of birth</dt>
-                <dd>
-                  {student.date_of_birth
-                    ? formatDateIN(student.date_of_birth)
-                    : "Not provided"}
-                </dd>
-              </div>
-              <div>
-                <dt>Gender</dt>
-                <dd>{student.gender || "Not provided"}</dd>
-              </div>
-              <div className="sm-dl-wide">
-                <dt>Previous school / institute</dt>
-                <dd>{student.previous_school || "Not provided"}</dd>
-              </div>
-            </dl>
-            {student.remarks && (
-              <div className="sm-remarks-box">
-                <span>
-                  <FileText size={13} aria-hidden="true" /> Remarks
-                </span>
-                <p>{student.remarks}</p>
-              </div>
-            )}
-          </section>
-
+          {!restricted && (
+            <>
+              {" "}
+              {/* Personal details */}
+              <section className="sm-profile-card">
+                <h4>
+                  <User size={16} /> Personal information
+                </h4>
+                <dl className="sm-dl-grid">
+                  <div>
+                    <dt>Date of birth</dt>
+                    <dd>
+                      {student.date_of_birth
+                        ? formatDateIN(student.date_of_birth)
+                        : "Not provided"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Gender</dt>
+                    <dd>{student.gender || "Not provided"}</dd>
+                  </div>
+                  <div className="sm-dl-wide">
+                    <dt>Previous school / institute</dt>
+                    <dd>{student.previous_school || "Not provided"}</dd>
+                  </div>
+                </dl>
+                {student.remarks && (
+                  <div className="sm-remarks-box">
+                    <span>
+                      <FileText size={13} aria-hidden="true" /> Remarks
+                    </span>
+                    <p>{student.remarks}</p>
+                  </div>
+                )}
+              </section>
+            </>
+          )}{" "}
           {/* Guardian details */}
           <section className="sm-profile-card">
             <h4>
@@ -400,36 +424,41 @@ export function StudentProfile({
                   </a>
                 </dd>
               </div>
-              <div>
-                <dt>Father’s name</dt>
-                <dd>{student.father_name || "Not provided"}</dd>
-              </div>
-              <div>
-                <dt>Mother’s name</dt>
-                <dd>{student.mother_name || "Not provided"}</dd>
-              </div>
-              <div>
-                <dt>Alternate mobile</dt>
-                <dd className="sm-mono">
-                  {student.alternate_mobile
-                    ? `+91 ${formatIndianMobile(student.alternate_mobile)}`
-                    : "Not provided"}
-                </dd>
-              </div>
-              <div>
-                <dt>WhatsApp</dt>
-                <dd className="sm-mono">
-                  {waNumber
-                    ? `+91 ${formatIndianMobile(waNumber)}${student.whatsapp_same !== false ? " (Same)" : ""}`
-                    : "Not provided"}
-                </dd>
-              </div>
-              <div className="sm-dl-wide">
-                <dt>
-                  <MapPin size={13} aria-hidden="true" /> Address
-                </dt>
-                <dd>{student.address || "Not provided"}</dd>
-              </div>
+              {!restricted && (
+                <>
+                  {" "}
+                  <div>
+                    <dt>Father’s name</dt>
+                    <dd>{student.father_name || "Not provided"}</dd>
+                  </div>
+                  <div>
+                    <dt>Mother’s name</dt>
+                    <dd>{student.mother_name || "Not provided"}</dd>
+                  </div>
+                  <div>
+                    <dt>Alternate mobile</dt>
+                    <dd className="sm-mono">
+                      {student.alternate_mobile
+                        ? `+91 ${formatIndianMobile(student.alternate_mobile)}`
+                        : "Not provided"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>WhatsApp</dt>
+                    <dd className="sm-mono">
+                      {waNumber
+                        ? `+91 ${formatIndianMobile(waNumber)}${student.whatsapp_same !== false ? " (Same)" : ""}`
+                        : "Not provided"}
+                    </dd>
+                  </div>
+                  <div className="sm-dl-wide">
+                    <dt>
+                      <MapPin size={13} aria-hidden="true" /> Address
+                    </dt>
+                    <dd>{student.address || "Not provided"}</dd>
+                  </div>
+                </>
+              )}{" "}
             </dl>
 
             {siblings.length > 0 && (
@@ -461,32 +490,42 @@ export function StudentProfile({
               </div>
             )}
           </section>
-
-          {/* Simulated enrollment history */}
-          <section ref={historyRef} className="sm-profile-card">
-            <h4>
-              <History size={16} /> Enrollment history
-            </h4>
-            <ol className="sm-history-list">
-              {(student.history ?? []).map((evt) => (
-                <li key={evt.id}>
-                  <span
-                    className={`sm-history-dot sm-history-dot--${evt.action.toLowerCase()}`}
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <div className="sm-history-top">
-                      <strong>{evt.action}</strong>
-                      <span>{formatDateIN(evt.date)}</span>
-                    </div>
-                    <p>{evt.note}</p>
-                    <small>By {evt.actor} (simulated)</small>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </section>
-
+          {!restricted && (
+            <>
+              {/* Enrollment history */}
+              <section ref={historyRef} className="sm-profile-card">
+                <h4>
+                  <History size={16} /> Enrollment history
+                </h4>
+                {live && !student.history?.length && (
+                  <p>No enrollment events available.</p>
+                )}
+                {live && student.history?.length === 50 && (
+                  <p>Latest 50 events</p>
+                )}
+                <ol className="sm-history-list">
+                  {(student.history ?? []).map((evt) => (
+                    <li key={evt.id}>
+                      <span
+                        className={`sm-history-dot sm-history-dot--${evt.action.toLowerCase()}`}
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <div className="sm-history-top">
+                          <strong>{evt.action}</strong>
+                          <span>
+                            {evt.date ? formatDateIN(evt.date) : "Date unknown"}
+                          </span>
+                        </div>
+                        <p>{evt.note}</p>
+                        {!live && <small>By {evt.actor} (simulated)</small>}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            </>
+          )}
           {/* Reserved future fee extensibility — NO fake numbers */}
           <section className="sm-profile-card sm-profile-card--reserved">
             <div className="sm-reserved-head">
@@ -568,6 +607,7 @@ export function StudentProfile({
                     <label htmlFor="deact-date">Effective date</label>
                     <input
                       id="deact-date"
+                      min={live ? student.admitted_on : undefined}
                       type="date"
                       max={todayInKolkata()}
                       value={deactDate}
@@ -597,6 +637,13 @@ export function StudentProfile({
                     (confirmMode === "deactivate"
                       ? "sm-btn--danger"
                       : "sm-btn--primary")
+                  }
+                  disabled={
+                    !!live &&
+                    confirmMode === "deactivate" &&
+                    (!deactDate ||
+                      deactDate < student.admitted_on ||
+                      deactDate > todayInKolkata())
                   }
                   onClick={() => {
                     if (confirmMode === "deactivate") {

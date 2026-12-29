@@ -1,5 +1,28 @@
 # Changelog
 
+## Connected classes and student verification
+
+- Integrated the merged Classes workspace and exercised both modules against a shared synthetic roster. Both build flags remain opt-in.
+
+## Student workspace integration (Phase 04B.2)
+
+- Added the opt-in authenticated student directory, admission, profile edits, batch transfers, deactivation, reactivation and enrollment history.
+- Added plan and batch capacity, duplicate confirmation, version conflict handling and same-request retries. The production default remains disabled.
+
+## Fee management preview (Phase 06A)
+
+- Added development-only fee structures, dues, collection, receipt and statement screens with fictional records.
+- Reconciled payment allocations, advance discounts, credit, refunds, late fees and reversals. Added mobile navigation, duplicate warning, receipt and statement checks.
+- Preserved assessed late fees on payment and added reasoned Admin waivers. Overdue totals include only the unpaid portion. Parent statements omit staff reasons.
+
+## Classes and batches database (draft)
+
+- Added tenant-scoped hierarchy RPCs, protected enrollment and legacy backfill checks. Updated the staging verifier for RPC-only hierarchy management and added PostgreSQL 17 coverage.
+
+## Student lifecycle database (draft)
+
+- Added versioned admissions and transitions, explicit profile clearing, admin history and bounded directory queries. Added actor-scoped retries, usage counts and upgrade and concurrency tests.
+
 ## Classes and batches preview
 
 - Added a shared development-only roster with class, batch, archive, admission and transfer controls. Added short-screen and cross-route regression coverage.

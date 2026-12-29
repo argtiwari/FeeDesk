@@ -53,11 +53,19 @@ type Props = {
   existingStudents: StudentRecord[];
   activeCount: number;
   planLimit: number;
+  live?: {
+    seatInfo: React.ReactNode;
+    onMobile: (phone: string) => void;
+    matches: Parameters<typeof findGuardianMatches>[1];
+    onBatch: (id: string) => void;
+    batchFull: boolean;
+    checking: boolean;
+  };
   onSave: (
     draft: StudentDraft,
     mode: "create" | "edit",
     targetId?: string,
-  ) => StudentRecord | null;
+  ) => StudentRecord | null | Promise<StudentRecord | null>;
   onClose: () => void;
 };
 
@@ -74,6 +82,7 @@ export function AdmissionDrawer({
   existingStudents,
   activeCount,
   planLimit,
+  live,
   onSave,
   onClose,
 }: Props) {
@@ -133,10 +142,17 @@ export function AdmissionDrawer({
   const lockRef = useRef(false);
 
   const dirty = JSON.stringify(draft) !== initialSnapshot;
-  const errors: FieldErrors = useMemo(
-    () => validateStudentDraft(draft, todayInKolkata()),
-    [draft],
-  );
+  const errors: FieldErrors = useMemo(() => {
+    const issues = validateStudentDraft(draft, todayInKolkata());
+    if (live && !draft.whatsapp_same && !draft.whatsapp_mobile.trim())
+      issues.whatsapp_mobile =
+        "Enter a WhatsApp number or use the primary mobile.";
+    if (live && draft.date_of_birth && draft.date_of_birth > draft.admitted_on)
+      issues.date_of_birth = "Birth date cannot follow admission.";
+    if (live && student && draft.mobile === student.mobile)
+      delete issues.mobile;
+    return issues;
+  }, [draft, live, student]);
   const normalizedMobile = normalizeMobile(draft.mobile);
   const duplicates = useMemo(
     () => checkDuplicates(draft, existingStudents, student?.id),
@@ -146,8 +162,12 @@ export function AdmissionDrawer({
     () =>
       isEdit
         ? []
-        : findGuardianMatches(draft.mobile, existingStudents, student?.id),
-    [isEdit, draft.mobile, existingStudents, student?.id],
+        : findGuardianMatches(
+            draft.mobile,
+            live?.matches ?? existingStudents,
+            student?.id,
+          ),
+    [isEdit, draft.mobile, existingStudents, student?.id, live?.matches],
   );
   const showGuardianCard =
     !isEdit &&
@@ -169,6 +189,13 @@ export function AdmissionDrawer({
     () =>
       classRecords
         ? classRecords.filter((c) => {
+            if (
+              isEdit &&
+              batchRecords?.some(
+                (b) => b.id === student?.batch_id && b.class_id === c.id,
+              )
+            )
+              return true;
             if (c.status !== "active") return false;
             if (sessionStatusMap.get(c.session_id) === "archived") return false;
             return (
@@ -179,7 +206,7 @@ export function AdmissionDrawer({
             );
           })
         : [],
-    [classRecords, batchRecords, sessionStatusMap],
+    [classRecords, batchRecords, sessionStatusMap, isEdit, student],
   );
   const dependentBatches = useMemo(() => {
     if (!batchRecords) return [];
@@ -197,8 +224,9 @@ export function AdmissionDrawer({
   const selectedBatchOcc = selectedBatchRecord
     ? getBatchOccupancy(selectedBatchRecord, existingStudents)
     : null;
-  const batchAtCapacity = !isEdit && Boolean(selectedBatchOcc?.isFull);
-  const saveBlocked = atCapacity || batchAtCapacity;
+  const batchAtCapacity =
+    !isEdit && (live ? live.batchFull : Boolean(selectedBatchOcc?.isFull));
+  const saveBlocked = atCapacity || batchAtCapacity || live?.checking;
   const selectedBatch = batchMap.get(draft.batch_id);
   const hasQuickSummary =
     Boolean(draft.name.trim()) && Boolean(selectedBatch) && expanded;
@@ -234,7 +262,8 @@ export function AdmissionDrawer({
   }, [dirty]);
 
   function requestClose() {
-    if (dirty && !busy) {
+    if (busy) return;
+    if (dirty) {
       setConfirmDiscard(true);
       return;
     }
@@ -245,6 +274,9 @@ export function AdmissionDrawer({
     key: K,
     value: StudentDraft[K],
   ) {
+    if (key === "mobile" && !isEdit)
+      live?.onMobile(normalizeMobile(String(value)));
+    if (key === "batch_id") live?.onBatch(String(value));
     setDraft((prev) => ({ ...prev, [key]: value }));
     if (key === "name" || key === "mobile" || key === "batch_id") {
       setAllowDuplicate(false);
@@ -265,6 +297,11 @@ export function AdmissionDrawer({
 
   // Explicit opt-in autofill: never overwrites entered guardian/contact details without consent.
   function applyGuardianSuggestion(suggestion: GuardianSuggestion) {
+    if (live) {
+      update("guardian_name", suggestion.guardian_name);
+      setAppliedGuardianKey(suggestion.key);
+      return;
+    }
     setDraft((prev) => ({
       ...prev,
       guardian_name: suggestion.guardian_name,
@@ -283,7 +320,7 @@ export function AdmissionDrawer({
     setAppliedGuardianKey(suggestion.key);
   }
 
-  function commit(addAnother: boolean) {
+  async function commit(addAnother: boolean) {
     if (lockRef.current || busy || saveBlocked) return;
     setSubmitAttempted(true);
     const hasErrors = Object.keys(errors).length > 0;
@@ -316,7 +353,7 @@ export function AdmissionDrawer({
       return;
     }
 
-    if (duplicates.exactMatches.length > 0 && !allowDuplicate) {
+    if (!live && duplicates.exactMatches.length > 0 && !allowDuplicate) {
       requestAnimationFrame(() => {
         drawerRef.current
           ?.querySelector<HTMLElement>(".sm-dup-warning")
@@ -334,7 +371,10 @@ export function AdmissionDrawer({
         guardian_name: draft.guardian_name.trim(),
         father_name: draft.father_name.trim(),
         mother_name: draft.mother_name.trim(),
-        mobile: normalizeMobile(draft.mobile),
+        mobile:
+          live && student && student.mobile === draft.mobile
+            ? student.mobile
+            : normalizeMobile(draft.mobile),
         alternate_mobile: draft.alternate_mobile
           ? normalizeMobile(draft.alternate_mobile)
           : "",
@@ -348,7 +388,11 @@ export function AdmissionDrawer({
         address: draft.address.trim(),
         remarks: draft.remarks.trim(),
       };
-      const saved = onSave(cleaned, isEdit ? "edit" : "create", student?.id);
+      const saved = await onSave(
+        cleaned,
+        isEdit ? "edit" : "create",
+        student?.id,
+      );
       if (!saved) return;
 
       if (addAnother && !isEdit) {
@@ -371,6 +415,9 @@ export function AdmissionDrawer({
         if (reuseBatch) {
           fresh.batch_id = cleaned.batch_id;
         }
+        live?.onBatch(fresh.batch_id);
+        live?.onMobile(normalizeMobile(fresh.mobile));
+        if (!fresh.batch_id) setSelectedClassId("");
         setDraft(fresh);
         setInitialSnapshot(JSON.stringify(fresh));
         setTouched({});
@@ -447,7 +494,7 @@ export function AdmissionDrawer({
             }
           }}
         >
-          <div className="sm-drawer-body">
+          <div className="sm-drawer-body" inert={busy}>
             {/* Smart Hybrid intro header — never promises a final ID before save */}
             <div className="sm-admission-meta">
               <div>
@@ -461,7 +508,9 @@ export function AdmissionDrawer({
                 </p>
               </div>
               <div className="sm-id-preview">
-                <span className="sm-id-prefix">{institutePrefix}</span>
+                {institutePrefix && (
+                  <span className="sm-id-prefix">{institutePrefix}</span>
+                )}
                 <strong>{isEdit ? student?.student_id : "Auto on save"}</strong>
               </div>
             </div>
@@ -578,7 +627,10 @@ export function AdmissionDrawer({
                     onBlur={() => {
                       touch("mobile");
                       const digits = normalizeMobile(draft.mobile);
-                      if (digits.length === 10) {
+                      if (
+                        digits.length === 10 &&
+                        !(live && student && student.mobile === draft.mobile)
+                      ) {
                         update("mobile", formatIndianMobile(digits));
                       }
                     }}
@@ -666,7 +718,7 @@ export function AdmissionDrawer({
               )}
 
               {/* Exact duplicate admission warning */}
-              {duplicates.exactMatches.length > 0 && (
+              {!live && duplicates.exactMatches.length > 0 && (
                 <div
                   className="sm-banner sm-banner--warning sm-dup-warning"
                   role="alert"
@@ -737,7 +789,7 @@ export function AdmissionDrawer({
                       </label>
                       <select
                         id="adm-class"
-                        disabled={isEdit && student?.active}
+                        disabled={isEdit && (Boolean(live) || student?.active)}
                         value={selectedClassId}
                         onChange={(e) => {
                           const nextClass = e.target.value;
@@ -752,6 +804,11 @@ export function AdmissionDrawer({
                         {activeClassOptions.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.name}
+                            {live &&
+                              " · " +
+                                sessionRecords?.find(
+                                  (s) => s.id === c.session_id,
+                                )?.name}
                           </option>
                         ))}
                       </select>
@@ -766,7 +823,7 @@ export function AdmissionDrawer({
                       </label>
                       <select
                         id="adm-batch"
-                        disabled={isEdit && student?.active}
+                        disabled={isEdit && (Boolean(live) || student?.active)}
                         data-field="batch_id"
                         value={draft.batch_id}
                         aria-invalid={Boolean(fieldError("batch_id"))}
@@ -789,18 +846,20 @@ export function AdmissionDrawer({
                         {dependentBatches.map((b) => {
                           const occ = getBatchOccupancy(b, existingStudents);
                           const fullNote =
-                            !isEdit && occ.isFull ? " · Full" : "";
+                            !live && !isEdit && occ.isFull ? " · Full" : "";
                           const capNote =
-                            occ.capacity !== undefined
+                            !live && occ.capacity !== undefined
                               ? ` (${occ.activeCount}/${occ.capacity}${fullNote})`
                               : "";
                           return (
                             <option
                               key={b.id}
                               value={b.id}
-                              disabled={!isEdit && occ.isFull}
+                              disabled={!live && !isEdit && occ.isFull}
                             >
-                              {b.name}
+                              {live && !selectedClassId
+                                ? batchMap.get(b.id)?.label
+                                : b.name}
                               {b.is_default ? " · Default" : ""}
                               {capNote}
                             </option>
@@ -816,7 +875,8 @@ export function AdmissionDrawer({
                           {fieldError("batch_id")}
                         </p>
                       )}
-                      {batchAtCapacity && (
+                      {live?.seatInfo}
+                      {!live && batchAtCapacity && (
                         <p className="sm-field-error" role="alert">
                           This batch is full ({selectedBatchOcc?.activeCount}/
                           {selectedBatchOcc?.capacity}). Choose another batch or
@@ -864,7 +924,7 @@ export function AdmissionDrawer({
                     </label>
                     <select
                       id="adm-batch"
-                      disabled={isEdit && student?.active}
+                      disabled={isEdit && (Boolean(live) || student?.active)}
                       data-field="batch_id"
                       value={draft.batch_id}
                       aria-invalid={Boolean(fieldError("batch_id"))}

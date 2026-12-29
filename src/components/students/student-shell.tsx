@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock3,
   Ellipsis,
+  FileText,
   FlaskConical,
   Layers,
   LayoutDashboard,
@@ -18,13 +19,16 @@ import {
 } from "lucide-react";
 import type { InstituteProfile, UserRole } from "@/lib/student-types";
 
+export type PrototypeSection =
+  "dashboard" | "students" | "classes" | "collect" | "pending" | "receipts";
+
 const navItems = [
   {
     id: "dashboard",
-    label: "Dashboard",
-    short: "Home",
+    label: "Fees & Dashboard",
+    short: "Fees",
     icon: LayoutDashboard,
-    href: "/demo/",
+    href: "/prototype/fees/",
   },
   {
     id: "students",
@@ -45,25 +49,32 @@ const navItems = [
     label: "Collect Fees",
     short: "Collect",
     icon: Wallet,
-    href: "/demo/collect/",
+    href: "/prototype/collect/",
   },
   {
     id: "pending",
     label: "Pending Fees",
     short: "Dues",
     icon: Clock3,
-    href: "/demo/pending/",
+    href: "/prototype/pending/",
+  },
+  {
+    id: "receipts",
+    label: "Receipts & Ledger",
+    short: "Receipts",
+    icon: FileText,
+    href: "/prototype/receipts/",
   },
   {
     id: "reports",
-    label: "Reports",
+    label: "Reports (Demo)",
     short: "Reports",
     icon: ChartColumn,
     href: "/demo/reports/",
   },
   {
     id: "settings",
-    label: "Settings",
+    label: "Settings (Demo)",
     short: "Settings",
     icon: Settings,
     href: "/demo/settings/",
@@ -80,7 +91,7 @@ export function StudentShell({
   institute: InstituteProfile;
   role: UserRole;
   onRoleChange: (next: UserRole) => void;
-  activeSection?: "students" | "classes";
+  activeSection?: PrototypeSection;
   children: React.ReactNode;
 }) {
   const [compact, setCompact] = useState(false);
@@ -190,10 +201,17 @@ export function StudentShell({
 
       <div className="mobile">
         <nav aria-label="Bottom navigation">
-          <Link href="/demo/">
-            <LayoutDashboard size={20} />
-            <span>Home</span>
-          </Link>
+          {activeSection === "dashboard" ? (
+            <span className="sm-mobile-active" aria-current="page">
+              <LayoutDashboard size={20} />
+              <span>Fees</span>
+            </span>
+          ) : (
+            <Link href="/prototype/fees/">
+              <LayoutDashboard size={20} />
+              <span>Fees</span>
+            </Link>
+          )}
           {activeSection === "students" ? (
             <span className="sm-mobile-active" aria-current="page">
               <Users size={20} />
@@ -205,21 +223,28 @@ export function StudentShell({
               <span>Students</span>
             </Link>
           )}
-          {activeSection === "classes" ? (
+          {activeSection === "collect" ? (
             <span className="sm-mobile-active" aria-current="page">
-              <Layers size={20} />
-              <span>Classes</span>
+              <Wallet size={20} />
+              <span>Collect</span>
             </span>
           ) : (
-            <Link href="/prototype/classes/">
-              <Layers size={20} />
-              <span>Classes</span>
+            <Link href="/prototype/collect/">
+              <Wallet size={20} />
+              <span>Collect</span>
             </Link>
           )}
-          <Link href="/demo/collect/">
-            <Wallet size={20} />
-            <span>Collect</span>
-          </Link>
+          {activeSection === "pending" ? (
+            <span className="sm-mobile-active" aria-current="page">
+              <Clock3 size={20} />
+              <span>Dues</span>
+            </span>
+          ) : (
+            <Link href="/prototype/pending/">
+              <Clock3 size={20} />
+              <span>Dues</span>
+            </Link>
+          )}
           <button
             type="button"
             aria-expanded={moreOpen}
@@ -289,22 +314,22 @@ export function StudentShell({
                     <Layers size={18} /> Classes &amp; Batches
                   </Link>
                   <Link
-                    href="/demo/pending/"
+                    href="/prototype/receipts/"
                     onClick={() => setMoreOpen(false)}
                   >
-                    <Clock3 size={18} /> Pending Fees
+                    <FileText size={18} /> Receipts &amp; Statements
                   </Link>
                   <Link
                     href="/demo/reports/"
                     onClick={() => setMoreOpen(false)}
                   >
-                    <ChartColumn size={18} /> Reports
+                    <ChartColumn size={18} /> Reports (Demo)
                   </Link>
                   <Link
                     href="/demo/settings/"
                     onClick={() => setMoreOpen(false)}
                   >
-                    <Settings size={18} /> Settings
+                    <Settings size={18} /> Settings (Demo)
                   </Link>
                 </nav>
               </div>
