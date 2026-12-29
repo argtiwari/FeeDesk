@@ -1,0 +1,137 @@
+# MyFeeDesk — AI Developer Handover Guide
+
+> **Purpose:** Enable any future AI coding agent or human developer to safely resume MyFeeDesk development **without access to prior chat conversations**.  
+> **Baseline verified:** `origin/main` at `8796458a5f0cadc10028e54abbf65b0a194ec361` (2026-12-29).
+
+---
+
+## 1. First Steps Before Any Task
+
+1. Read [`AGENTS.md`](../AGENTS.md) completely — it contains binding rules on scope, finances, security, UI, testing, and approvals.
+2. Read [`PROJECT_STATUS.md`](../PROJECT_STATUS.md) and [`docs/BUSINESS_RULES.md`](BUSINESS_RULES.md).
+3. Inspect live repository state before making assumptions:
+   ```sh
+   git fetch origin --prune
+   git worktree list
+   git status -sb
+   git log -n 10 --oneline origin/main
+   gh pr list --repo argtiwari/FeeDesk --state open
+   ```
+4. **Never work directly in a dirty or unrelated worktree.** Create a new isolated Git worktree and branch from `origin/main` (or the requested base branch) for every phase.
+5. **Check evidence status:** Clearly distinguish:
+   - **Verified (repo / CI):** directly inspected in files, git history, or GitHub Actions logs.
+   - **Owner-reported (hosted staging):** previously reported by the owner; do **not** claim re-verified unless re-run.
+   - **Planned:** approved architecture or roadmap not yet merged.
+
+---
+
+## 2. Hard Safety Boundaries (Never Violate)
+
+- **Do NOT merge into `main`**, mark draft PRs ready, or deploy to production without explicit owner approval.
+- **Do NOT access hosted Supabase**, run `db push --linked`, run `db reset`, modify live data, or trigger production emails unless explicitly authorized.
+- **Do NOT modify previously applied migration files** (`supabase/migrations/*.sql`). Always add a new timestamped migration.
+- **Do NOT disturb unrelated branches or PRs**, especially:
+  - PR #10 (`feat/account-institute-settings`, `6958c6b`)
+  - PR #19 (`feat/payment-ledger-database`, `7bd341e`) — under independent Codex review
+  - PR #20 (`feat/financial-reports-database`, `9c00d38`) — stacked on PR #19
+- **Do NOT commit secrets, credentials, `.env.local`, service-role keys, screenshots, PDFs, or real personal/student data.**
+- **Do NOT add student photo storage**, permanent receipt PDF storage, payment gateways, automated WhatsApp APIs, subscription billing, or Vercel-specific dependencies.
+- **Do NOT alter approved student capacities:** **Free 49, Starter 250, Growth 750.** (The earlier proposed Starter 199 change was **cancelled**.)
+- **Do NOT hardcode plan tiers to features** in `src/lib/feature-config.ts`; pricing/tier packaging is deferred.
+
+---
+
+## 3. Current Repository & Worktree Map
+
+Repository: `argtiwari/FeeDesk` (customer-facing brand: **MyFeeDesk**; keep repo and Cloudflare Pages project names unchanged).
+
+| Branch / PR                                | Worktree (owner machine)                   | Commit      | State                  | Notes                                                                                                                       |
+| ------------------------------------------ | ------------------------------------------ | ----------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `main`                                     | —                                          | `8796458`   | Merged                 | Through Phase 06B.1 (PR #18)                                                                                                |
+| PR #10 (`feat/account-institute-settings`) | Detached at `7538f98` (`D:/MyFeeDesk-03C`) | `6958c6b`   | OPEN (ready)           | Phase 03C, migration `000400`, Edge Function `institute-logo`; already merged `8796458`                                     |
+| PR #19 (`feat/payment-ledger-database`)    | `D:/MyFeeDesk-payment-db`                  | `7bd341e`   | DRAFT                  | Phase 06B.2, migration `000800`; under Codex review — **do not edit unprompted**                                            |
+| PR #20 (`feat/financial-reports-database`) | `D:/MyFeeDesk-reports-db`                  | `9c00d38`   | DRAFT (stacked on #19) | Phase 06B.3, migration `000900`; transaction-event reporting verified green                                                 |
+| `docs/project-handover-documentation`      | `D:/MyFeeDesk-docs`                        | _(this PR)_ | DRAFT                  | Documentation-only handover PR                                                                                              |
+| `D:/MyFeeDesk-Antigravity`                 | Old branch `feat/classes-batches-database` | `7d3cff9`   | Dirty (local)          | Contains unrelated unstaged edits (`AGENTS.md`, `supabase/tests/run.sh`, untracked `upgrade_06b2.sh`) — **leave untouched** |
+
+> Historical merged worktrees (`D:/MyFeeDesk-fee-db`, `D:/MyFeeDesk-fee-ui`, `D:/MyFeeDesk-classes-int`, `D:/MyFeeDesk-student-db`) correspond to merged PRs #14–#18. Verify before removing anything.
+
+---
+
+## 4. Critical Gotchas for Future Agents
+
+1. **Migration timestamp gap (`000400`):** `main` has `000100`, `000200`, `000300`, `000500`, `000600`, `000700`. **`20261224000400_account_settings.sql` lives on open PR #10.** Always reconcile the actual hosted migration ledger before applying any migration or picking new timestamps.
+2. **Stacked PR #20:** PR #20 targets `feat/payment-ledger-database` (PR #19). After PR #19 merges to `main`, retarget PR #20 to `main`, reconcile any review edits from PR #19, and rerun full CI before merging.
+3. **Production export excludes `*.dev.tsx`:** Development prototypes under `src/app/prototype/` use `page.dev.tsx` and are stripped from production builds by `next.config.ts`. `scripts/verify-export.mjs` fails the build if prototype paths, fictional IDs, or demo data leak into `out/`.
+4. **Feature flags are default-off in production:** `NEXT_PUBLIC_REGISTRATION_ENABLED`, `NEXT_PUBLIC_STUDENTS_ENABLED`, and `NEXT_PUBLIC_CLASSES_ENABLED` must stay `false`/unset in production until staging approval. CI sets them to `"true"` with **synthetic** Supabase URL/key and intercepts all requests in Playwright.
+5. **No floating-point money, ever:** Store and compute INR exclusively as integer paise (`bigint`/`integer` in SQL, integer `number`/`bigint` in TS) with deterministic half-up rounding (`fee_private.round_half_up_div`, `roundHalfUpDiv` in `src/lib/fee-math.ts`).
+6. **Lock ordering prevents deadlocks:** Always follow `lock_tenant_write` (`institute_subscriptions FOR UPDATE`) → `students FOR UPDATE` → `institute_billing_settings FOR SHARE` → `fee_charges FOR UPDATE ORDER BY id ASC` → `payments FOR UPDATE ORDER BY id ASC` → private numbering tables (`student_numbers`, `receipt_numbers`, `refund_numbers`).
+7. **Transaction-event reporting (`000900`):** Gross = all receipts by `paid_on` (IST); Reversals = cancelled receipts by `(reversed_at AT TIME ZONE 'Asia/Kolkata')::date`; Refunds = refunds by `refunded_on`; Net = `gross - reversals - refunds`. Do not revert to filtering gross by `status = 'completed'`.
+8. **Zero persistent PDFs:** Do not store generated receipt PDFs/images/base64 blobs in PostgreSQL or Supabase Storage. Render on demand in the browser from immutable `receipt_snapshots`.
+9. **Windows PowerShell 5.1 specifics:** Do not use `&&`/`||` chaining or POSIX flags (`head -n`, `rm -rf`). Use `;` and PowerShell cmdlets. Keep `supabase/tests/*.sh` files strictly **LF** line endings. When using `.NET` `[IO.File]` methods, pass full absolute paths.
+10. **Documentation drift to be aware of:** `docs/database.md` lines 78–83 duplicate the `00600` student RPC bullet block inside the `00700` section; `docs/student-rpc.md` header and several `CHANGELOG.md` headings still say `draft` for already-merged phases. Update those in a targeted cleanup PR if requested.
+
+---
+
+## 5. Exact Validation Commands
+
+Run from the root of the active worktree:
+
+```sh
+# Frontend & static export checks
+npm run format:check
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run verify:export
+
+# Playwright E2E against ./out (requires synthetic env vars matching .github/workflows/validate.yml)
+npm run test:e2e -- --project="chromium-*"
+npm run test:e2e -- --project="webkit-*"
+
+# Development prototype checks (only while npm run dev runs on 127.0.0.1:4312)
+node scripts/check-prototypes.mjs
+node scripts/check-fees.mjs
+
+# Database suite (requires PostgreSQL 17/18 server tools, run as non-root Linux/Docker user)
+export PATH="$(pg_config --bindir):$PATH"
+bash supabase/tests/run.sh
+```
+
+CI (`.github/workflows/validate.yml`) runs automatically on every PR and push to `main`:
+
+- `prototype` (Chromium + format/typecheck/lint/unit/build/verify:export/E2E)
+- `webkit` (WebKit + build/verify:export/E2E)
+- `database` (host PostgreSQL 18 + isolated `postgres:17-bookworm` container with `--network none`)
+- `Cloudflare Pages` preview build (external check)
+
+---
+
+## 6. Exact Next Tasks (In Priority Order)
+
+1. **PR #10 (`000400`) staging gate & merge** — Complete owner-side staging verification (real PKCE recovery email, link reuse/expiry rejection, password change, two-device logout, private logo replace/remove, partial-failure audit reconciliation) before owner authorizes merge.
+2. **PR #19 (`000800`) Codex review & merge** — Resolve any review findings without weakening assertions or historical policy immutability; rerun PG 17 & 18 CI.
+3. **PR #20 (`000900`) restack & merge** — After PR #19 merges, retarget PR #20 to `main`, verify zero conflicts with PR #19's final state, confirm CI passes.
+4. **Phase 06C — Real Financial Frontend Integration** — Connect authenticated `/app/` workspace behind default-disabled flag(s) to `000700`–`000900` RPCs:
+   - Fee structure & rules management, billing settings, late-fee policy (default OFF), concessions & waivers.
+   - Mobile-first fee collection (preview hash confirmation, duplicate 10-min warning with **View existing receipt** primary, split/partial/advance, excess credit confirmation).
+   - Client-side on-demand receipt printing (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`.
+   - Dashboard, pending fees directory (cursor pagination), student statement report, reports, and manual WhatsApp reminder/share previews.
+5. **Staging E2E & Private Beta Readiness** — Full migration ledger check (`000100` → `000900`), encrypted off-site backups covering `fee_private`, custom SMTP with SPF/DKIM/DMARC, real two-institute staging verification for Admin & Accountant, gradual flag rollout.
+
+---
+
+## 7. Quick Reference to Documentation
+
+- [`AGENTS.md`](../AGENTS.md) — Permanent engineering rules
+- [`PROJECT_STATUS.md`](../PROJECT_STATUS.md) — Current phase & PR tracker
+- [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) — Tech stack, folder tree, runtime boundaries
+- [`docs/DEVELOPMENT_ROADMAP.md`](DEVELOPMENT_ROADMAP.md) — PR dependency graph & future phases
+- [`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md) — Feature-by-feature status matrix
+- [`docs/BUSINESS_RULES.md`](BUSINESS_RULES.md) — Non-negotiable financial & operational rules
+- [`docs/SECURITY_AND_PERMISSIONS.md`](SECURITY_AND_PERMISSIONS.md) — RLS, RBAC, PKCE, privacy
+- [`docs/BACKUP_AND_RECOVERY.md`](BACKUP_AND_RECOVERY.md) — Backup limits & recovery runbook
+- [`docs/DEPLOYMENT_GUIDE.md`](DEPLOYMENT_GUIDE.md) — Env vars, flags, migrations, Cloudflare Pages
+- [`docs/DEVELOPER_ONBOARDING.md`](DEVELOPER_ONBOARDING.md) — Local setup, tests, CI, conventions
+- RPC contracts: [`docs/database.md`](database.md), [`docs/onboarding.md`](onboarding.md), [`docs/student-rpc.md`](student-rpc.md), [`docs/fee-rpc.md`](fee-rpc.md) (and on draft PR branches: `docs/account-settings.md` on #10, `docs/payment-rpc.md` on #19, `docs/financial-reports-rpc.md` on #20)

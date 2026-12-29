@@ -219,6 +219,15 @@ Use clean feature branches and pull requests.
 Do not merge into main without my approval.
 Do not deploy to production without my approval.
 
+## DOCUMENTATION MAINTENANCE
+
+After every completed phase, merge, or architecture/policy change:
+
+- Update `PROJECT_STATUS.md` and `CHANGELOG.md` with verified commits, PR status and remaining pending tasks.
+- Update affected handover docs under `docs/` (`AI_HANDOVER.md`, `ARCHITECTURE.md`, `DEVELOPMENT_ROADMAP.md`, `FEATURE_STATUS.md`, `SECURITY_AND_PERMISSIONS.md`, `BACKUP_AND_RECOVERY.md`, `DEPLOYMENT_GUIDE.md`, `BUSINESS_RULES.md`, `DEVELOPER_ONBOARDING.md` and relevant RPC contracts).
+- Clearly distinguish verified repo/CI facts, owner-reported hosted checks and planned features.
+- Keep documentation free of credentials, tokens and real personal/student data.
+
 ## Completion report
 
 Report implementation, folder structure, dependency versions, validation results, production build, static export, GitHub Actions status, PR link if available, known limitations and required manual steps. Stop at the end of each phase and wait for instructions.

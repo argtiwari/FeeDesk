@@ -1,114 +1,124 @@
 # Project status
 
-## Phase 01A — Foundation
+> **Last updated:** 2026-12-29  
+> **Baseline `main`:** `8796458a5f0cadc10028e54abbf65b0a194ec361` (`8796458`, post-merge of PR #18)  
+> **Evidence labels used below:**
+>
+> - **Verified (repo / CI):** Checked directly against repository files, Git history, or GitHub Actions runs.
+> - **Owner-reported (hosted staging):** Reported as verified by the project owner in a hosted staging environment; not independently re-run by CI.
+> - **Planned / Not yet implemented:** Approved scope or roadmap item with no merged implementation yet.
 
-- [x] Inspect the README-only baseline and establish permanent engineering rules.
-- [x] Configure Next.js static export, strict TypeScript, Tailwind and shadcn/ui.
-- [x] Add design tokens, a responsive shell and a temporary foundation preview.
-- [x] Configure ESLint, Prettier, Vitest, Playwright and pull request validation.
-- [x] Document setup and environment boundaries.
-- [x] Build the production export and test its pages at 320, 390, 768 and 1440 pixels.
+## Approved Subscription Limits (Current & Unchanged)
 
-- [x] Merge PR #1 and verify main.
+| Plan    | Active students | Admins | Accountants | Monthly (INR) | Yearly (INR) |
+| ------- | --------------: | -----: | ----------: | ------------: | -----------: |
+| Free    |              49 |      1 |           0 |            ₹0 |           ₹0 |
+| Starter |             250 |      1 |           1 |          ₹499 |       ₹4,999 |
+| Growth  |             750 |      1 |           3 |          ₹999 |       ₹9,999 |
 
-## Phase 01B — Interactive prototype
+- The earlier proposed Starter reduction from 250 to 199 was **cancelled** by the owner. `src/lib/pricing.ts`, `supabase/migrations/20261224000100_foundation.sql`, and `docs/database.md` all agree on **49 / 250 / 750**.
+- Pricing amounts and tier feature assignments remain deferred until product completion (`src/lib/feature-config.ts`).
 
-- [x] Replace the temporary overview with a mobile-first dashboard and navigation.
-- [x] Connect student, payment and overdue views to one fictional dataset.
-- [x] Add simulated review, receipt and reminder previews and read-only secondary modules.
-- [x] Expand automated coverage to eight routes and seven viewport widths.
+## Merged Phases (`main` at `8796458`)
 
-- [x] Harden search, payment editing, filtered balances and mobile edge cases on PR #2.
-- [x] Merge PR #2 into main.
+### Phase 01A — Foundation (PR #1, merged `3f56737`)
 
-## Phase 01D.1 — MyFeeDesk marketing and brand
+- [x] **Verified (repo / CI):** Next.js App Router static export, strict TypeScript, Tailwind CSS, shadcn/ui, design tokens, responsive shell, ESLint, Prettier, Vitest, Playwright, and GitHub Actions validation.
 
-- [x] Add the folded M identity, locally hosted fonts, icons and social preview.
-- [x] Publishable static homepage with register comparison, real product previews, demo and planned features, launch pricing and FAQs.
-- [x] Separate demo layout under `/demo/`, legacy bookmark forwarding and return navigation.
-- [x] Add canonical metadata, sitemap, robots directives and an automated static export check.
-- [x] Extend browser coverage for responsive marketing, keyboard navigation and demo entry and exit.
-- [x] Merge PR #3 and verify the post-merge workflow and automatic Pages check.
+### Phase 01B — Interactive prototype (PR #2, merged `e13a0b6`)
 
-## Phase 01D.2 — Interactive marketing
+- [x] **Verified (repo / CI):** Mobile-first dashboard and 7 secondary demo modules connected to one fictional dataset, simulated review/receipt/reminder previews, responsive checks across 7 viewport widths.
 
-- [x] Add a separate in-memory register simulation, review, receipt and reset on the homepage.
-- [x] Add billing controls and calculator using the central pricing configuration.
-- [x] Support optional WhatsApp click-to-chat links. Leave them hidden by default.
-- [x] Extend unit and responsive browser coverage. Keep the approved demo independent and the site English-only.
+### Phase 01D.1 — MyFeeDesk marketing and brand (PR #3, merged `1f2ad30`)
 
-- [x] Merge PR #4 into main.
+- [x] **Verified (repo / CI):** Folded blue M identity (`public/brand`), locally hosted fonts, icons, social preview, static homepage at `/`, separate noindex demo at `/demo/`, legacy bookmark forwarding, canonical metadata, sitemap, robots directives, and `scripts/verify-export.mjs`.
 
-## Phase 02A — Supabase foundation
+### Phase 01D.2 — Interactive marketing (PR #4, merged `724c9fa`)
 
-- [x] Add nine tables, tenant constraints, restricted grants, RLS, audit events and atomic student and role limits.
-- [x] Add independent student numbering, accountant admissions, tenant student keys and audited subscription terms with read-only expiry.
-- [x] Test two institutes and competing writers in disposable PostgreSQL and document future hosted setup and recovery.
+- [x] **Verified (repo / CI):** Independent homepage register simulation, synchronized billing controls and pricing calculator (`src/lib/pricing.ts`), optional `NEXT_PUBLIC_WHATSAPP_NUMBER` enquiry links (hidden by default).
 
-- [x] Merge PR #5. The owner reports both hosted migrations applied and metadata checks passed.
+### Phase 02A — Supabase foundation (PR #5, merged `20bcf80`)
 
-## Phase 02C — Hosted verification preparation
+- [x] **Verified (repo / CI):** Migrations `20261224000100_foundation.sql` and `20261224000200_admissions_and_terms.sql` adding tenant tables, RLS, restricted grants, audit logs, atomic student/role limits, independent student numbering, and audited subscription terms with read-only expiry.
+- [x] **Owner-reported (hosted staging):** Both migrations applied and metadata checks passed.
 
-- [x] Prepare isolated Auth and Data API checks with separate staging fixture setup and guarded cleanup.
+### Phase 02C — Hosted verification preparation (PR #6, merged `ec9a5ad`)
 
-- [x] Merge PR #6. The owner reports all four hosted verification groups passed and staging SQL cleanup completed.
+- [x] **Verified (repo / CI):** Offline staging fixture generator (`supabase/verification/prepare.mjs`) and guarded manual Auth/Data API runner (`check.mjs` / `check.ps1`).
+- [x] **Owner-reported (hosted staging):** All four hosted verification groups passed and staging SQL cleanup completed.
 
-## Phase 03A — Authentication and protected workspace
+### Phase 03A — Authentication and protected workspace (PR #7, merged `9482a45`)
 
-- [x] Add optional email/password sign-in, SDK-managed sessions and a protected static shell.
-- [x] Read the authenticated user's profile and active institute memberships under existing RLS. Keep demo data separate.
-- [x] Add simulated authentication browser tests and static export checks.
+- [x] **Verified (repo / CI):** Optional `/login/` and `/app/` static shells using `@supabase/supabase-js` with PKCE, RLS-scoped membership reads, role-aware navigation, and simulated Auth browser tests.
+- [x] **Owner-reported (hosted staging):** Login, session persistence, logout, and protected access confirmed.
 
-- [x] PR #7 merged. Owner confirmed staging login, session persistence, logout and protected access.
+### Phase 03B — Institute onboarding (PR #8 `650dfdf`, follow-up PR #9 `6aaedb0`)
 
-## Phase 03B — Institute onboarding
+- [x] **Verified (repo / CI):** Migration `20261224000300_onboarding.sql`, opt-in `/register/` flow (`NEXT_PUBLIC_REGISTRATION_ENABLED`), PKCE email verification, pending review screen, and `fee_private.approve_application`. Follow-up PR #9 improved email correction and short desktop layouts.
+- [x] **Owner-reported (hosted staging):** Real registration, email confirmation, pending approval, manual SQL approval, and authenticated dashboard access verified.
+- [ ] **Production:** Registration remains disabled pending launch approval, custom SMTP setup, and production migration review.
 
-- [x] Add optional registration, email confirmation, pending status and owner-only approval. See [staging guide](docs/onboarding.md).
-- [x] Test onboarding in disposable PostgreSQL and with simulated Auth.
-- [x] PR #8 merged at `650dfdf`. The owner verified real registration, email confirmation, pending approval, manual SQL approval and authenticated dashboard access in hosted staging.
-- Production registration stays disabled. Production migration and email setup require separate approval.
+### Phase 04A — Student management UI prototype (PR #11, merged `308eab0`)
 
-## Student management preview
+- [x] **Verified (repo / CI):** Development-only `/prototype/students/` (`*.dev.tsx`, excluded from production export). Fictional in-memory records, Smart Hybrid admission, sibling suggestions, CSV import preview, A4 print layout with physical photo box (no student image storage in MVP).
 
-- Development only at `/prototype/students/`. Fictional in-memory records, initials and a printable physical photo box. Never enter real student details. No student image handling or backend writes.
+### Phase 05A — Classes and batches UI prototype (PR #12, merged `61c62ac`)
 
-## Classes and batches preview
+- [x] **Verified (repo / CI):** Development-only `/prototype/classes/` (`*.dev.tsx`, excluded from production export). Shares in-memory store with `/prototype/students/`, enforces single active batch per student, batch transfers, and role preview (fictional only).
 
-- Development only at `/prototype/classes/`. Admissions and transfers share the student directory's in-memory store. One current batch per active student. Transfer preserves identity and records history. Role switches are fictional previews, never authorization.
-- With Playwright Chromium installed, run `npm run dev -- --hostname 127.0.0.1 --port 4312` and in another terminal run `node scripts/check-prototypes.mjs`. This exercises the two development routes. The normal Playwright suite uses only the production export.
-- Before production wiring, require tenant-scoped constraints, transactional capacity and history checks, and server-enforced permissions. The owner confirmed Starter remains at **250** students (proposed 199 reduction cancelled). Free stays at **49** and Growth at **750**.
+### Phase 05B.1 — Sessions, classes and batches database foundation (PR #13, merged `a9b8e08`)
 
-## Phase 04B.1 — Student lifecycle database
+- [x] **Verified (repo / CI):** Migration `20261226000500_classes_batches_foundation.sql` with tenant/session/class composite foreign keys, normalized name uniqueness, single default batch per class, archive/restore lifecycle protection, preflight `preflight_05b1.sql`, legacy upgrade/rollback tests, and concurrency tests.
+- [ ] **Hosted rollout:** Pending migration ledger reconciliation with PR #10 (`000400`) and owner approval.
 
-- PR #15 merged at `b5648f4` with RPC-only writes, version checks, scoped retries, directory counts and admin enrollment history. See the [frontend contract](docs/student-rpc.md).
-- Local upgrade and rollback coverage includes legacy identities, timestamps, audit history and numbering. Hosted rollout remains pending. Reconcile 00400 and 00500 before 00600.
+### Phase 06A — Fee management, collection, receipts and ledger UI prototype (PR #14, merged `c657679`)
 
-## Phase 04B.2 — Student workspace integration
+- [x] **Verified (repo / CI):** Development-only `/prototype/fees/`, `/prototype/collect/`, `/prototype/pending/`, and `/prototype/receipts/` (`*.dev.tsx`, excluded from production export). Covers fee rules, joining policies, concessions/waivers, late fees (default OFF), fast collection, split/partial/advance payments, A4/A4-dual/A5/thermal receipts, cancelled receipt watermark, statements, and duplicate warnings.
+- Run locally via `npm run dev -- --hostname 127.0.0.1 --port 4312` with `node scripts/check-prototypes.mjs` and `node scripts/check-fees.mjs`.
 
-- The authenticated Students section uses all nine [student RPCs](docs/student-rpc.md). The real directory and development preview share presentation components only. Print templates, import tools and sample data remain in development.
-- Leave `NEXT_PUBLIC_STUDENTS_ENABLED` unset or false in production. It is a build-time flag separate from Classes. CI enables it with intercepted Auth and Data API fixtures. No hosted verification is implied.
-- Student writes use the current session and office. A retry within the active form reuses its request key and payload. On a reload or session change, check the directory and history before resubmitting. No personal drafts or keys are persisted. Profile history displays the latest 50 events available to admins.
-- Pending separate approval, verify migration order, backups and staging access before enabling a staging build. Check both roles, tenant isolation, concurrent edits, seat limits and retry reconciliation with real staging sessions.
+### Phase 04B.1 — Student lifecycle database (PR #15, merged `b5648f4`)
 
-The Students and Classes flags are independent. Keep both off in production. CI uses an intercepted shared roster to check that enrollment changes update usage and batch counts across workspaces.
+- [x] **Verified (repo / CI):** Migration `20261228000600_student_lifecycle.sql` with RPC-only writes (`admit_student`, `update_student_profile`, `transfer_student_batch`, `deactivate_student`, `reactivate_student`), optimistic `version` checks, actor-scoped idempotency with SHA-256 payload fingerprints, append-only `student_enrollment_events` with honest `baseline` rows, bounded reads (`search_students`, `student_counts`, `check_student_duplicates`, `get_student_profile`), `preflight_04b1.sql`, upgrade/rollback, and concurrency tests. Contract: [docs/student-rpc.md](docs/student-rpc.md).
+- [ ] **Hosted rollout:** Pending reconciliation with PR #10 (`000400`) and staging approval.
 
-## Phase 05B.1 — Classes and batches database
+### Phase 05B.2 — Real classes and batches frontend integration (PR #16, merged `6337dc7`)
 
-- Draft 00500 includes guarded enrollment, legacy upgrade and rollback fixtures, and concurrent admission tests. See the [database guide](docs/database.md).
-- No hosted rollout or frontend wiring. Reconcile PR #10 migration order before staging. Enrollment history and production transfer operations remain future work.
+- [x] **Verified (repo / CI):** Authenticated Classes workspace using all nine hierarchy RPCs behind build-time flag `NEXT_PUBLIC_CLASSES_ENABLED` (default `false`), guided first-time setup, `student_counts`-bracketed occupancy scanning without 1,000-row truncation, and simulated browser E2E tests.
+- [ ] **Hosted rollout:** Keep flag disabled in production until staging verification completes.
 
-## Phase 06A — Fee management preview
+### Phase 04B.2 — Real student management frontend integration (PR #17, merged `30e10b1`)
 
-- PR #14 shares the in-memory student and batch store. The development routes are `/prototype/fees/`, `/prototype/collect/`, `/prototype/pending/` and `/prototype/receipts/`. Refresh resets the fictional ledger. No real transactions or database writes.
-- Run `node scripts/check-fees.mjs` and `node scripts/check-prototypes.mjs` against the development server on port 4312 with Playwright Chromium installed. The fee test fixes the browser clock to December 2026 to match the examples.
-- Current outstanding excludes upcoming periods. Gross collections exclude cancellations and credit applications. Refunds are separate. Credit applied plus fresh funds must equal fee allocations plus new credit.
-- Only fully funded, previously unpaid future tuition months qualify for the configured advance discount. Round the combined amount once in paise. Excess funds become visible credit. A positive late fee is fixed on the first payment that includes it. Active receipt allocations carry both adjustments so cancellation can restore dues.
-- Prospective tuition uses the latest applicable student, batch or class rate on the due date. Existing charges stay unchanged. Parent statements omit private adjustment reasons.
-- Admin can waive unpaid late fees with a reason. The statement keeps the assessment and dated waiver separate. Reprints preserve the balance at payment.
-- Before backend integration, define posting dates for historical adjustments. Persistent idempotency, concurrent transactions and authorization require separate backend work.
+- [x] **Verified (repo / CI):** Authenticated Students workspace using all nine student RPCs behind build-time flag `NEXT_PUBLIC_STUDENTS_ENABLED` (default `false`), shared enrollment and occupancy verification with Classes, duplicate confirmation, optimistic conflict handling, same-request retry key reuse, and latest 50 admin enrollment events.
+- [ ] **Hosted rollout:** Keep flag disabled in production until staging verification completes.
 
-## Phase 06B.1 — Financial database & fee generation engine
+### Phase 06B.1 — Financial database and fee generation engine (PR #18, merged `8796458`)
 
-- Draft PR adds `20261229000700_fee_generation_foundation.sql` with tenant-scoped integer-paise financial tables, fee categories, billing settings, versioned late-fee policies, effective-dated fee rules, concessions, waivers, permanent fee charges, financial idempotency, and audit history. See [docs/fee-rpc.md](docs/fee-rpc.md).
-- Supports manual (default) and automatic monthly tuition generation (no hosted scheduler), preview hash revalidation, mid-month transfer history lookup, explicit zero vs missing fee configuration, and duplicate-charge prevention.
-- Payment collection, receipt issuance (`RCP-YYYY-YY-00001`), advance discount awarding, refunds, and reversals remain Phase 06B.2.
+- [x] **Verified (repo / CI):** Migration `20261229000700_fee_generation_foundation.sql` with tenant-safe integer-paise financial tables, effective-dated fee rules (`student → batch → class`), explicit zero vs missing config, mid-month transfer resolution via enrollment history, joining/pro-rata/anniversary/free-last-N-days rules, concessions, append-only waivers, versioned late-fee policies, manual (default) and gated internal automatic monthly generation (`fee_private.execute_automatic_fee_generation`, revoked from all client/service roles), populated two-institute upgrade/rollback tests, and concurrency tests. Contract: [docs/fee-rpc.md](docs/fee-rpc.md).
+- [ ] **Hosted rollout:** Pending PR #10/`000800`/`000900` sequence review and staging approval. No scheduler/cron is active.
+
+## Open & Draft Pull Requests (Not Yet Merged)
+
+| PR  | Branch                            | Base                           | Head Commit | Status                               | CI (Verified)                                                                                 | Summary                                                                                                                                                                                                                                                                                                                                       |
+| --- | --------------------------------- | ------------------------------ | ----------- | ------------------------------------ | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #10 | `feat/account-institute-settings` | `main` (`8796458` merged in)   | `6958c6b`   | **OPEN** (Ready; awaiting approval)  | All 4 checks pass (`52501437212`: `database`, `prototype`, `webkit`, `Cloudflare Pages`)      | Phase 03C: password recovery (PKCE), password changes, profile/institute settings, `20261224000400_account_settings.sql`, `institute-logo` Edge Function, `plan_usage`, updated staging verifier. **Owner reported `00400` and Edge Function verified on staging; recovery/email/partial-failure checks still gated before merge.**           |
+| #19 | `feat/payment-ledger-database`    | `main`                         | `7bd341e`   | **DRAFT** (Independent Codex review) | All 4 checks pass (`52503397528`: PG 18.7 & 17.12, `prototype`, `webkit`, `Cloudflare Pages`) | Phase 06B.2: `20261230000800_payment_ledger.sql`, transactional payment collection, split/partial/advance payments, `RCP-YYYY-YY-00001` numbering, immutable JSONB `receipt_snapshots` (no stored PDFs), credit ledger, source-payment-capped refunds, immutable `advance_discount_policy_snapshot`, Admin reversals, WhatsApp data payloads. |
+| #20 | `feat/financial-reports-database` | `feat/payment-ledger-database` | `9c00d38`   | **DRAFT** (Stacked on PR #19)        | All 4 checks pass (`52523738841`: PG 18.7 & 17.12, `prototype`, `webkit`, `Cloudflare Pages`) | Phase 06B.3: `20261231000900_financial_reports.sql`, read-only dashboard, pending fees directory (cursor paginated), student statement report, collection/outstanding/concession/refund/advance/reminder RPCs unified on **transaction-event semantics**, 11-scenario `R4` reconciliation suite.                                              |
+
+## Known Documentation Gaps in Existing Merged Files
+
+These were left untouched on this documentation branch to avoid rewriting existing phase docs unnecessarily:
+
+- `docs/database.md` contains a duplicated bullet block under `## Financial database & fee generation engine (00700)` describing student RPCs (copied from the `00600` section above it).
+- `docs/student-rpc.md` title still reads `draft 00600` and `CHANGELOG.md` headings still say `(draft)` for Phases 04B.1, 05B.1, and 06B.1 even though PRs #13, #15, and #18 are merged.
+- `supabase/verification/README.md` on `main` documents the legacy `00500` rehearsal; PR #10 updates it for the `00600` cutoff.
+
+## Pending Work & Exact Next Tasks (Priority Order)
+
+1. **Complete independent review & merge of PR #10 (`000400`)** — Verify real staging PKCE recovery email, expired/reused link rejection, password change, two-device global sign-out, private logo replacement/removal, audit reconciliation on partial failure, and `00400` migration ordering.
+2. **Complete Codex review & merge of PR #19 (`000800`)** — Transactional payment ledger, receipts, credits, refunds, reversals, and WhatsApp share payloads.
+3. **Rebase/verify & merge PR #20 (`000900`)** — Repoint base from `feat/payment-ledger-database` to `main` after PR #19 merges; re-run full CI before merge.
+4. **Phase 06C — Real Fee Management, Collection, Receipts & Reports Frontend Integration** — Connect authenticated workspace behind default-disabled feature flags (e.g. `NEXT_PUBLIC_FEES_ENABLED`) to `000700`, `000800`, and `000900` RPCs; implement client-side PDF rendering (A4, A4-dual, A5 default, 80mm thermal) from `receipt_snapshots` with zero persistent PDF storage; wire manual WhatsApp click-to-chat previews.
+5. **End-to-End Staging Rehearsal & Private Beta Readiness** — Reconcile staging migration ledger (`000100` → `000900`), configure automated off-site encrypted backups including `fee_private`, configure custom SMTP (SPF/DKIM/DMARC), run real Auth/PostgREST E2E tests across two institutes for Admin and Accountant roles, and decide on enabling feature flags for private beta.
+6. **Pre-launch Commercial Decisions (Deferred)** — Finalize tier feature eligibility (`src/lib/feature-config.ts`) and confirm whether to keep current planned launch pricing (Free ₹0 / Starter ₹499 / Growth ₹999).
+
+See [docs/AI_HANDOVER.md](docs/AI_HANDOVER.md) for agent continuation instructions and [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) for dependency order.
