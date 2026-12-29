@@ -84,6 +84,8 @@ declare
   v_t1 constant uuid := 'c1111111-1111-1111-1111-111111111111';
   v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
   v_cur_ym text := to_char(v_today, 'YYYY-MM');
+  v_cur_late bigint := case when v_today > fee_private.billing_due_date(to_char(v_today, 'YYYY-MM'), 10) then 5000::bigint else 0::bigint end;
+  v_dues_total bigint := 205000::bigint + case when v_today > fee_private.billing_due_date(to_char(v_today, 'YYYY-MM'), 10) then 5000::bigint else 0::bigint end;
   v_prev_ym text := to_char((date_trunc('month', v_today) - interval '1 month')::date, 'YYYY-MM');
   v_fut1 text := to_char((date_trunc('month', v_today) + interval '1 month')::date, 'YYYY-MM');
   v_fut2 text := to_char((date_trunc('month', v_today) + interval '2 months')::date, 'YYYY-MM');
@@ -141,9 +143,9 @@ begin
   perform public.execute_monthly_fee_generation(v_t1, 'pg-fut3-00001', v_fut3, 'institute', null,
     public.preview_monthly_fee_generation(v_t1, v_fut3, 'institute', null, null, 50)->>'preview_hash', 'manual', true);
 
-  -- (A) Oldest-dues-first partial + split payment (₹600 Cash on prev ₹1,000 + ₹50 late = ₹1,050; then ₹1,000 split)
+  -- (A) Oldest-dues-first partial + split payment (prev ₹1,000 + ₹50 late = ₹1,050; cur is also overdue after the 10th!)
   v_prev := public.preview_payment_collection(v_t1, v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true);
-  assert (v_prev->>'previous_dues_before_paise')::bigint = 105000;
+  assert (v_prev->>'previous_dues_before_paise')::bigint = case when v_cur_late > 0 then v_dues_total else 105000 end;
   -- Must require explicit confirmation!
   begin
     perform public.collect_payment(v_t1, 'pay-unconf-01', v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', false);
@@ -218,12 +220,16 @@ begin
   v_p_late := (public.collect_payment(v_t1, 'pay-late-p001', v_s_late, '[{"method":"Cash","amount_paise":100000}]'::jsonb, 'manual',
     jsonb_build_array(jsonb_build_object('charge_id', v_c_prev, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
   assert (select paid_principal_paise = 100000 and assessed_late_paise = 5000 and paid_late_paise = 0 from public.fee_charges where id = v_c_prev);
-  assert (public.get_student_account_summary(v_t1, v_s_late)->>'overdue_amount_paise')::bigint = 5000;
+  assert (
+    select (c->>'principal_balance_paise')::bigint = 0 and (c->>'late_fee_balance_paise')::bigint = 5000
+    from jsonb_array_elements(public.get_student_account_summary(v_t1, v_s_late)->'charges') c
+    where (c->>'id')::uuid = v_c_prev
+  );
 
   -- (D) Advance payment (3 future tuition months @ ₹1,000 = ₹3,000 -> 5% discount ₹150 = ₹2,850 paid!)
   -- First pay prev + cur for v_s_adv so only 3 future months remain.
-  v_prev := public.preview_payment_collection(v_t1, v_s_adv, '[{"method":"UPI","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false);
-  perform public.collect_payment(v_t1, 'pay-adv-dues1', v_s_adv, '[{"method":"UPI","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false, v_prev->>'preview_hash', true);
+  v_prev := public.preview_payment_collection(v_t1, v_s_adv, jsonb_build_array(jsonb_build_object('method', 'UPI', 'amount_paise', v_dues_total)), 'oldest_first', null, false, false);
+  perform public.collect_payment(v_t1, 'pay-adv-dues1', v_s_adv, jsonb_build_array(jsonb_build_object('method', 'UPI', 'amount_paise', v_dues_total)), 'oldest_first', null, false, false, v_prev->>'preview_hash', true);
   select id into v_c_f1 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut1;
   select id into v_c_f2 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut2;
   select id into v_c_f3 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut3;
@@ -275,17 +281,17 @@ begin
   exception when check_violation then null; end;
 
   -- (E) Student credit ledger & chronological reversal protection:
-  -- Deposit A creates ₹500 excess credit (all 5 months net = 1050 + 1000 + 2850 = ₹4,900; pay ₹5,400 -> ₹500 credit) ->
+  -- Deposit A creates ₹500 excess credit (all 5 months net = v_dues_total + ₹2,850; add ₹500 excess) ->
   -- refund ₹300 -> Deposit B later creates ₹400 credit ->
   -- Reversing Deposit A MUST FAIL because later deposit B cannot fund earlier refund!
-  v_prev := public.preview_payment_collection(v_t1, v_s_cred, '[{"method":"Cash","amount_paise":540000}]'::jsonb, 'oldest_first', null, false, true);
+  v_prev := public.preview_payment_collection(v_t1, v_s_cred, jsonb_build_array(jsonb_build_object('method', 'Cash', 'amount_paise', v_dues_total + 285000 + 50000)), 'oldest_first', null, false, true);
   assert (v_prev->>'credit_added_paise')::bigint = 50000;
   -- Must require explicit confirmation for excess credit!
   begin
-    perform public.collect_payment(v_t1, 'pay-cr-noexc1', v_s_cred, '[{"method":"Cash","amount_paise":540000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, false);
+    perform public.collect_payment(v_t1, 'pay-cr-noexc1', v_s_cred, jsonb_build_array(jsonb_build_object('method', 'Cash', 'amount_paise', v_dues_total + 285000 + 50000)), 'oldest_first', null, false, true, v_prev->>'preview_hash', true, false);
     raise exception 'unconfirmed excess credit allowed';
   exception when invalid_parameter_value then null; end;
-  v_p_cred_a := (public.collect_payment(v_t1, 'pay-cr-a-0001', v_s_cred, '[{"method":"Cash","amount_paise":540000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, true)->>'payment_id')::uuid;
+  v_p_cred_a := (public.collect_payment(v_t1, 'pay-cr-a-0001', v_s_cred, jsonb_build_array(jsonb_build_object('method', 'Cash', 'amount_paise', v_dues_total + 285000 + 50000)), 'oldest_first', null, false, true, v_prev->>'preview_hash', true, true)->>'payment_id')::uuid;
 
   v_ref_prev := public.preview_payment_refund(v_t1, v_s_cred, 'credit_refund', 30000);
   perform public.approve_payment_refund(v_t1, 'rfd-cr-300-01', v_s_cred, 'credit_refund', 30000, 'Cash', 'Excess return', v_ref_prev->>'preview_hash', null, null, null, 'Credit refund', true);
@@ -310,8 +316,8 @@ begin
 
   -- (F) WhatsApp sharing & pending reminder contracts:
   -- v_s_settled has dues -> settle current/prev first (exclude future) -> has_pending_dues = false!
-  v_prev := public.preview_payment_collection(v_t1, v_s_settled, '[{"method":"Cash","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false);
-  v_pay := public.collect_payment(v_t1, 'pay-setl-0001', v_s_settled, '[{"method":"Cash","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false, v_prev->>'preview_hash', true);
+  v_prev := public.preview_payment_collection(v_t1, v_s_settled, jsonb_build_array(jsonb_build_object('method', 'Cash', 'amount_paise', v_dues_total)), 'oldest_first', null, false, false);
+  v_pay := public.collect_payment(v_t1, 'pay-setl-0001', v_s_settled, jsonb_build_array(jsonb_build_object('method', 'Cash', 'amount_paise', v_dues_total)), 'oldest_first', null, false, false, v_prev->>'preview_hash', true);
   v_rem := public.get_pending_reminder_payload(v_t1, v_s_settled);
   assert (v_rem->>'has_pending_dues')::boolean = false;
   assert (v_rem->>'upcoming_excluded_paise')::bigint = 300000;
