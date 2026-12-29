@@ -6,6 +6,6 @@ pre_06b1_bat=$(sql -c "select count(*) from public.batches;")
 pre_06b1_evt=$(sql -c "select count(*) from public.student_enrollment_events;")
 sql -f verification/preflight_06b1.sql >/dev/null
 # Transactional rollback test: apply inside begin..rollback and confirm tables are absent afterward.
-psql -X -q -v ON_ERROR_STOP=1 -c "begin; \i $migration_06b1; rollback;" >/dev/null
+printf 'begin;\n\\i %s\nrollback;\n' "$migration_06b1" | psql -X -q -v ON_ERROR_STOP=1 >/dev/null
 [[ $(sql -c "select to_regclass('public.fee_charges') is null") == t ]]
 echo "PASS 06B.1 preflight & rollback (students=$pre_06b1_stu classes=$pre_06b1_cls batches=$pre_06b1_bat events=$pre_06b1_evt)"
