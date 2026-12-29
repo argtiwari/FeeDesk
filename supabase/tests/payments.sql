@@ -1,0 +1,425 @@
+-- Phase 06B.2 automated database tests:
+-- Transactional payment collection, splits, oldest-first & manual allocations,
+-- advance payments & discounts, credit ledger & chronological reversal safety,
+-- multi-step partial advance refunds, corrections, permanent receipts, FY rollover,
+-- duplicate warnings vs idempotency, WhatsApp contracts, reconciliation & security.
+
+-- 0. Verify NO permanent PDF, image, or bytea blob columns exist in Phase 06B.2 tables.
+do $$
+begin
+  assert not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name in (
+        'institute_receipt_profiles', 'payments', 'payment_splits', 'payment_allocations',
+        'receipt_snapshots', 'student_credit_ledger', 'payment_refunds', 'payment_refund_items',
+        'payment_correction_requests'
+      )
+      and data_type = 'bytea'
+  );
+end $$;
+
+-- 1. Verify FY rollover numbering (31 Mar -> 2025-26, 1 Apr -> 2026-27) & never reused.
+do $$
+declare
+  v_inst uuid := 'f5555555-5555-5555-5555-555555555555';
+  r1 text; r2 text; r3 text;
+begin
+  insert into public.institutes (id, name) values (v_inst, 'FY Rollover Test');
+  r1 := fee_private.next_receipt_no(v_inst, date '2026-03-31');
+  r2 := fee_private.next_receipt_no(v_inst, date '2026-04-01');
+  r3 := fee_private.next_receipt_no(v_inst, date '2026-04-02');
+  assert r1 = 'RCP-2025-26-00001', 'got ' || r1;
+  assert r2 = 'RCP-2026-27-00001', 'got ' || r2;
+  assert r3 = 'RCP-2026-27-00002', 'got ' || r3;
+end $$;
+
+-- 2. Provision isolated payment test tenants P1 (Starter), P2 (Free), P3 (Expired Starter).
+insert into auth.users (id, email) values
+  ('c0000000-0000-0000-0000-000000000001', 'p1-admin@example.com'),
+  ('c0000000-0000-0000-0000-000000000002', 'p1-acct@example.com'),
+  ('c0000000-0000-0000-0000-000000000003', 'p1-susp@example.com'),
+  ('c0000000-0000-0000-0000-000000000004', 'p2-admin@example.com'),
+  ('c0000000-0000-0000-0000-000000000005', 'p3-exp@example.com');
+
+insert into public.profiles (id, display_name) values
+  ('c0000000-0000-0000-0000-000000000001', 'P1 Admin'),
+  ('c0000000-0000-0000-0000-000000000002', 'Neha Accountant'),
+  ('c0000000-0000-0000-0000-000000000003', 'P1 Suspended'),
+  ('c0000000-0000-0000-0000-000000000004', 'P2 Admin'),
+  ('c0000000-0000-0000-0000-000000000005', 'P3 Expired');
+
+insert into public.institutes (id, name) values
+  ('c1111111-1111-1111-1111-111111111111', 'PayTest Academy One'),
+  ('c2222222-2222-2222-2222-222222222222', 'PayTest Academy Two'),
+  ('c3333333-3333-3333-3333-333333333333', 'PayTest Expired Academy');
+
+insert into public.institute_subscriptions (institute_id, plan_code, billing_interval, status, starts_at, expires_at) values
+  ('c1111111-1111-1111-1111-111111111111', 'starter', 'monthly', 'active', '2025-01-01T00:00:00Z', '2028-01-01T00:00:00Z'),
+  ('c2222222-2222-2222-2222-222222222222', 'free', 'free', 'active', '2025-01-01T00:00:00Z', null),
+  ('c3333333-3333-3333-3333-333333333333', 'starter', 'monthly', 'active', '2025-01-01T00:00:00Z', '2025-12-31T00:00:00Z');
+
+insert into public.institute_memberships (institute_id, user_id, role, status) values
+  ('c1111111-1111-1111-1111-111111111111', 'c0000000-0000-0000-0000-000000000001', 'admin', 'active'),
+  ('c1111111-1111-1111-1111-111111111111', 'c0000000-0000-0000-0000-000000000002', 'accountant', 'active'),
+  ('c1111111-1111-1111-1111-111111111111', 'c0000000-0000-0000-0000-000000000003', 'accountant', 'suspended'),
+  ('c2222222-2222-2222-2222-222222222222', 'c0000000-0000-0000-0000-000000000004', 'admin', 'active'),
+  ('c3333333-3333-3333-3333-333333333333', 'c0000000-0000-0000-0000-000000000005', 'admin', 'active');
+
+-- Anonymous access denied completely.
+set local role anon;
+do $$
+begin
+  begin perform public.get_financial_reconciliation('c1111111-1111-1111-1111-111111111111'); raise exception 'anon recon'; exception when insufficient_privilege then null; end;
+  begin perform 1 from public.payments; raise exception 'anon read payments'; exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+
+-- 3. Core end-to-end payment, receipt, credit, reversal, refund & reconciliation checks as P1 Admin.
+set local role authenticated;
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000001';
+
+do $$
+declare
+  v_t1 constant uuid := 'c1111111-1111-1111-1111-111111111111';
+  v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
+  v_cur_ym text := to_char(v_today, 'YYYY-MM');
+  v_prev_ym text := to_char((date_trunc('month', v_today) - interval '1 month')::date, 'YYYY-MM');
+  v_fut1 text := to_char((date_trunc('month', v_today) + interval '1 month')::date, 'YYYY-MM');
+  v_fut2 text := to_char((date_trunc('month', v_today) + interval '2 months')::date, 'YYYY-MM');
+  v_fut3 text := to_char((date_trunc('month', v_today) + interval '3 months')::date, 'YYYY-MM');
+  v_ses uuid; v_cls uuid; v_ba uuid; v_bb uuid;
+  v_s_alloc uuid; v_s_adv uuid; v_s_cred uuid; v_s_late uuid; v_s_settled uuid;
+  v_c_prev uuid; v_c_cur uuid; v_c_f1 uuid; v_c_f2 uuid; v_c_f3 uuid;
+  v_c_late uuid; v_c_f1_ref uuid;
+  v_prev jsonb; v_pay jsonb; v_pay_replay jsonb; v_p1 uuid; v_p2 uuid;
+  v_p_adv uuid; v_p_adv_ref uuid; v_p_rep uuid; v_p_cred_a uuid; v_p_cred_b uuid; v_p_late uuid;
+  v_ref_prev jsonb; v_ref_res jsonb;
+  v_snap jsonb; v_stmt jsonb; v_recon jsonb; v_share jsonb; v_rem jsonb;
+  v_ver bigint;
+  v_old_snap jsonb;
+begin
+  -- Direct DML denied even for Admin.
+  begin
+    insert into public.payments (institute_id, receipt_no, financial_year, student_id, paid_on, total_received_paise, allocation_mode, collected_by, collector_name)
+    values (v_t1, 'RCP-2026-27-99999', '2026-27', gen_random_uuid(), v_today, 100, 'oldest_first', auth.uid(), 'Hack');
+    raise exception 'direct insert payments allowed';
+  exception when insufficient_privilege then null; end;
+
+  -- Reject data-URI logo_ref on receipt profile.
+  begin
+    perform public.upsert_institute_receipt_profile(v_t1, 'rp-bad-logo-1', null, 'PayTest', null, null, null, 'data:image/png;base64,AAAA');
+    raise exception 'data URI logo accepted';
+  exception when check_violation then null; end;
+
+  perform public.upsert_institute_receipt_profile(v_t1, 'rp-init-00001', null, 'PayTest Academy One', 'Sector 62, Noida', '9810011223', 'fees@paytest.example', 'institutes/c1/logo-v1.png', 'Thank you');
+  -- Billing settings: advance discount 5% for >= 3 future tuition months, due day 10.
+  perform public.upsert_billing_settings(v_t1, 'p1-bs-init-01', null, 'manual', 'calendar_month', 'full', 0, 10, 3, 500);
+  -- Late fee policy: fixed ₹50 on overdue charges (enabled from 2025-01-01).
+  perform public.set_late_fee_policy(v_t1, 'p1-lfp-000001', true, 10, 0, 'fixed', 5000, 5000, true, date '2025-01-01');
+
+  v_ses := (public.create_session(v_t1, 'Pay Ongoing', 'ongoing')).id;
+  v_cls := (public.create_class(v_t1, v_ses, 'Pay Class', null, 100000, false, null)).id;
+  v_ba := (public.create_batch(v_t1, v_ses, v_cls, 'Batch Alpha', true, null, null, null, null, 100000)).id;
+  v_bb := (public.create_batch(v_t1, v_ses, v_cls, 'Batch Beta', false, null, null, null, null, 100000)).id;
+
+  v_s_alloc := (public.admit_student(v_t1, 'p-s-alloc-001', v_ba, 'Aarav Original', 'Rakesh Singh', '9811111111', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s_adv := (public.admit_student(v_t1, 'p-s-adv-00001', v_ba, 'Adv Student', 'Parent Adv', '9811111112', date '2025-06-01', p_whatsapp_same=>false, p_whatsapp_mobile=>'9922222222')->'student'->>'id')::uuid;
+  v_s_cred := (public.admit_student(v_t1, 'p-s-cred-0001', v_ba, 'Credit Student', 'Parent Cred', '9811111113', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s_late := (public.admit_student(v_t1, 'p-s-late-0001', v_ba, 'Late Student', 'Parent Late', '9811111114', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s_settled := (public.admit_student(v_t1, 'p-s-setl-0001', v_ba, 'Settled Student', 'Parent Settled', '9811111115', date '2025-06-01')->'student'->>'id')::uuid;
+
+  -- Generate charges: previous month, current month, 3 future months.
+  perform public.execute_monthly_fee_generation(v_t1, 'pg-prev-00001', v_prev_ym, 'institute', null,
+    public.preview_monthly_fee_generation(v_t1, v_prev_ym, 'institute', null, null, 50)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t1, 'pg-cur-000001', v_cur_ym, 'institute', null,
+    public.preview_monthly_fee_generation(v_t1, v_cur_ym, 'institute', null, null, 50)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t1, 'pg-fut1-00001', v_fut1, 'institute', null,
+    public.preview_monthly_fee_generation(v_t1, v_fut1, 'institute', null, null, 50)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t1, 'pg-fut2-00001', v_fut2, 'institute', null,
+    public.preview_monthly_fee_generation(v_t1, v_fut2, 'institute', null, null, 50)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t1, 'pg-fut3-00001', v_fut3, 'institute', null,
+    public.preview_monthly_fee_generation(v_t1, v_fut3, 'institute', null, null, 50)->>'preview_hash', 'manual', true);
+
+  -- (A) Oldest-dues-first partial + split payment (₹600 Cash on prev ₹1,000 + ₹50 late = ₹1,050; then ₹1,000 split)
+  v_prev := public.preview_payment_collection(v_t1, v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true);
+  assert (v_prev->>'previous_dues_before_paise')::bigint = 105000;
+  -- Must require explicit confirmation!
+  begin
+    perform public.collect_payment(v_t1, 'pay-unconf-01', v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', false);
+    raise exception 'unconfirmed payment allowed';
+  exception when invalid_parameter_value then null; end;
+  -- Stale preview hash rejected!
+  begin
+    perform public.collect_payment(v_t1, 'pay-stale-001', v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, 'deadbeef', true);
+    raise exception 'stale payment preview allowed';
+  exception when serialization_failure then null; end;
+
+  v_pay := public.collect_payment(v_t1, 'pay-alloc-001', v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true);
+  v_p1 := (v_pay->>'payment_id')::uuid;
+  assert (v_pay->>'receipt_no') ~ '^RCP-[0-9]{4}-[0-9]{2}-00001$';
+  assert (v_pay->>'replayed')::boolean = false;
+
+  -- Idempotent retry returns exact same receipt without double charging!
+  v_pay_replay := public.collect_payment(v_t1, 'pay-alloc-001', v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true);
+  assert (v_pay_replay->>'replayed')::boolean = true;
+  assert (v_pay_replay->>'receipt_no') = (v_pay->>'receipt_no');
+
+  -- Conflicting idempotency key reuse rejected (22023)!
+  begin
+    perform public.collect_payment(v_t1, 'pay-alloc-001', v_s_alloc, '[{"method":"UPI","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true);
+    raise exception 'conflicting idempotency key allowed';
+  exception when invalid_parameter_value then null; end;
+
+  -- Duplicate business-payment warning within 10 minutes (different request key, same ₹600 amount)!
+  v_prev := public.preview_payment_collection(v_t1, v_s_alloc, '[{"method":"UPI","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true);
+  assert (v_prev->'duplicate_warning'->>'found')::boolean = true;
+  assert (v_prev->'duplicate_warning'->>'receipt_no') = (v_pay->>'receipt_no');
+  begin
+    perform public.collect_payment(v_t1, 'pay-dup-warn1', v_s_alloc, '[{"method":"UPI","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, false, false);
+    raise exception 'duplicate payment warning bypassed';
+  exception when check_violation then null; end;
+  -- Explicit duplicate confirmation allows legitimate second split payment (UPI ₹450 + Bank ₹550 = ₹1,000)!
+  v_prev := public.preview_payment_collection(v_t1, v_s_alloc, '[{"method":"UPI","amount_paise":45000,"reference":"UPI-001"},{"method":"Bank Transfer","amount_paise":55000,"reference":"NEFT-009"}]'::jsonb, 'oldest_first', null, false, true);
+  v_pay := public.collect_payment(v_t1, 'pay-alloc-002', v_s_alloc, '[{"method":"UPI","amount_paise":45000,"reference":"UPI-001"},{"method":"Bank Transfer","amount_paise":55000,"reference":"NEFT-009"}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true);
+  v_p2 := (v_pay->>'payment_id')::uuid;
+  assert (select count(*) = 2 from public.payment_splits where payment_id = v_p2);
+
+  -- Capture original snapshot of p1, then mutate student name, transfer batch & change receipt branding -> p1 snapshot MUST NOT drift!
+  v_old_snap := (public.get_receipt_snapshot(v_t1, v_p1))->'snapshot';
+  perform public.update_student_profile(v_t1, 'upd-aarav-001', v_s_alloc, 1, 'Aarav Renamed', 'Rakesh Renamed', '9811111111', date '2025-06-01');
+  perform public.transfer_student_batch(v_t1, 'tr-aarav-0001', v_s_alloc, v_bb, v_today, 'Moved batch', 2);
+  select version into v_ver from public.institute_receipt_profiles where institute_id = v_t1;
+  perform public.upsert_institute_receipt_profile(v_t1, 'rp-upd-000002', v_ver, 'Renamed Academy', 'New Addr', '9999999999', 'new@paytest.example', 'institutes/c1/logo-v2.png', 'New footer');
+  v_snap := public.get_receipt_snapshot(v_t1, v_p1);
+  assert (v_snap->'snapshot'->>'student_name') = 'Aarav Original';
+  assert (v_snap->'snapshot'->>'batch_name') = 'Batch Alpha';
+  assert (v_snap->'snapshot'->>'institute_name') = 'PayTest Academy One';
+  assert (v_snap->'snapshot'->>'institute_logo_ref') = 'institutes/c1/logo-v1.png';
+  assert (v_snap->'snapshot') = v_old_snap;
+
+  -- (B) Manual allocation validation: duplicate charge, overpay, foreign charge rejected!
+  select id into v_c_prev from public.fee_charges where institute_id = v_t1 and student_id = v_s_late and period_month = v_prev_ym;
+  select id into v_c_cur from public.fee_charges where institute_id = v_t1 and student_id = v_s_late and period_month = v_cur_ym;
+  begin
+    perform public.preview_payment_collection(v_t1, v_s_late, '[{"method":"Cash","amount_paise":200000}]'::jsonb, 'manual',
+      jsonb_build_array(jsonb_build_object('charge_id', v_c_prev, 'amount_paise', 50000), jsonb_build_object('charge_id', v_c_prev, 'amount_paise', 50000)));
+    raise exception 'duplicate manual charge allowed';
+  exception when invalid_parameter_value then null; end;
+  begin
+    perform public.preview_payment_collection(v_t1, v_s_late, '[{"method":"Cash","amount_paise":200000}]'::jsonb, 'manual',
+      jsonb_build_array(jsonb_build_object('charge_id', v_c_prev, 'amount_paise', 150000)));
+    raise exception 'manual overpay allowed';
+  exception when check_violation then null; end;
+
+  -- (C) Principal paid (₹1,000), late fee (₹50) remains outstanding!
+  v_prev := public.preview_payment_collection(v_t1, v_s_late, '[{"method":"Cash","amount_paise":100000}]'::jsonb, 'manual',
+    jsonb_build_array(jsonb_build_object('charge_id', v_c_prev, 'amount_paise', 100000)));
+  v_p_late := (public.collect_payment(v_t1, 'pay-late-p001', v_s_late, '[{"method":"Cash","amount_paise":100000}]'::jsonb, 'manual',
+    jsonb_build_array(jsonb_build_object('charge_id', v_c_prev, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  assert (select paid_principal_paise = 100000 and assessed_late_paise = 5000 and paid_late_paise = 0 from public.fee_charges where id = v_c_prev);
+  assert (public.get_student_account_summary(v_t1, v_s_late)->>'overdue_amount_paise')::bigint = 5000;
+
+  -- (D) Advance payment (3 future tuition months @ ₹1,000 = ₹3,000 -> 5% discount ₹150 = ₹2,850 paid!)
+  -- First pay prev + cur for v_s_adv so only 3 future months remain.
+  v_prev := public.preview_payment_collection(v_t1, v_s_adv, '[{"method":"UPI","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false);
+  perform public.collect_payment(v_t1, 'pay-adv-dues1', v_s_adv, '[{"method":"UPI","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false, v_prev->>'preview_hash', true);
+  select id into v_c_f1 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut1;
+  select id into v_c_f2 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut2;
+  select id into v_c_f3 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut3;
+  v_prev := public.preview_payment_collection(v_t1, v_s_adv, '[{"method":"Bank Transfer","amount_paise":285000}]'::jsonb, 'oldest_first', null, false, true);
+  assert (v_prev->>'advance_discount_paise')::bigint = 15000;
+  assert (v_prev->>'advance_discount_months')::int = 3;
+  assert (v_prev->>'credit_added_paise')::bigint = 0;
+  v_p_adv := (public.collect_payment(v_t1, 'pay-adv-3m-01', v_s_adv, '[{"method":"Bank Transfer","amount_paise":285000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  assert (select discount_paise = 5000 and paid_principal_paise = 95000 from public.fee_charges where id = v_c_f1);
+  assert (select discount_paise = 5000 and paid_principal_paise = 95000 from public.fee_charges where id = v_c_f3);
+
+  -- Full reversal of advance payment reverses ALL ₹150 advance discounts cleanly!
+  perform public.reverse_payment(v_t1, 'rev-adv-00001', v_p_adv, 1, 'mode_correction', 'Re-issue via UPI', 'Receipt cancelled for mode correction', true);
+  assert (select status = 'cancelled' from public.payments where id = v_p_adv);
+  assert (select discount_paise = 0 and paid_principal_paise = 0 from public.fee_charges where id = v_c_f1);
+  assert (select discount_paise = 0 and paid_principal_paise = 0 from public.fee_charges where id = v_c_f3);
+  -- Duplicate reversal rejected!
+  begin
+    perform public.reverse_payment(v_t1, 'rev-adv-00002', v_p_adv, null, 'other', 'Second reverse', 'Cancelled', true);
+    raise exception 'double reversal allowed';
+  exception when check_violation then null; end;
+
+  -- Replacement payment links to cancelled receipt without modifying original snapshot!
+  v_prev := public.preview_payment_collection(v_t1, v_s_adv, '[{"method":"UPI","amount_paise":285000}]'::jsonb, 'oldest_first', null, false, true);
+  v_pay := public.collect_payment(v_t1, 'pay-adv-rep01', v_s_adv, '[{"method":"UPI","amount_paise":285000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, false, false, null, v_p_adv);
+  v_p_adv_ref := (v_pay->>'payment_id')::uuid;
+  v_snap := public.get_receipt_snapshot(v_t1, v_p_adv);
+  assert (v_snap->>'status') = 'cancelled';
+  assert (v_snap->>'effective_received_paise')::bigint = 0;
+  assert (v_snap->>'original_amount_paise')::bigint = 285000;
+  assert (v_snap->>'replacement_receipt_no') = (v_pay->>'receipt_no');
+
+  -- Multi-step partial advance refund on M3: ₹400 claws back ₹150 discount (3->2 months); next ₹550 has ZERO double-clawback!
+  v_ref_prev := public.preview_payment_refund(v_t1, v_s_adv, 'advance_payment_refund', 40000, v_p_adv_ref, v_c_f3);
+  assert (v_ref_prev->>'advance_discount_clawback_paise')::bigint = 15000;
+  assert (v_ref_prev->>'reopened_other_charges_paise')::bigint = 10000;
+  v_ref_res := public.approve_payment_refund(v_t1, 'rfd-adv-p1-01', v_s_adv, 'advance_payment_refund', 40000, 'UPI', 'Partial cancel', v_ref_prev->>'preview_hash', v_p_adv_ref, v_c_f3, 'RFD-UPI-1', 'Approved refund', true);
+  assert (select paid_principal_paise = 55000 and discount_paise = 0 from public.fee_charges where id = v_c_f3);
+  assert (select paid_principal_paise = 95000 and discount_paise = 0 from public.fee_charges where id = v_c_f1);
+
+  v_ref_prev := public.preview_payment_refund(v_t1, v_s_adv, 'advance_payment_refund', 55000, v_p_adv_ref, v_c_f3);
+  assert (v_ref_prev->>'advance_discount_clawback_paise')::bigint = 0;
+  perform public.approve_payment_refund(v_t1, 'rfd-adv-p2-01', v_s_adv, 'advance_payment_refund', 55000, 'UPI', 'Remainder cancel', v_ref_prev->>'preview_hash', v_p_adv_ref, v_c_f3, 'RFD-UPI-2', 'Approved refund', true);
+  assert (select paid_principal_paise = 0 and discount_paise = 0 from public.fee_charges where id = v_c_f3);
+  -- Cannot reverse payment once advance refund exists against it!
+  begin
+    perform public.reverse_payment(v_t1, 'rev-after-rfd', v_p_adv_ref, null, 'other', 'After refund', 'Cancelled', true);
+    raise exception 'reversal allowed after refund';
+  exception when check_violation then null; end;
+
+  -- (E) Student credit ledger & chronological reversal protection:
+  -- Deposit A creates ₹500 excess credit (all 5 months net = 1050 + 1000 + 2850 = ₹4,900; pay ₹5,400 -> ₹500 credit) ->
+  -- refund ₹300 -> Deposit B later creates ₹400 credit ->
+  -- Reversing Deposit A MUST FAIL because later deposit B cannot fund earlier refund!
+  v_prev := public.preview_payment_collection(v_t1, v_s_cred, '[{"method":"Cash","amount_paise":540000}]'::jsonb, 'oldest_first', null, false, true);
+  assert (v_prev->>'credit_added_paise')::bigint = 50000;
+  -- Must require explicit confirmation for excess credit!
+  begin
+    perform public.collect_payment(v_t1, 'pay-cr-noexc1', v_s_cred, '[{"method":"Cash","amount_paise":540000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, false);
+    raise exception 'unconfirmed excess credit allowed';
+  exception when invalid_parameter_value then null; end;
+  v_p_cred_a := (public.collect_payment(v_t1, 'pay-cr-a-0001', v_s_cred, '[{"method":"Cash","amount_paise":540000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, true)->>'payment_id')::uuid;
+
+  v_ref_prev := public.preview_payment_refund(v_t1, v_s_cred, 'credit_refund', 30000);
+  perform public.approve_payment_refund(v_t1, 'rfd-cr-300-01', v_s_cred, 'credit_refund', 30000, 'Cash', 'Excess return', v_ref_prev->>'preview_hash', null, null, null, 'Credit refund', true);
+  assert (public.get_student_account_summary(v_t1, v_s_cred)->>'credit_balance_paise')::bigint = 20000;
+
+  -- Over-refund above ₹200 blocked!
+  begin
+    perform public.preview_payment_refund(v_t1, v_s_cred, 'credit_refund', 25000);
+    raise exception 'over-refund allowed';
+  exception when check_violation then null; end;
+
+  -- Later deposit B adds ₹400 credit -> total ₹600.
+  v_prev := public.preview_payment_collection(v_t1, v_s_cred, '[{"method":"UPI","amount_paise":40000}]'::jsonb, 'oldest_first', null, false, true);
+  v_p_cred_b := (public.collect_payment(v_t1, 'pay-cr-b-0001', v_s_cred, '[{"method":"UPI","amount_paise":40000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, true)->>'payment_id')::uuid;
+  assert (public.get_student_account_summary(v_t1, v_s_cred)->>'credit_balance_paise')::bigint = 60000;
+
+  -- Chronological guard MUST block reversing Deposit A!
+  begin
+    perform public.reverse_payment(v_t1, 'rev-cr-a-blk1', v_p_cred_a, null, 'wrong_amount', 'Try early reverse', 'Cancelled', true);
+    raise exception 'chronological credit shortfall bypassed';
+  exception when check_violation then null; end;
+
+  -- (F) WhatsApp sharing & pending reminder contracts:
+  -- v_s_settled has dues -> settle current/prev first (exclude future) -> has_pending_dues = false!
+  v_prev := public.preview_payment_collection(v_t1, v_s_settled, '[{"method":"Cash","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false);
+  v_pay := public.collect_payment(v_t1, 'pay-setl-0001', v_s_settled, '[{"method":"Cash","amount_paise":205000}]'::jsonb, 'oldest_first', null, false, false, v_prev->>'preview_hash', true);
+  v_rem := public.get_pending_reminder_payload(v_t1, v_s_settled);
+  assert (v_rem->>'has_pending_dues')::boolean = false;
+  assert (v_rem->>'upcoming_excluded_paise')::bigint = 300000;
+
+  v_share := public.get_receipt_share_payload(v_t1, v_p_adv_ref);
+  assert (v_share->>'contact_source') = 'whatsapp_mobile';
+  assert (v_share->>'recipient_mobile') = '9922222222';
+  assert (v_share->>'requires_review')::boolean = true;
+  assert not (v_share ? 'internal_reason');
+
+  -- (G) Statement closing balance matches net_ledger_balance_paise & reconciliation is_balanced = true!
+  v_stmt := public.get_student_fee_statement(v_t1, v_s_alloc, date '2025-01-01', v_today + 120, true);
+  assert (v_stmt->>'closing_balance_paise')::bigint = (public.get_student_account_summary(v_t1, v_s_alloc)->>'net_ledger_balance_paise')::bigint;
+
+  v_recon := public.get_financial_reconciliation(v_t1);
+  assert (v_recon->>'is_balanced')::boolean = true, 'unbalanced: ' || v_recon::text;
+  assert (v_recon->>'total_refunds_paise')::bigint = 125000; -- 400 + 550 + 300
+end $$;
+
+-- 4. Accountant permissions: collect, read, request correction; DENIED reversal, refund, profile edit, unredacted internal notes!
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000002';
+do $$
+declare
+  v_t1 constant uuid := 'c1111111-1111-1111-1111-111111111111';
+  v_p_canc uuid;
+  v_p_open uuid;
+  v_req jsonb;
+  v_snap jsonb;
+  v_stmt jsonb;
+  v_stu uuid;
+begin
+  select id into v_p_canc from public.payments where institute_id = v_t1 and status = 'cancelled' limit 1;
+  select id into v_p_open from public.payments where institute_id = v_t1 and status = 'completed' limit 1;
+  select student_id into v_stu from public.payments where id = v_p_open;
+
+  -- Cancelled receipt internal reason MUST be NULL for Accountant!
+  v_snap := public.get_receipt_snapshot(v_t1, v_p_canc);
+  assert v_snap->>'cancellation_internal_reason' is null;
+
+  -- Statement MUST be forced redacted for Accountant even if p_redact_internal_notes = false!
+  v_stmt := public.get_student_fee_statement(v_t1, v_stu, date '2025-01-01', current_date + 120, false);
+  assert (v_stmt->>'redacted')::boolean = true;
+
+  -- Accountant CAN submit a correction request (and duplicate pending request is rejected).
+  v_req := public.request_payment_correction(v_t1, 'acct-cor-0001', v_p_open, 'Entered wrong note');
+  assert (v_req->>'status') = 'pending';
+  begin
+    perform public.request_payment_correction(v_t1, 'acct-cor-0002', v_p_open, 'Duplicate req');
+    raise exception 'duplicate pending correction allowed';
+  exception when unique_violation then null; end;
+
+  -- Accountant DENIED reversal, correction resolution, refund preview/approval & receipt profile edit!
+  begin perform public.reverse_payment(v_t1, 'acct-rev-0001', v_p_open, null, 'other', 'Try', 'Cancelled', true); raise exception 'acct reversed'; exception when insufficient_privilege then null; end;
+  begin perform public.resolve_payment_correction(v_t1, 'acct-res-0001', (v_req->>'request_id')::uuid, 1, 'reject', 'Try', 'Cancelled', false); raise exception 'acct resolved'; exception when insufficient_privilege then null; end;
+  begin perform public.preview_payment_refund(v_t1, v_stu, 'credit_refund', 100); raise exception 'acct refund preview'; exception when insufficient_privilege then null; end;
+  begin perform public.upsert_institute_receipt_profile(v_t1, 'acct-rp-00001', 2, 'Hack'); raise exception 'acct profile edit'; exception when insufficient_privilege then null; end;
+end $$;
+
+-- Admin rejects the Accountant's correction request cleanly.
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000001';
+do $$
+declare
+  v_t1 constant uuid := 'c1111111-1111-1111-1111-111111111111';
+  v_rid uuid;
+begin
+  select id into v_rid from public.payment_correction_requests where institute_id = v_t1 and status = 'pending' limit 1;
+  perform public.resolve_payment_correction(v_t1, 'adm-rej-00001', v_rid, 1, 'reject', 'Receipt is accurate', 'Cancelled', false);
+  assert (select status = 'rejected' from public.payment_correction_requests where id = v_rid);
+end $$;
+
+-- 5. Suspended member, cross-tenant P2 Admin, and expired P3 Admin checks.
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000003';
+do $$
+begin
+  assert (public.get_financial_reconciliation('c1111111-1111-1111-1111-111111111111')) is null;
+  assert (select count(*) = 0 from public.payments);
+end $$;
+
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000004';
+do $$
+declare
+  v_p1_pay uuid;
+begin
+  assert (select count(*) = 0 from public.payments where institute_id = 'c1111111-1111-1111-1111-111111111111');
+  assert (public.get_financial_reconciliation('c1111111-1111-1111-1111-111111111111')) is null;
+  select id into v_p1_pay from public.payments limit 1;
+  assert v_p1_pay is null;
+end $$;
+
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000005';
+do $$
+begin
+  assert (public.get_financial_reconciliation('c3333333-3333-3333-3333-333333333333')) is not null;
+  begin
+    perform public.upsert_institute_receipt_profile('c3333333-3333-3333-3333-333333333333', 'exp-rp-000001', null, 'Expired');
+    raise exception 'expired write allowed';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+-- 6. Immutability triggers block updates & deletes directly.
+reset role;
+do $$
+declare
+  v_pid uuid;
+begin
+  select id into v_pid from public.payments where institute_id = 'c1111111-1111-1111-1111-111111111111' limit 1;
+  begin delete from public.payments where id = v_pid; raise exception 'delete payment allowed'; exception when insufficient_privilege then null; end;
+  begin update public.payments set total_received_paise = 1 where id = v_pid; raise exception 'mutate payment allowed'; exception when check_violation then null; end;
+  begin delete from public.receipt_snapshots; raise exception 'delete snapshot allowed'; exception when insufficient_privilege then null; end;
+  begin delete from public.student_credit_ledger; raise exception 'delete credit allowed'; exception when insufficient_privilege then null; end;
+end $$;

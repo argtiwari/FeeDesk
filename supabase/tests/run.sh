@@ -14,14 +14,16 @@ echo "PostgreSQL: $(sql -c 'select version()')"
 migration=migrations/20261226000500_classes_batches_foundation.sql
 migration_04b1=migrations/20261228000600_student_lifecycle.sql
 migration_06b1=migrations/20261229000700_fee_generation_foundation.sql
+migration_06b2=migrations/20261230000800_payment_ledger.sql
 sql -1 -f tests/bootstrap.sql
 for file in migrations/*.sql; do
   if [[ $file == "$migration" ]]; then source tests/upgrade.sh; fi
   if [[ $file == "$migration_04b1" ]]; then source tests/upgrade_04b1.sh; fi
   if [[ $file == "$migration_06b1" ]]; then source tests/upgrade_06b1.sh; fi
+  if [[ $file == "$migration_06b2" ]]; then source tests/upgrade_06b2.sh; fi
   sql -1 -f "$file"
 done
-for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql tests/fees.sql; do
+for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql tests/fees.sql tests/payments.sql; do
   sql -1 -f "$file" >/dev/null
 done
 
@@ -235,3 +237,61 @@ race_pair waiver_double_spend \
   "$f1_admin select public.grant_fee_waiver('$f1','race-waiv-b-01','$waiv_ch','full',null,'approved_absence','Race B');" \
   "No unpaid principal remains" \
   "select (select count(*)=1 from public.fee_waivers where charge_id='$waiv_ch')"
+
+# Phase 06B.2 concurrency checks: receipt numbering, same-dues race, idempotency,
+# refund vs credit spend, reversal vs new payment, and double reversal.
+p1='c1111111-1111-1111-1111-111111111111'
+p1_admin="set role authenticated; set request.jwt.claim.sub='c0000000-0000-0000-0000-000000000001';"
+p1_stu_a=$(sql -c "select id from public.students where institute_id='$p1' and name='Late Student'")
+p1_stu_b=$(sql -c "select id from public.students where institute_id='$p1' and name='Settled Student'")
+p1_stu_c=$(sql -c "select id from public.students where institute_id='$p1' and name='Credit Student'")
+
+p1_hash_a=$(sql -c "$p1_admin select public.preview_payment_collection('$p1','$p1_stu_a','[{\"method\":\"Cash\",\"amount_paise\":5000}]'::jsonb,'oldest_first',null,false,true)->>'preview_hash';" | tail -n1)
+p1_hash_b=$(sql -c "$p1_admin select public.preview_payment_collection('$p1','$p1_stu_b','[{\"method\":\"UPI\",\"amount_paise\":100000}]'::jsonb,'oldest_first',null,false,true)->>'preview_hash';" | tail -n1)
+race_pair simultaneous_receipt_numbering \
+  "$p1_admin select public.collect_payment('$p1','rc-num-a-0001','$p1_stu_a','[{\"method\":\"Cash\",\"amount_paise\":5000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_a',true);" \
+  "$p1_admin select public.collect_payment('$p1','rc-num-b-0001','$p1_stu_b','[{\"method\":\"UPI\",\"amount_paise\":100000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_b',true);" \
+  "" \
+  "select count(distinct receipt_no)=2 from public.payments where institute_id='$p1' and student_id in ('$p1_stu_a','$p1_stu_b') and total_received_paise in (5000,100000) and status='completed'"
+
+p1_hash_same=$(sql -c "$p1_admin select public.preview_payment_collection('$p1','$p1_stu_b','[{\"method\":\"Cash\",\"amount_paise\":50000}]'::jsonb,'oldest_first',null,false,true)->>'preview_hash';" | tail -n1)
+race_pair concurrent_same_dues \
+  "$p1_admin select public.collect_payment('$p1','rc-same-a-001','$p1_stu_b','[{\"method\":\"Cash\",\"amount_paise\":50000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_same',true);" \
+  "$p1_admin select public.collect_payment('$p1','rc-same-b-001','$p1_stu_b','[{\"method\":\"Cash\",\"amount_paise\":50000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_same',true);" \
+  "Stale payment preview" \
+  "$p1_admin select (public.get_financial_reconciliation('$p1')->>'is_balanced')::boolean"
+
+p1_hash_idem=$(sql -c "$p1_admin select public.preview_payment_collection('$p1','$p1_stu_b','[{\"method\":\"Cash\",\"amount_paise\":45000}]'::jsonb,'oldest_first',null,false,true)->>'preview_hash';" | tail -n1)
+race_pair payment_idempotent_retry \
+  "$p1_admin select public.collect_payment('$p1','rc-idem-00001','$p1_stu_b','[{\"method\":\"Cash\",\"amount_paise\":45000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_idem',true);" \
+  "$p1_admin select public.collect_payment('$p1','rc-idem-00001','$p1_stu_b','[{\"method\":\"Cash\",\"amount_paise\":45000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_idem',true);" \
+  "" \
+  "select count(*)=1 from public.payments where institute_id='$p1' and total_received_paise=45000 and status='completed'"
+grep -q '"replayed": true' "$dir/second_result"
+
+# Create a ₹500 exam charge on Credit Student (who has ₹600 credit) so credit spend competes with ₹500 refund!
+sql -c "$p1_admin select public.create_one_time_charge('$p1','rc-cr-exam-01','$p1_stu_c','exam','one_time',to_char((statement_timestamp() at time zone 'Asia/Kolkata')::date,'YYYY-MM'),'Race Exam Fee',50000);" >/dev/null
+p1_ref_hash=$(sql -c "$p1_admin select public.preview_payment_refund('$p1','$p1_stu_c','credit_refund',50000)->>'preview_hash';" | tail -n1)
+p1_cred_hash=$(sql -c "$p1_admin select public.preview_payment_collection('$p1','$p1_stu_c','[]'::jsonb,'oldest_first',null,true,true)->>'preview_hash';" | tail -n1)
+race_pair refund_vs_credit_spend \
+  "$p1_admin select public.approve_payment_refund('$p1','rc-rfd-cr-001','$p1_stu_c','credit_refund',50000,'Cash','Concurrent refund','$p1_ref_hash',null,null,null,'Approved refund',true);" \
+  "$p1_admin select public.collect_payment('$p1','rc-use-cr-001','$p1_stu_c','[]'::jsonb,'oldest_first',null,true,true,'$p1_cred_hash',true);" \
+  "Invalid|must be positive|exceeds|Stale" \
+  "$p1_admin select (public.get_student_account_summary('$p1','$p1_stu_c')->>'credit_balance_paise')::bigint >= 0"
+
+# Concurrent double reversal on the latest completed payment of Settled Student.
+p1_rev_target=$(sql -c "select id from public.payments where institute_id='$p1' and student_id='$p1_stu_b' and status='completed' order by paid_at desc limit 1")
+race_pair concurrent_double_reversal \
+  "$p1_admin select public.reverse_payment('$p1','rc-drev-a-001','$p1_rev_target',1,'other','Race A','Cancelled',true);" \
+  "$p1_admin select public.reverse_payment('$p1','rc-drev-b-001','$p1_rev_target',1,'other','Race B','Cancelled',true);" \
+  "already cancelled|Stale payment" \
+  "$p1_admin select (select status='cancelled' from public.payments where id='$p1_rev_target') and (public.get_financial_reconciliation('$p1')->>'is_balanced')::boolean"
+
+# Reversal vs new payment on same student (serialized cleanly, balanced ledger).
+p1_rev_t2=$(sql -c "select id from public.payments where institute_id='$p1' and student_id='$p1_stu_b' and status='completed' order by paid_at desc limit 1")
+p1_hash_np=$(sql -c "$p1_admin select public.preview_payment_collection('$p1','$p1_stu_b','[{\"method\":\"UPI\",\"amount_paise\":35000}]'::jsonb,'oldest_first',null,false,true)->>'preview_hash';" | tail -n1)
+race_pair reversal_vs_new_payment \
+  "$p1_admin select public.reverse_payment('$p1','rc-rvnp-r-001','$p1_rev_t2',1,'other','Concurrent rev','Cancelled',true);" \
+  "$p1_admin select public.collect_payment('$p1','rc-rvnp-p-001','$p1_stu_b','[{\"method\":\"UPI\",\"amount_paise\":35000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_np',true);" \
+  "Stale payment preview" \
+  "$p1_admin select (public.get_financial_reconciliation('$p1')->>'is_balanced')::boolean"
