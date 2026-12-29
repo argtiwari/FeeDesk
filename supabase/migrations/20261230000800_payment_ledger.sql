@@ -1813,6 +1813,8 @@ begin
   v_min_months := coalesce((v_pay.advance_discount_policy_snapshot->>'min_months')::integer, 0);
   v_adv_bps := coalesce((v_pay.advance_discount_policy_snapshot->>'bps')::integer, 0);
 
+  -- Only tuition allocations participate in advance-tuition discount recalculation.
+  if v_alloc.category_code = 'tuition' then
   -- Determine remaining fully-funded future tuition charges in this payment AFTER refund.
   for v_other in
     select a.charge_id, a.period_month,
@@ -1900,6 +1902,20 @@ begin
       ));
     end if;
   end loop;
+
+  else
+    -- Non-tuition future charges (exam, transport, sports_kit, custom) never trigger
+    -- advance tuition discount clawbacks, and MUST emit their source refund item so
+    -- fee_charges.paid_principal_paise and payment_refund_items always reconcile atomically.
+    v_reopened_items := jsonb_build_array(jsonb_build_object(
+      'charge_id', v_chg.id,
+      'period_month', v_chg.period_month,
+      'is_source', true,
+      'refund_principal_paise', p_amount_paise,
+      'discount_clawback_paise', 0,
+      'version', v_chg.version
+    ));
+  end if;
 
   v_hash := fee_private.financial_payload_hash(jsonb_build_object(
     'kind', 'advance_payment_refund', 'student', p_student_id, 'pay', p_source_payment_id,
@@ -2028,6 +2044,9 @@ begin
       v_refund.id, v_today, v_now, auth.uid(), format('Refund %s', v_refund_no)
     );
   else
+    if jsonb_array_length(v_plan->'affected_charges') = 0 then
+      raise exception 'Internal refund plan missing affected charge' using errcode = '23514';
+    end if;
     for v_item in select value from jsonb_array_elements(v_plan->'affected_charges') loop
       insert into public.payment_refund_items (
         institute_id, refund_id, charge_id, refund_principal_paise, discount_clawback_paise
