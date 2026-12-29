@@ -44,6 +44,7 @@ select
   to_regclass('public.receipt_snapshots') as receipt_snapshots_table,
   to_regclass('public.student_credit_ledger') as credit_ledger_table,
   to_regclass('public.payment_refunds') as refunds_table,
+  to_regclass('public.payment_refund_items') as refund_items_table,
   to_regclass('public.payment_correction_requests') as correction_requests_table,
   to_regclass('public.institute_receipt_profiles') as receipt_profiles_table,
   to_regclass('fee_private.receipt_numbers') as receipt_numbers_table,

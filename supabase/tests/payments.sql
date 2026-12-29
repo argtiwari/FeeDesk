@@ -146,6 +146,14 @@ begin
   -- (A) Oldest-dues-first partial + split payment (prev ₹1,000 + ₹50 late = ₹1,050; cur is also overdue after the 10th!)
   v_prev := public.preview_payment_collection(v_t1, v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true);
   assert (v_prev->>'previous_dues_before_paise')::bigint = case when v_cur_late > 0 then v_dues_total else 105000 end;
+  begin
+    perform public.preview_payment_collection(v_t1, v_s_alloc, '[{"method":"Cash","amount_paise":0}]');
+    raise exception 'zero split allowed';
+  exception when invalid_parameter_value then null; end;
+  begin
+    perform public.preview_payment_collection(v_t1, v_s_alloc, '[{"method":"UPI","amount_paise":-1}]');
+    raise exception 'negative split allowed';
+  exception when invalid_parameter_value then null; end;
   -- Must require explicit confirmation!
   begin
     perform public.collect_payment(v_t1, 'pay-unconf-01', v_s_alloc, '[{"method":"Cash","amount_paise":60000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', false);
@@ -233,6 +241,11 @@ begin
   select id into v_c_f1 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut1;
   select id into v_c_f2 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut2;
   select id into v_c_f3 from public.fee_charges where institute_id = v_t1 and student_id = v_s_adv and period_month = v_fut3;
+  begin
+    perform public.preview_payment_collection(v_t1, v_s_adv, '[{"method":"Cash","amount_paise":1}]', 'manual',
+      jsonb_build_array(jsonb_build_object('charge_id', v_c_f1, 'amount_paise', 1)), false, false);
+    raise exception 'future exclusion ignored';
+  exception when invalid_parameter_value then null; end;
   v_prev := public.preview_payment_collection(v_t1, v_s_adv, '[{"method":"Bank Transfer","amount_paise":285000}]'::jsonb, 'oldest_first', null, false, true);
   assert (v_prev->>'advance_discount_paise')::bigint = 15000;
   assert (v_prev->>'advance_discount_months')::int = 3;
@@ -293,6 +306,14 @@ begin
   exception when invalid_parameter_value then null; end;
   v_p_cred_a := (public.collect_payment(v_t1, 'pay-cr-a-0001', v_s_cred, jsonb_build_array(jsonb_build_object('method', 'Cash', 'amount_paise', v_dues_total + 285000 + 50000)), 'oldest_first', null, false, true, v_prev->>'preview_hash', true, true)->>'payment_id')::uuid;
 
+  begin
+    perform public.preview_payment_collection(v_t1, v_s_cred, '[]', 'oldest_first', null, true, true);
+    raise exception 'empty credit settlement preview';
+  exception when invalid_parameter_value then null; end;
+  begin
+    perform public.preview_payment_refund(v_t1, v_s_cred, 'credit_refund', 1, v_p_adv_ref);
+    raise exception 'credit refund linked to unrelated payment';
+  exception when invalid_parameter_value then null; end;
   v_ref_prev := public.preview_payment_refund(v_t1, v_s_cred, 'credit_refund', 30000);
   perform public.approve_payment_refund(v_t1, 'rfd-cr-300-01', v_s_cred, 'credit_refund', 30000, 'Cash', 'Excess return', v_ref_prev->>'preview_hash', null, null, null, 'Credit refund', true);
   assert (public.get_student_account_summary(v_t1, v_s_cred)->>'credit_balance_paise')::bigint = 20000;
@@ -369,6 +390,16 @@ begin
     raise exception 'duplicate pending correction allowed';
   exception when unique_violation then null; end;
 
+  assert not has_column_privilege('public.payments','reversal_reason','select');
+  assert not has_column_privilege('public.payments','note','select');
+  assert not exists (select from public.payment_refunds);
+  assert not exists (select from public.payment_correction_requests);
+  assert not exists (select from public.fee_waivers);
+  assert not exists (select from public.late_fee_waivers);
+  begin
+    perform public.collect_payment(v_t1, 'pay-alloc-001', v_stu, '[]', 'oldest_first', null, false, true, 'ignored', true);
+    raise exception 'cross-actor replay';
+  exception when insufficient_privilege then null; end;
   -- Accountant DENIED reversal, correction resolution, refund preview/approval & receipt profile edit!
   begin perform public.reverse_payment(v_t1, 'acct-rev-0001', v_p_open, null, 'other', 'Try', 'Cancelled', true); raise exception 'acct reversed'; exception when insufficient_privilege then null; end;
   begin perform public.resolve_payment_correction(v_t1, 'acct-res-0001', (v_req->>'request_id')::uuid, 1, 'reject', 'Try', 'Cancelled', false); raise exception 'acct resolved'; exception when insufficient_privilege then null; end;
@@ -535,6 +566,10 @@ begin
   assert (v_rprev->>'reopened_other_charges_paise')::bigint = 0;
   perform public.approve_payment_refund(v_t4, 'p4-rfd-m4-01', v_s_pol, 'advance_payment_refund', 95000, 'Bank Transfer', 'Drop M4', v_rprev->>'preview_hash', v_p_pol, v_c_m4, null, 'Approved refund', true);
 
+  -- Re-paying M4 separately must not keep the original receipt eligible after M3 is refunded.
+  v_prev := public.preview_payment_collection(v_t4, v_s_pol, '[{"method":"Cash","amount_paise":100000}]');
+  perform public.collect_payment(v_t4, 'p4-repay-m4', v_s_pol, '[{"method":"Cash","amount_paise":100000}]',
+    'oldest_first', null, false, true, v_prev->>'preview_hash', true);
   -- Disable live advance discount policy completely (0%) -> refund M3 STILL follows historical 5% (3->2 claws back ₹150)!
   select version into v_bs_ver from public.institute_billing_settings where institute_id = v_t4;
   perform public.upsert_billing_settings(v_t4, 'p4-bs-0pct01', v_bs_ver, 'manual', 'calendar_month', 'full', 0, 10, 0, 0);
@@ -619,3 +654,128 @@ begin
     raise exception 'mutated advance_discount_policy_snapshot';
   exception when check_violation then null; end;
 end $$;
+
+-- Fail at the final idempotency insert, after every financial write.
+savepoint audit_fixture;
+create function pg_temp.fail_after_receipt() returns trigger language plpgsql as $$
+begin
+  raise exception 'forced payment rollback' using errcode = 'P1901';
+end $$;
+create trigger fail_payment after insert on fee_private.financial_idempotency_requests
+  for each row when (new.request_key = 'audit-rollback') execute function pg_temp.fail_after_receipt();
+
+create function pg_temp.payment_state() returns jsonb language sql as $$
+  select jsonb_build_array(
+    (select count(*) from public.payments), (select count(*) from public.payment_splits),
+    (select count(*) from public.payment_allocations), (select count(*) from public.receipt_snapshots),
+    (select count(*) from public.student_credit_ledger), (select count(*) from public.financial_audit_logs),
+    (select count(*) from fee_private.financial_idempotency_requests),
+    (select sum(last_number) from fee_private.receipt_numbers),
+    (select jsonb_agg(to_jsonb(c) order by id) from public.fee_charges c))
+$$;
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000001';
+do $$
+declare
+  t constant uuid := 'c1111111-1111-1111-1111-111111111111';
+  stu uuid := (select id from public.students where institute_id=t and name='Late Student');
+  splits jsonb := '[{"method":"Cash","amount_paise":999999}]';
+  state_before jsonb := pg_temp.payment_state();
+  h text := public.preview_payment_collection(t,stu,splits)->>'preview_hash';
+begin
+  begin
+    perform public.collect_payment(t,'audit-rollback',stu,splits,'oldest_first',null,false,true,h,true,true);
+    raise exception 'payment failure was not injected';
+  exception when sqlstate 'P1901' then null; end;
+  assert pg_temp.payment_state() = state_before;
+end $$;
+rollback to audit_fixture;
+
+-- A separate charge affects receipt totals even when the selected line stays identical.
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000001';
+set local role authenticated;
+do $$
+declare
+  t constant uuid := 'c1111111-1111-1111-1111-111111111111';
+  stu uuid := (select id from public.students where institute_id=t and name='Late Student');
+  splits jsonb := '[{"method":"Cash","amount_paise":13}]';
+  h text := public.preview_payment_collection(t,stu,splits)->>'preview_hash';
+  pid uuid;
+  rid uuid;
+begin
+  perform public.create_one_time_charge(t,'audit-extra',stu,'exam','one_time',to_char(current_date,'YYYY-MM'),'Audit Exam',101);
+  begin
+    perform public.collect_payment(t,'audit-stale',stu,splits,'oldest_first',null,false,true,h,true);
+    raise exception 'stale receipt totals accepted';
+  exception when serialization_failure then null; end;
+  h := public.preview_payment_collection(t,stu,splits)->>'preview_hash';
+  pid := (public.collect_payment(t,'audit-payment',stu,splits,'oldest_first',null,false,true,h,true)->>'payment_id')::uuid;
+  rid := (public.request_payment_correction(t,'audit-request',pid,'Wrong amount')->>'request_id')::uuid;
+  perform public.resolve_payment_correction(t,'audit-approve',rid,1,'approve_reverse','Wrong amount','Cancelled',true);
+  assert exists (select from public.financial_audit_logs where record_id=rid and operation='APPROVE_REVERSE');
+  assert public.get_receipt_snapshot(t,pid)->>'status' = 'cancelled';
+end $$;
+reset role;
+do $$
+begin
+  begin
+    update public.payments set reversal_reason='changed' where status='cancelled';
+    raise exception 'cancellation facts changed';
+  exception when check_violation then null; end;
+end $$;
+alter table public.payments disable trigger payments_immutable;
+update public.payments set paid_on=date '2024-03-31', reversed_at=timestamptz '2024-03-31 18:30:00+00'
+where total_received_paise=13 and institute_id='c1111111-1111-1111-1111-111111111111';
+alter table public.payments enable trigger payments_immutable;
+do $$
+declare
+  t constant uuid := 'c1111111-1111-1111-1111-111111111111';
+  march jsonb := public.get_financial_reconciliation(t,'2024-03-01','2024-03-31');
+  april jsonb := public.get_financial_reconciliation(t,'2024-04-01','2024-04-30');
+begin
+  assert (march->>'event_gross_paise')::bigint=13 and (march->>'effective_net_collection_paise')::bigint=13;
+  assert (april->>'reversals_paise')::bigint=13 and (april->>'effective_net_collection_paise')::bigint=-13;
+end $$;
+alter table public.payment_splits disable trigger payment_splits_append_only;
+update public.payment_splits set amount_paise=14 where amount_paise=13;
+do $$
+begin
+  assert not (public.get_financial_reconciliation('c1111111-1111-1111-1111-111111111111')->>'is_balanced')::boolean;
+end $$;
+rollback to audit_fixture;
+
+-- 5% of 10 + 10 + 5 paise rounds once to 1. The last line has zero
+-- incremental discount but needs the paise saved on the first line.
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000001';
+do $$
+declare
+  t constant uuid := 'c1111111-1111-1111-1111-111111111111';
+  stu uuid := (select id from public.students where institute_id=t and name='Credit Student');
+  plan jsonb;
+  other_origin bigint;
+  s record;
+begin
+  select id into strict other_origin from public.student_credit_ledger
+    where institute_id='c4444444-4444-4444-4444-444444444444' limit 1;
+  begin
+    insert into public.student_credit_ledger(institute_id,student_id,movement_type,amount_paise,
+      signed_delta_paise,origin_credit_entry_id,occurred_on,actor_id)
+      values(t,stu,'created',1,1,other_origin,current_date,auth.uid());
+    raise exception 'cross-tenant credit origin accepted';
+  exception when foreign_key_violation then null; end;
+  insert into public.fee_charges(institute_id,student_id,session_id,class_id,batch_id,category_code,
+    charge_kind,period_month,description,due_date,original_paise,fee_source)
+  select t,stu,c.session_id,c.class_id,c.batch_id,'tuition','recurring_tuition',to_char(d,'YYYY-MM'),
+    'Paise tuition',d::date,amt,'class_default'
+  from (select * from public.fee_charges where institute_id=t and student_id=stu limit 1) c
+  cross join (values (4,10),(5,10),(6,5)) m(months,amt)
+  cross join lateral (select date_trunc('month',current_date)+make_interval(months=>m.months) as d) dates;
+  plan := public.preview_payment_collection(t,stu,'[{"method":"Cash","amount_paise":24}]');
+  assert (plan->>'advance_discount_paise')::bigint=1;
+  assert (plan->>'credit_added_paise')::bigint=0;
+  assert (plan->'allocations'->2->>'amount_paise')::bigint=5;
+  for s in select id from public.students where institute_id=t loop
+    assert (public.get_student_fee_statement(t,s.id,date '2000-01-01',current_date+365)->>'closing_balance_paise')::bigint
+      = (public.get_student_account_summary(t,s.id)->>'net_ledger_balance_paise')::bigint;
+  end loop;
+end $$;
+rollback to audit_fixture;

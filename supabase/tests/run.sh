@@ -319,3 +319,38 @@ race_pair concurrent_refund_vs_reversal \
   "$p4_admin select public.reverse_payment('$p4','p4-rc-rvr-rv','$p4_pay_b',1,'other','Race Reversal','Cancelled',true);" \
   "refunds already exist|not found" \
   "$p4_admin select (select status='completed' from public.payments where id='$p4_pay_b') and (public.get_financial_reconciliation('$p4')->>'is_balanced')::boolean"
+
+# Disposable Growth fixture permits two accountants without changing any plan limits.
+acct_a=c0000000-0000-0000-0000-000000000002
+acct_b=c0000000-0000-0000-0000-000000000003
+sql -c "update institute_subscriptions set plan_code='growth' where institute_id='$p1';
+  update institute_memberships set status='active' where institute_id='$p1' and user_id='$acct_b';"
+actor_a="set role authenticated; set request.jwt.claim.sub='$acct_a';"
+actor_b="set role authenticated; set request.jwt.claim.sub='$acct_b';"
+spend="'$p1_stu_c','[]','oldest_first',null,true,true"
+h=$(sql -c "$actor_a select public.preview_payment_collection('$p1',$spend)->>'preview_hash'")
+race_pair two_accountants_credit \
+  "$actor_a select public.collect_payment('$p1','acct-spend-a',$spend,'$h',true);" \
+  "$actor_b select public.collect_payment('$p1','acct-spend-b',$spend,'$h',true);" \
+  "must be positive|Stale" \
+  "$p1_admin select (public.get_student_account_summary('$p1','$p1_stu_c')->>'credit_balance_paise')::bigint=0
+    and (public.get_financial_reconciliation('$p1')->>'is_balanced')::boolean"
+
+# The payment holds a membership share lock to commit. Suspension must wait.
+cash="'$p1_stu_c','[{\"method\":\"Cash\",\"amount_paise\":17}]','oldest_first',null,false,true"
+h=$(sql -c "$actor_a select public.preview_payment_collection('$p1',$cash)->>'preview_hash'")
+race_pair payment_then_suspension \
+  "$actor_a select public.collect_payment('$p1','acct-before-suspend',$cash,'$h',true);" \
+  "update institute_memberships set status='suspended' where institute_id='$p1' and user_id='$acct_a';" \
+  "" \
+  "select count(*)=1 from payments where institute_id='$p1' and collected_by='$acct_a' and total_received_paise=17"
+
+# Expiry after subscription validation but before the student lock is acquired.
+h=$(sql -c "$actor_b select public.preview_payment_collection('$p1',$cash)->>'preview_hash'")
+sql -c "update institute_subscriptions set expires_at=clock_timestamp()+interval '2 seconds' where institute_id='$p1';"
+race_pair expiry_during_payment \
+  "select id from students where institute_id='$p1' and id='$p1_stu_c' for update;" \
+  "$actor_b select public.collect_payment('$p1','acct-after-expiry',$cash,'$h',true,false,true);" \
+  "Access denied" \
+  "$actor_b select (public.get_financial_reconciliation('$p1')->>'is_balanced')::boolean
+    and not exists (select from payments where institute_id='$p1' and collected_by='$acct_b')"

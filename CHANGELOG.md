@@ -1,5 +1,10 @@
 # Changelog
 
+## Payment ledger (Phase 06B.2 draft)
+
+- Added immutable receipt snapshots and transactional collection, credit, reversal and refund RPCs. Restricted private notes and revalidated authorization after lock waits.
+- Corrected advance discount rounding and source-specific clawbacks. Added period reconciliation and tests for late rollback, competing accountants and financial-year transitions.
+
 ## Financial database & fee generation engine (Phase 06B.1 draft)
 
 - Added `20261229000700_fee_generation_foundation.sql` covering fee categories, billing settings, versioned late-fee policies, effective-dated rules (`student → batch → class`), concessions/scholarships, append-only waivers, permanent fee charges, financial idempotency, and non-PII audit logs.
