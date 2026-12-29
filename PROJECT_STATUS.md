@@ -83,7 +83,7 @@
 
 - Development only at `/prototype/classes/`. Admissions and transfers share the student directory's in-memory store. One current batch per active student. Transfer preserves identity and records history. Role switches are fictional previews, never authorization.
 - With Playwright Chromium installed, run `npm run dev -- --hostname 127.0.0.1 --port 4312` and in another terminal run `node scripts/check-prototypes.mjs`. This exercises the two development routes. The normal Playwright suite uses only the production export.
-- Before production wiring, require tenant-scoped constraints, transactional capacity and history checks, and server-enforced permissions. The owner confirmed Starter remains at 250 students. Free stays at 49 and Growth at 750.
+- Before production wiring, require tenant-scoped constraints, transactional capacity and history checks, and server-enforced permissions. The owner confirmed Starter remains at **250** students (proposed 199 reduction cancelled). Free stays at **49** and Growth at **750**.
 
 ## Phase 04B.1 — Student lifecycle database
 
@@ -113,3 +113,9 @@ The Students and Classes flags are independent. Keep both off in production. CI 
 - Prospective tuition uses the latest applicable student, batch or class rate on the due date. Existing charges stay unchanged. Parent statements omit private adjustment reasons.
 - Admin can waive unpaid late fees with a reason. The statement keeps the assessment and dated waiver separate. Reprints preserve the balance at payment.
 - Before backend integration, define posting dates for historical adjustments. Persistent idempotency, concurrent transactions and authorization require separate backend work.
+
+## Phase 06B.1 — Financial database & fee generation engine
+
+- Draft PR adds `20261229000700_fee_generation_foundation.sql` with tenant-scoped integer-paise financial tables, fee categories, billing settings, versioned late-fee policies, effective-dated fee rules, concessions, waivers, permanent fee charges, financial idempotency, and audit history. See [docs/fee-rpc.md](docs/fee-rpc.md).
+- Supports manual (default) and automatic monthly tuition generation (no hosted scheduler), preview hash revalidation, mid-month transfer history lookup, explicit zero vs missing fee configuration, and duplicate-charge prevention.
+- Payment collection, receipt issuance (`RCP-YYYY-YY-00001`), advance discount awarding, refunds, and reversals remain Phase 06B.2.
