@@ -179,6 +179,10 @@ end $$;
 -- 3. Financial tables (strictly tenant-scoped, integer paise, RLS enabled)
 -- ---------------------------------------------------------------------------
 
+-- Enable strict 4-column hierarchy FK from fee_charges -> batches.
+alter table public.batches
+  add constraint batches_hierarchy_key unique (institute_id, session_id, class_id, id);
+
 -- 3a. Fee categories (built-in + institute custom)
 create table public.fee_categories (
   institute_id uuid not null references public.institutes,
