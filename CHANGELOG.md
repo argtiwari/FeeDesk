@@ -6,6 +6,15 @@
 - Added set-based preview/execute monthly tuition generation with stale-preview rejection (`40001`), mid-month transfer history resolution, explicit zero vs missing fee handling, pro-rata/leap-year/free-last-N-days rules, and concurrency/upgrade/large-scale (>1,000 students) PostgreSQL tests.
 - Confirmed Starter limit stays at **250** active students (proposed 199 cancelled) and documented the Phase 06B.2 payment/receipt contract (`RCP-YYYY-YY-00001`) in `docs/fee-rpc.md`.
 
+## Connected classes and student verification
+
+- Integrated the merged Classes workspace and exercised both modules against a shared synthetic roster. Both build flags remain opt-in.
+
+## Student workspace integration (Phase 04B.2)
+
+- Added the opt-in authenticated student directory, admission, profile edits, batch transfers, deactivation, reactivation and enrollment history.
+- Added plan and batch capacity, duplicate confirmation, version conflict handling and same-request retries. The production default remains disabled.
+
 ## Fee management preview (Phase 06A)
 
 - Added development-only fee structures, dues, collection, receipt and statement screens with fictional records.
