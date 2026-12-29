@@ -342,7 +342,7 @@ insert into public.institutes (id, name) values ('f9999999-9999-9999-9999-999999
 insert into public.subscription_plans (code, student_limit, admin_limit, accountant_limit, monthly_paise, yearly_paise)
   values ('test_scale', 2000, 1, 0, 0, 0);
 insert into public.institute_subscriptions (institute_id, plan_code, billing_interval, status, starts_at, expires_at)
-  values ('f9999999-9999-9999-9999-999999999999', 'test_scale', 'free', 'active', '2025-01-01T00:00:00Z', null);
+  values ('f9999999-9999-9999-9999-999999999999', 'test_scale', 'monthly', 'active', '2025-01-01T00:00:00Z', '2028-01-01T00:00:00Z');
 insert into public.institute_memberships (institute_id, user_id, role, status)
   values ('f9999999-9999-9999-9999-999999999999', 'f0000000-0000-0000-0000-000000000099', 'admin', 'active');
 
