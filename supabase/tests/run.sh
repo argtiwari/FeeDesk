@@ -13,13 +13,15 @@ sql() { psql -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 echo "PostgreSQL: $(sql -c 'select version()')"
 migration=migrations/20261226000500_classes_batches_foundation.sql
 migration_04b1=migrations/20261228000600_student_lifecycle.sql
+migration_06b1=migrations/20261229000700_fee_generation_foundation.sql
 sql -1 -f tests/bootstrap.sql
 for file in migrations/*.sql; do
   if [[ $file == "$migration" ]]; then source tests/upgrade.sh; fi
   if [[ $file == "$migration_04b1" ]]; then source tests/upgrade_04b1.sh; fi
+  if [[ $file == "$migration_06b1" ]]; then source tests/upgrade_06b1.sh; fi
   sql -1 -f "$file"
 done
-for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql; do
+for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql tests/fees.sql; do
   sql -1 -f "$file" >/dev/null
 done
 
@@ -75,8 +77,8 @@ race admissions "$admin_a" \
 race accountants "set role service_role;" \
   "insert into institute_memberships select institute_id,
     lpad('CANDIDATE',32,'0')::uuid, 'accountant','active'
-   from institute_subscriptions where plan_code='starter';" \
-  "select count(*)=1 from institute_memberships where status='active' and role='accountant'"
+   from institute_subscriptions where institute_id='$tenant_b' and plan_code='starter';" \
+  "select count(*)=1 from institute_memberships where institute_id='$tenant_b' and status='active' and role='accountant'"
 
 # Concurrent automatic STU-XXXX numbering race via admit_student RPC.
 race numbering "$admin_b" \
@@ -191,3 +193,45 @@ race approval "" \
    join institute_subscriptions s using(institute_id) join subscription_plans p on p.code=s.plan_code
    join audit_logs l using(institute_id) where l.operation='APPROVE' and m.role='admin'
    and m.status='active' and s.plan_code='free' and p.student_limit=49 and a.approved_at is not null"
+
+# Phase 06B.1 concurrency checks: generation, idempotency, rule edit, deactivation, waiver cap.
+f1='f1111111-1111-1111-1111-111111111111'
+f1_admin="set role authenticated; set request.jwt.claim.sub='f0000000-0000-0000-0000-000000000001';"
+f1_hash_apr=$(sql -c "$f1_admin select public.preview_monthly_fee_generation('$f1','2026-04','institute',null,null,50)->>'preview_hash';" | tail -n1)
+
+race_pair fee_gen_same_hash \
+  "$f1_admin select public.execute_monthly_fee_generation('$f1','race-fg-a-0001','2026-04','institute',null,'$f1_hash_apr','manual',true);" \
+  "$f1_admin select public.execute_monthly_fee_generation('$f1','race-fg-b-0001','2026-04','institute',null,'$f1_hash_apr','manual',true);" \
+  "Stale fee generation preview" \
+  "select count(*)>0 from public.fee_charges where institute_id='$f1' and period_month='2026-04'"
+
+f1_hash_may=$(sql -c "$f1_admin select public.preview_monthly_fee_generation('$f1','2026-05','institute',null,null,50)->>'preview_hash';" | tail -n1)
+race_pair fee_gen_idempotent_retry \
+  "$f1_admin select public.execute_monthly_fee_generation('$f1','race-fg-idem-1','2026-05','institute',null,'$f1_hash_may','manual',true);" \
+  "$f1_admin select public.execute_monthly_fee_generation('$f1','race-fg-idem-1','2026-05','institute',null,'$f1_hash_may','manual',true);" \
+  "" \
+  "select (select count(*)=1 from public.fee_generation_runs where institute_id='$f1' and period_month='2026-05')"
+grep -q '"replayed": true' "$dir/second_result"
+
+f1_hash_jun=$(sql -c "$f1_admin select public.preview_monthly_fee_generation('$f1','2026-06','institute',null,null,50)->>'preview_hash';" | tail -n1)
+f1_cls=$(sql -c "select id from public.classes where institute_id='$f1' and name='Tuition Core'")
+race_pair fee_rule_vs_generation \
+  "$f1_admin select public.upsert_fee_rule('$f1','race-rule-jun1','tuition','class','$f1_cls',120000,'2026-06-01','June revision');" \
+  "$f1_admin select public.execute_monthly_fee_generation('$f1','race-fg-jun-01','2026-06','institute',null,'$f1_hash_jun','manual',true);" \
+  "Stale fee generation preview" \
+  "select not exists(select 1 from public.fee_charges where institute_id='$f1' and period_month='2026-06')"
+
+f1_hash_jul=$(sql -c "$f1_admin select public.preview_monthly_fee_generation('$f1','2026-07','institute',null,null,50)->>'preview_hash';" | tail -n1)
+f1_bs_ver=$(sql -c "select version from public.institute_billing_settings where institute_id='$f1';")
+race_pair billing_settings_vs_generation \
+  "$f1_admin select public.upsert_billing_settings('$f1','race-bs-jul-01',$f1_bs_ver,'manual','calendar_month','pro_rata',7,15,3,500);" \
+  "$f1_admin select public.execute_monthly_fee_generation('$f1','race-fg-jul-01','2026-07','institute',null,'$f1_hash_jul','manual',true);" \
+  "Stale fee generation preview" \
+  "select not exists(select 1 from public.fee_charges where institute_id='$f1' and period_month='2026-07')"
+
+waiv_ch=$(sql -c "select id from public.fee_charges where institute_id='$f1' and period_month='2026-04' and original_paise - discount_paise - waiver_paise >= 50000 limit 1")
+race_pair waiver_double_spend \
+  "$f1_admin select public.grant_fee_waiver('$f1','race-waiv-a-01','$waiv_ch','full',null,'approved_absence','Race A');" \
+  "$f1_admin select public.grant_fee_waiver('$f1','race-waiv-b-01','$waiv_ch','full',null,'approved_absence','Race B');" \
+  "No unpaid principal remains" \
+  "select (select count(*)=1 from public.fee_waivers where charge_id='$waiv_ch')"
