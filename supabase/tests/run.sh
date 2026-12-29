@@ -295,3 +295,27 @@ race_pair reversal_vs_new_payment \
   "$p1_admin select public.collect_payment('$p1','rc-rvnp-p-001','$p1_stu_b','[{\"method\":\"UPI\",\"amount_paise\":35000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_np',true);" \
   "Stale payment preview" \
   "$p1_admin select (public.get_financial_reconciliation('$p1')->>'is_balanced')::boolean"
+
+# Independent review concurrency races on P4:
+# 1. Two concurrent ₹200 refunds against Payment A (₹300 cap) -> only one succeeds (₹100 left, never steals Payment B's ₹700).
+p4='c4444444-4444-4444-4444-444444444444'
+p4_admin="set role authenticated; set request.jwt.claim.sub='c0000000-0000-0000-0000-000000000041';"
+p4_stu_rac=$(sql -c "select id from public.students where institute_id='$p4' and name='RaceCap Student'")
+p4_chg_rac=$(sql -c "select id from public.fee_charges where institute_id='$p4' and student_id='$p4_stu_rac' limit 1")
+p4_pay_a=$(sql -c "select id from public.payments where institute_id='$p4' and student_id='$p4_stu_rac' and total_received_paise=30000")
+p4_pay_b=$(sql -c "select id from public.payments where institute_id='$p4' and student_id='$p4_stu_rac' and total_received_paise=70000")
+p4_rhash_a=$(sql -c "$p4_admin select public.preview_payment_refund('$p4','$p4_stu_rac','advance_payment_refund',20000,'$p4_pay_a','$p4_chg_rac')->>'preview_hash';" | tail -n1)
+
+race_pair concurrent_source_refund_cap \
+  "$p4_admin select public.approve_payment_refund('$p4','p4-rc-ra-001','$p4_stu_rac','advance_payment_refund',20000,'Cash','Race A1','$p4_rhash_a','$p4_pay_a','$p4_chg_rac',null,'Approved refund',true);" \
+  "$p4_admin select public.approve_payment_refund('$p4','p4-rc-ra-002','$p4_stu_rac','advance_payment_refund',20000,'Cash','Race A2','$p4_rhash_a','$p4_pay_a','$p4_chg_rac',null,'Approved refund',true);" \
+  "exceeds remaining refundable allocation" \
+  "$p4_admin select (select coalesce(sum(amount_paise),0)=20000 from public.payment_refunds where source_payment_id='$p4_pay_a') and (public.get_financial_reconciliation('$p4')->>'is_balanced')::boolean"
+
+# 2. Concurrent refund vs reversal on Payment B (₹700) -> only one wins, ledger remains balanced.
+p4_rhash_b=$(sql -c "$p4_admin select public.preview_payment_refund('$p4','$p4_stu_rac','advance_payment_refund',10000,'$p4_pay_b','$p4_chg_rac')->>'preview_hash';" | tail -n1)
+race_pair concurrent_refund_vs_reversal \
+  "$p4_admin select public.approve_payment_refund('$p4','p4-rc-rvr-rf','$p4_stu_rac','advance_payment_refund',10000,'UPI','Race Refund','$p4_rhash_b','$p4_pay_b','$p4_chg_rac',null,'Approved refund',true);" \
+  "$p4_admin select public.reverse_payment('$p4','p4-rc-rvr-rv','$p4_pay_b',1,'other','Race Reversal','Cancelled',true);" \
+  "refunds already exist|not found" \
+  "$p4_admin select (select status='completed' from public.payments where id='$p4_pay_b') and (public.get_financial_reconciliation('$p4')->>'is_balanced')::boolean"

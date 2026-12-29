@@ -429,3 +429,193 @@ begin
   begin delete from public.receipt_snapshots; raise exception 'delete snapshot allowed'; exception when insufficient_privilege then null; end;
   begin delete from public.student_credit_ledger; raise exception 'delete credit allowed'; exception when insufficient_privilege then null; end;
 end $$;
+
+-- 7. Independent Financial Correctness Regression Suite (isolated tenant P4):
+--    - Source payment refund cap (Payment A ₹300 + Payment B ₹700 on ₹1,000 charge)
+--    - Historical advance discount policy snapshot (5% -> 10% -> disabled 0%)
+--    - Mixed cash+credit, credit-only settlement, split partial refund & reconciliation
+--    - Cancelled receipt & WhatsApp safety (no confidential notes, latest contact)
+insert into auth.users (id, email) values ('c0000000-0000-0000-0000-000000000041', 'p4-admin@example.com');
+insert into public.profiles (id, display_name) values ('c0000000-0000-0000-0000-000000000041', 'P4 Admin');
+insert into public.institutes (id, name) values ('c4444444-4444-4444-4444-444444444444', 'PayTest Review Academy');
+insert into public.institute_subscriptions (institute_id, plan_code, billing_interval, status, starts_at, expires_at)
+  values ('c4444444-4444-4444-4444-444444444444', 'starter', 'monthly', 'active', '2025-01-01T00:00:00Z', '2028-01-01T00:00:00Z');
+insert into public.institute_memberships (institute_id, user_id, role, status)
+  values ('c4444444-4444-4444-4444-444444444444', 'c0000000-0000-0000-0000-000000000041', 'admin', 'active');
+
+set local role authenticated;
+set local request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000041';
+do $$
+declare
+  v_t4 constant uuid := 'c4444444-4444-4444-4444-444444444444';
+  v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
+  v_f1 text := to_char((date_trunc('month', v_today) + interval '1 month')::date, 'YYYY-MM');
+  v_f2 text := to_char((date_trunc('month', v_today) + interval '2 months')::date, 'YYYY-MM');
+  v_f3 text := to_char((date_trunc('month', v_today) + interval '3 months')::date, 'YYYY-MM');
+  v_f4 text := to_char((date_trunc('month', v_today) + interval '4 months')::date, 'YYYY-MM');
+  v_ses uuid; v_cls uuid; v_bat uuid;
+  v_s_cap uuid; v_s_pol uuid; v_s_pol_rev uuid; v_s_mix uuid; v_s_split uuid; v_s_race uuid;
+  v_c_cap uuid; v_c_m3 uuid; v_c_m4 uuid; v_c_mix uuid; v_c_mix_exam uuid; v_c_split uuid; v_c_race uuid;
+  v_p_a uuid; v_p_b uuid; v_p_pol uuid; v_p_pol_rev uuid; v_p_split uuid; v_p_race_a uuid; v_p_race_b uuid;
+  v_prev jsonb; v_rprev jsonb; v_share jsonb; v_rem jsonb; v_recon jsonb; v_snap_before jsonb;
+  v_bs_ver bigint;
+begin
+  v_ses := (public.create_session(v_t4, 'P4 Ongoing', 'ongoing')).id;
+  v_cls := (public.create_class(v_t4, v_ses, 'P4 Class', null, 100000, false, null)).id;
+  v_bat := (public.create_batch(v_t4, v_ses, v_cls, 'P4 Batch', true, null, null, null, null, 100000)).id;
+
+  v_s_cap := (public.admit_student(v_t4, 'p4-s-cap-0001', v_bat, 'Cap Student', 'Parent Cap', '9840000001', date '2026-01-01')->'student'->>'id')::uuid;
+  v_s_pol := (public.admit_student(v_t4, 'p4-s-pol-0001', v_bat, 'Policy Student', 'Parent Pol', '9840000002', date '2026-01-01')->'student'->>'id')::uuid;
+  v_s_pol_rev := (public.admit_student(v_t4, 'p4-s-polr-001', v_bat, 'PolicyRev Student', 'Parent PolR', '9840000003', date '2026-01-01')->'student'->>'id')::uuid;
+  v_s_mix := (public.admit_student(v_t4, 'p4-s-mix-0001', v_bat, 'Mix Student', 'Parent Mix', '9840000004', date '2026-01-01')->'student'->>'id')::uuid;
+  v_s_split := (public.admit_student(v_t4, 'p4-s-spl-0001', v_bat, 'Split Student', 'Parent Spl', '9840000005', date '2026-01-01')->'student'->>'id')::uuid;
+  v_s_race := (public.admit_student(v_t4, 'p4-s-rac-0001', v_bat, 'RaceCap Student', 'Parent Rac', '9840000006', date '2026-01-01')->'student'->>'id')::uuid;
+
+  -- (1) Source payment refund cap: ₹1,000 future charge paid by A (₹300) and B (₹700).
+  v_c_cap := (public.create_one_time_charge(v_t4, 'p4-cap-chg-01', v_s_cap, 'exam', 'one_time', v_f1, 'Future Exam Cap', 100000)->>'charge_id')::uuid;
+  v_prev := public.preview_payment_collection(v_t4, v_s_cap, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 30000)));
+  v_p_a := (public.collect_payment(v_t4, 'p4-pay-a-0001', v_s_cap, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 30000)), false, true, v_prev->>'preview_hash', true, false, false, 'Confidential internal note XYZ')->'payment_id')::uuid;
+  v_prev := public.preview_payment_collection(v_t4, v_s_cap, '[{"method":"UPI","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 70000)));
+  v_p_b := (public.collect_payment(v_t4, 'p4-pay-b-0001', v_s_cap, '[{"method":"UPI","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_cap, 'amount_paise', 70000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+
+  -- Must REJECT refund > Payment A's ₹300 even though total charge paid is ₹1,000!
+  begin
+    perform public.preview_payment_refund(v_t4, v_s_cap, 'advance_payment_refund', 50000, v_p_a, v_c_cap);
+    raise exception 'refund exceeded Payment A allocation';
+  exception when check_violation then null; end;
+
+  -- Repeated partial refunds against Payment A: ₹200 then ₹100 (₹150 rejected in between!).
+  v_rprev := public.preview_payment_refund(v_t4, v_s_cap, 'advance_payment_refund', 20000, v_p_a, v_c_cap);
+  assert (v_rprev->>'max_refundable_paise')::bigint = 30000;
+  perform public.approve_payment_refund(v_t4, 'p4-rfd-a1-001', v_s_cap, 'advance_payment_refund', 20000, 'Cash', 'Partial A1', v_rprev->>'preview_hash', v_p_a, v_c_cap, null, 'Approved refund', true);
+  begin
+    perform public.preview_payment_refund(v_t4, v_s_cap, 'advance_payment_refund', 15000, v_p_a, v_c_cap);
+    raise exception 'second refund exceeded remaining Payment A allocation';
+  exception when check_violation then null; end;
+  v_rprev := public.preview_payment_refund(v_t4, v_s_cap, 'advance_payment_refund', 10000, v_p_a, v_c_cap);
+  assert (v_rprev->>'max_refundable_paise')::bigint = 10000;
+  perform public.approve_payment_refund(v_t4, 'p4-rfd-a2-001', v_s_cap, 'advance_payment_refund', 10000, 'Cash', 'Partial A2', v_rprev->>'preview_hash', v_p_a, v_c_cap, null, 'Approved refund', true);
+  -- Payment A exhausted (0 left); Payment B still has full ₹700 refundable!
+  begin
+    perform public.preview_payment_refund(v_t4, v_s_cap, 'advance_payment_refund', 100, v_p_a, v_c_cap);
+    raise exception 'exhausted Payment A refunded again';
+  exception when check_violation then null; end;
+  v_rprev := public.preview_payment_refund(v_t4, v_s_cap, 'advance_payment_refund', 70000, v_p_b, v_c_cap);
+  assert (v_rprev->>'max_refundable_paise')::bigint = 70000;
+  perform public.approve_payment_refund(v_t4, 'p4-rfd-b1-001', v_s_cap, 'advance_payment_refund', 70000, 'UPI', 'Full B', v_rprev->>'preview_hash', v_p_b, v_c_cap, null, 'Approved refund', true);
+  assert (select paid_principal_paise = 0 from public.fee_charges where id = v_c_cap);
+
+  -- (2) Historical advance discount policy snapshot:
+  --     Pay 4 future months under 5% (min_months=3, bps=500 -> ₹200 total, ₹50/mo).
+  perform public.upsert_billing_settings(v_t4, 'p4-bs-5pct-01', null, 'manual', 'calendar_month', 'full', 0, 10, 3, 500);
+  perform public.execute_monthly_fee_generation(v_t4, 'p4-g1-000001', v_f1, 'student', v_s_pol, public.preview_monthly_fee_generation(v_t4, v_f1, 'student', v_s_pol, null, 10)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t4, 'p4-g2-000001', v_f2, 'student', v_s_pol, public.preview_monthly_fee_generation(v_t4, v_f2, 'student', v_s_pol, null, 10)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t4, 'p4-g3-000001', v_f3, 'student', v_s_pol, public.preview_monthly_fee_generation(v_t4, v_f3, 'student', v_s_pol, null, 10)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t4, 'p4-g4-000001', v_f4, 'student', v_s_pol, public.preview_monthly_fee_generation(v_t4, v_f4, 'student', v_s_pol, null, 10)->>'preview_hash', 'manual', true);
+  select id into v_c_m3 from public.fee_charges where student_id = v_s_pol and period_month = v_f3;
+  select id into v_c_m4 from public.fee_charges where student_id = v_s_pol and period_month = v_f4;
+
+  v_prev := public.preview_payment_collection(v_t4, v_s_pol, '[{"method":"Bank Transfer","amount_paise":380000}]'::jsonb, 'oldest_first', null, false, true);
+  assert (v_prev->>'advance_discount_paise')::bigint = 20000;
+  v_p_pol := (public.collect_payment(v_t4, 'p4-pay-pol-01', v_s_pol, '[{"method":"Bank Transfer","amount_paise":380000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+
+  -- Also collect a 3-month advance payment under 5% for later reversal after policy disabled.
+  perform public.execute_monthly_fee_generation(v_t4, 'p4-gr1-00001', v_f1, 'student', v_s_pol_rev, public.preview_monthly_fee_generation(v_t4, v_f1, 'student', v_s_pol_rev, null, 10)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t4, 'p4-gr2-00001', v_f2, 'student', v_s_pol_rev, public.preview_monthly_fee_generation(v_t4, v_f2, 'student', v_s_pol_rev, null, 10)->>'preview_hash', 'manual', true);
+  perform public.execute_monthly_fee_generation(v_t4, 'p4-gr3-00001', v_f3, 'student', v_s_pol_rev, public.preview_monthly_fee_generation(v_t4, v_f3, 'student', v_s_pol_rev, null, 10)->>'preview_hash', 'manual', true);
+  v_prev := public.preview_payment_collection(v_t4, v_s_pol_rev, '[{"method":"UPI","amount_paise":285000}]'::jsonb, 'oldest_first', null, false, true);
+  v_p_pol_rev := (public.collect_payment(v_t4, 'p4-pay-polr1', v_s_pol_rev, '[{"method":"UPI","amount_paise":285000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+
+  -- Change live policy to 10% (min_months=3, bps=1000) -> refund M4 MUST STILL use historical 5%!
+  select version into v_bs_ver from public.institute_billing_settings where institute_id = v_t4;
+  perform public.upsert_billing_settings(v_t4, 'p4-bs-10pct1', v_bs_ver, 'manual', 'calendar_month', 'full', 0, 10, 3, 1000);
+  v_rprev := public.preview_payment_refund(v_t4, v_s_pol, 'advance_payment_refund', 95000, v_p_pol, v_c_m4);
+  assert (v_rprev->>'recalculated_advance_discount_paise')::bigint = 15000;
+  assert (v_rprev->>'advance_discount_clawback_paise')::bigint = 5000;
+  assert (v_rprev->>'reopened_other_charges_paise')::bigint = 0;
+  perform public.approve_payment_refund(v_t4, 'p4-rfd-m4-01', v_s_pol, 'advance_payment_refund', 95000, 'Bank Transfer', 'Drop M4', v_rprev->>'preview_hash', v_p_pol, v_c_m4, null, 'Approved refund', true);
+
+  -- Disable live advance discount policy completely (0%) -> refund M3 STILL follows historical 5% (3->2 claws back ₹150)!
+  select version into v_bs_ver from public.institute_billing_settings where institute_id = v_t4;
+  perform public.upsert_billing_settings(v_t4, 'p4-bs-0pct01', v_bs_ver, 'manual', 'calendar_month', 'full', 0, 10, 0, 0);
+  v_rprev := public.preview_payment_refund(v_t4, v_s_pol, 'advance_payment_refund', 95000, v_p_pol, v_c_m3);
+  assert (v_rprev->>'current_advance_discount_paise')::bigint = 15000;
+  assert (v_rprev->>'recalculated_advance_discount_paise')::bigint = 0;
+  assert (v_rprev->>'advance_discount_clawback_paise')::bigint = 15000;
+  perform public.approve_payment_refund(v_t4, 'p4-rfd-m3-01', v_s_pol, 'advance_payment_refund', 95000, 'Bank Transfer', 'Drop M3', v_rprev->>'preview_hash', v_p_pol, v_c_m3, null, 'Approved refund', true);
+
+  -- Reversing the 3-month 5% payment after policy disabled restores full ₹3,000 due!
+  perform public.reverse_payment(v_t4, 'p4-rev-polr1', v_p_pol_rev, 1, 'wrong_amount', 'Confidential internal audit remark', 'Receipt cancelled by institute', true);
+  assert (public.get_student_account_summary(v_t4, v_s_pol_rev)->>'future_charges_paise')::bigint = 300000;
+
+  -- (3) Mixed cash + credit, credit-only settlement, and split payment partial refund:
+  -- Deposit ₹300 excess credit -> charge ₹1,000 -> pay ₹700 Cash + ₹300 credit -> charge ₹500 -> deposit ₹500 credit -> credit-only settle!
+  v_prev := public.preview_payment_collection(v_t4, v_s_mix, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'oldest_first', null, false, true);
+  perform public.collect_payment(v_t4, 'p4-mix-dep1', v_s_mix, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, true);
+  v_c_mix := (public.create_one_time_charge(v_t4, 'p4-mix-c1-01', v_s_mix, 'exam', 'one_time', v_f1, 'Mix Exam 1', 100000)->>'charge_id')::uuid;
+  v_prev := public.preview_payment_collection(v_t4, v_s_mix, '[{"method":"Cash","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_mix, 'amount_paise', 100000)), true, true);
+  assert (v_prev->>'credit_used_paise')::bigint = 30000;
+  perform public.collect_payment(v_t4, 'p4-mix-pay1', v_s_mix, '[{"method":"Cash","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_mix, 'amount_paise', 100000)), true, true, v_prev->>'preview_hash', true);
+  assert (select paid_principal_paise = 100000 from public.fee_charges where id = v_c_mix);
+
+  v_prev := public.preview_payment_collection(v_t4, v_s_mix, '[{"method":"UPI","amount_paise":50000}]'::jsonb, 'oldest_first', null, false, true);
+  perform public.collect_payment(v_t4, 'p4-mix-dep2', v_s_mix, '[{"method":"UPI","amount_paise":50000}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true, true);
+  v_c_mix_exam := (public.create_one_time_charge(v_t4, 'p4-mix-c2-01', v_s_mix, 'sports_kit', 'one_time', v_f1, 'Kit Credit Only', 50000)->>'charge_id')::uuid;
+  v_prev := public.preview_payment_collection(v_t4, v_s_mix, '[]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_mix_exam, 'amount_paise', 50000)), true, true);
+  assert (v_prev->>'fresh_received_paise')::bigint = 0 and (v_prev->>'credit_used_paise')::bigint = 50000;
+  perform public.collect_payment(v_t4, 'p4-mix-cr1', v_s_mix, '[]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_mix_exam, 'amount_paise', 50000)), true, true, v_prev->>'preview_hash', true);
+  assert (select paid_principal_paise = 50000 from public.fee_charges where id = v_c_mix_exam);
+
+  -- Split payment (₹400 Cash + ₹600 UPI) + partial refund ₹250
+  v_c_split := (public.create_one_time_charge(v_t4, 'p4-spl-c1-01', v_s_split, 'exam', 'one_time', v_f1, 'Split Exam', 100000)->>'charge_id')::uuid;
+  v_prev := public.preview_payment_collection(v_t4, v_s_split, '[{"method":"Cash","amount_paise":40000},{"method":"UPI","amount_paise":60000,"reference":"SPL-1"}]'::jsonb, 'oldest_first', null, false, true);
+  v_p_split := (public.collect_payment(v_t4, 'p4-spl-pay1', v_s_split, '[{"method":"Cash","amount_paise":40000},{"method":"UPI","amount_paise":60000,"reference":"SPL-1"}]'::jsonb, 'oldest_first', null, false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  v_rprev := public.preview_payment_refund(v_t4, v_s_split, 'advance_payment_refund', 25000, v_p_split, v_c_split);
+  perform public.approve_payment_refund(v_t4, 'p4-spl-rfd1', v_s_split, 'advance_payment_refund', 25000, 'UPI', 'Partial split refund', v_rprev->>'preview_hash', v_p_split, v_c_split, null, 'Approved refund', true);
+
+  -- (4) WhatsApp & cancelled receipt safety:
+  v_snap_before := (public.get_receipt_snapshot(v_t4, v_p_pol_rev))->'snapshot';
+  perform public.update_student_profile(v_t4, 'p4-upd-wa-01', v_s_pol_rev, 1, 'PolicyRev Student', 'Parent PolR', '9840000003', date '2026-01-01', p_whatsapp_same=>false, p_whatsapp_mobile=>'9955556666');
+  v_share := public.get_receipt_share_payload(v_t4, v_p_pol_rev);
+  assert (v_share->>'share_kind') = 'cancelled_receipt_notice';
+  assert (v_share->>'can_share_as_payment_receipt')::boolean = false;
+  assert (v_share->>'amount_received_paise')::bigint = 0;
+  assert (v_share->>'original_amount_paise')::bigint = 285000;
+  assert (v_share->>'recipient_mobile') = '9955556666';
+  assert (v_share->>'has_contact')::boolean = true;
+  assert v_share::text not ilike '%Confidential internal audit remark%';
+  assert (public.get_receipt_snapshot(v_t4, v_p_pol_rev))->'snapshot' = v_snap_before;
+
+  v_share := public.get_receipt_share_payload(v_t4, v_p_a);
+  assert (v_share->>'share_kind') = 'payment_receipt';
+  assert (v_share->>'can_share_as_payment_receipt')::boolean = true;
+  assert v_share::text not ilike '%Confidential internal note XYZ%';
+
+  v_rem := public.get_pending_reminder_payload(v_t4, v_s_mix);
+  assert (v_rem->>'has_pending_dues')::boolean = false;
+  assert (v_rem->>'can_send_reminder')::boolean = false;
+
+  -- Setup fixture for concurrent source refund cap & refund-vs-reversal races on P4.
+  v_c_race := (public.create_one_time_charge(v_t4, 'p4-rac-c1-01', v_s_race, 'exam', 'one_time', v_f1, 'Race Cap Exam', 100000)->>'charge_id')::uuid;
+  v_prev := public.preview_payment_collection(v_t4, v_s_race, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_race, 'amount_paise', 30000)));
+  v_p_race_a := (public.collect_payment(v_t4, 'p4-rac-pa-01', v_s_race, '[{"method":"Cash","amount_paise":30000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_race, 'amount_paise', 30000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  v_prev := public.preview_payment_collection(v_t4, v_s_race, '[{"method":"UPI","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_race, 'amount_paise', 70000)));
+  v_p_race_b := (public.collect_payment(v_t4, 'p4-rac-pb-01', v_s_race, '[{"method":"UPI","amount_paise":70000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c_race, 'amount_paise', 70000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+
+  -- Verify complete ledger reconciliation on P4!
+  v_recon := public.get_financial_reconciliation(v_t4);
+  assert (v_recon->>'is_balanced')::boolean = true, 'P4 unbalanced: ' || v_recon::text;
+end $$;
+
+reset role;
+-- Verify advance_discount_policy_snapshot is strictly immutable on public.payments.
+do $$
+declare
+  v_pid uuid;
+begin
+  select id into v_pid from public.payments where institute_id = 'c4444444-4444-4444-4444-444444444444' and advance_discount_paise > 0 limit 1;
+  begin
+    update public.payments set advance_discount_policy_snapshot = '{"bps":9999}'::jsonb where id = v_pid;
+    raise exception 'mutated advance_discount_policy_snapshot';
+  exception when check_violation then null; end;
+end $$;

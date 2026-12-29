@@ -191,6 +191,8 @@ create table public.payments (
   credit_used_paise bigint not null default 0 check (credit_used_paise >= 0),
   credit_added_paise bigint not null default 0 check (credit_added_paise >= 0),
   advance_discount_paise bigint not null default 0 check (advance_discount_paise >= 0),
+  advance_discount_policy_snapshot jsonb not null default '{"settings_version":0,"min_months":0,"bps":0}'::jsonb
+    check (jsonb_typeof(advance_discount_policy_snapshot) = 'object'),
   allocation_mode text not null check (allocation_mode in ('oldest_first', 'manual')),
   note text check (note is null or length(btrim(note)) <= 240),
   collected_by uuid not null,
@@ -408,6 +410,7 @@ begin
      or new.credit_used_paise is distinct from old.credit_used_paise
      or new.credit_added_paise is distinct from old.credit_added_paise
      or new.advance_discount_paise is distinct from old.advance_discount_paise
+     or new.advance_discount_policy_snapshot is distinct from old.advance_discount_policy_snapshot
      or new.allocation_mode is distinct from old.allocation_mode
      or new.note is distinct from old.note
      or new.collected_by is distinct from old.collected_by
@@ -1037,6 +1040,11 @@ begin
     'credit_added_paise', v_credit_added,
     'advance_discount_paise', v_adv_cum_disc,
     'advance_discount_months', coalesce(array_length(v_adv_months, 1), 0),
+    'advance_discount_policy_snapshot', jsonb_build_object(
+      'settings_version', v_settings_ver,
+      'min_months', v_min_months,
+      'bps', v_adv_bps
+    ),
     'allocated_total_paise', v_allocated,
     'allocations', v_final_allocs,
     'previous_dues_before_paise', v_prev_dues_before,
@@ -1281,10 +1289,12 @@ begin
   insert into public.payments (
     institute_id, receipt_no, financial_year, student_id, paid_on, paid_at,
     total_received_paise, credit_used_paise, credit_added_paise, advance_discount_paise,
+    advance_discount_policy_snapshot,
     allocation_mode, note, collected_by, collector_name, status, replaces_payment_id
   ) values (
     p_institute_id, v_receipt_no, v_fy, p_student_id, v_today, v_now,
     v_fresh, v_credit_used, v_credit_added, v_adv_disc,
+    v_plan->'advance_discount_policy_snapshot',
     p_allocation_mode, nullif(btrim(p_note), ''), auth.uid(), v_collector_name, 'completed', p_replaces_payment_id
   ) returning * into v_payment;
 
@@ -1393,6 +1403,7 @@ begin
     'credit_used_paise', v_credit_used,
     'credit_added_paise', v_credit_added,
     'advance_discount_paise', v_adv_disc,
+    'advance_discount_policy_snapshot', v_plan->'advance_discount_policy_snapshot',
     'current_outstanding_after_paise', (v_plan->>'remaining_current_outstanding_paise')::bigint,
     'upcoming_charges_after_paise', (v_plan->>'upcoming_charges_after_paise')::bigint,
     'credit_balance_after_paise', (v_plan->>'credit_balance_after_paise')::bigint,
@@ -1716,6 +1727,8 @@ declare
   v_pay public.payments;
   v_alloc public.payment_allocations;
   v_chg public.fee_charges;
+  v_already_refunded bigint := 0;
+  v_max_source_refundable bigint := 0;
   v_min_months integer := 0;
   v_adv_bps integer := 0;
   v_other record;
@@ -1777,14 +1790,28 @@ begin
 
   select * into v_chg from public.fee_charges
   where institute_id = p_institute_id and id = p_source_charge_id;
-  if p_amount_paise > v_chg.paid_principal_paise then
-    raise exception 'Refund amount exceeds paid principal (% paise)', v_chg.paid_principal_paise using errcode = '23514';
+
+  -- Strictly cap refund to the remaining refundable principal of THIS source payment allocation
+  -- (never allow refunding principal contributed by a different payment on the same charge).
+  select coalesce(sum(ri.refund_principal_paise), 0)::bigint
+  into v_already_refunded
+  from public.payment_refund_items ri
+  join public.payment_refunds rf on rf.institute_id = ri.institute_id and rf.id = ri.refund_id
+  where ri.institute_id = p_institute_id
+    and rf.source_payment_id = v_pay.id
+    and ri.charge_id = p_source_charge_id;
+
+  v_max_source_refundable := least(
+    v_chg.paid_principal_paise,
+    greatest(0::bigint, v_alloc.principal_paise - v_already_refunded)
+  );
+  if v_max_source_refundable <= 0 or p_amount_paise > v_max_source_refundable then
+    raise exception 'Refund amount exceeds remaining refundable allocation for this payment (% paise)', v_max_source_refundable using errcode = '23514';
   end if;
 
-  select coalesce(bs.advance_discount_min_months, 0), coalesce(bs.advance_discount_bps, 0)
-  into v_min_months, v_adv_bps
-  from (select 1) _
-  left join public.institute_billing_settings bs on bs.institute_id = p_institute_id;
+  -- Use the immutable advance discount policy captured on the source payment (never live settings).
+  v_min_months := coalesce((v_pay.advance_discount_policy_snapshot->>'min_months')::integer, 0);
+  v_adv_bps := coalesce((v_pay.advance_discount_policy_snapshot->>'bps')::integer, 0);
 
   -- Determine remaining fully-funded future tuition charges in this payment AFTER refund.
   for v_other in
@@ -1849,7 +1876,10 @@ begin
   loop
     if v_new_disc > 0 and v_other.charge_id <> p_source_charge_id and v_other.paid_principal_paise >= v_other.base_bal - v_other.eff_adv_disc then
       v_rem_gross := v_rem_gross + v_other.base_bal;
-      v_line_new := fee_private.round_half_up_div(v_rem_gross * v_adv_bps::bigint, 10000::bigint) - v_cum_new;
+      v_line_new := least(
+        v_other.eff_adv_disc,
+        fee_private.round_half_up_div(v_rem_gross * v_adv_bps::bigint, 10000::bigint) - v_cum_new
+      );
       v_cum_new := v_cum_new + v_line_new;
     else
       v_line_new := 0;
@@ -1882,7 +1912,10 @@ begin
     'source_payment_id', p_source_payment_id,
     'source_charge_id', p_source_charge_id,
     'requested_refund_paise', p_amount_paise,
-    'max_refundable_paise', v_chg.paid_principal_paise,
+    'max_refundable_paise', v_max_source_refundable,
+    'source_allocation_principal_paise', v_alloc.principal_paise,
+    'source_already_refunded_paise', v_already_refunded,
+    'advance_discount_policy_snapshot', v_pay.advance_discount_policy_snapshot,
     'current_advance_discount_paise', v_old_disc,
     'recalculated_advance_discount_paise', v_new_disc,
     'advance_discount_clawback_paise', v_clawback,
@@ -2366,13 +2399,18 @@ language sql stable security definer set search_path = '' as $$
     'channel', 'whatsapp_prefill',
     'requires_review', true,
     'disclaimer', 'Opening WhatsApp does not confirm delivery.',
+    'share_kind', case when p.status = 'completed' then 'payment_receipt' else 'cancelled_receipt_notice' end,
+    'can_share_as_payment_receipt', (p.status = 'completed'),
+    'has_contact', (nullif(btrim(coalesce(case when s.whatsapp_same then s.mobile else s.whatsapp_mobile end, '')), '') is not null),
     'contact_source', case when s.whatsapp_same then 'primary_mobile' else 'whatsapp_mobile' end,
-    'recipient_mobile', case when s.whatsapp_same then s.mobile else s.whatsapp_mobile end,
+    'recipient_mobile', nullif(btrim(coalesce(case when s.whatsapp_same then s.mobile else s.whatsapp_mobile end, '')), ''),
     'institute_name', rs.snapshot->>'institute_name',
     'student_name', rs.snapshot->>'student_name',
     'student_code', rs.snapshot->>'student_code',
     'receipt_no', p.receipt_no,
     'status', p.status,
+    'cancellation_parent_label', p.reversal_parent_label,
+    'replacement_receipt_no', (select np.receipt_no from public.payments np where np.institute_id = p.institute_id and np.id = p.replaced_by_payment_id),
     'paid_on', p.paid_on,
     'amount_received_paise', case when p.status = 'completed' then p.total_received_paise else 0::bigint end,
     'original_amount_paise', p.total_received_paise,
@@ -2432,8 +2470,10 @@ begin
     'requires_review', true,
     'disclaimer', 'Opening WhatsApp does not confirm delivery.',
     'has_pending_dues', v_payable > 0,
+    'has_contact', (nullif(btrim(coalesce(case when v_stu.whatsapp_same then v_stu.mobile else v_stu.whatsapp_mobile end, '')), '') is not null),
+    'can_send_reminder', (v_payable > 0 and nullif(btrim(coalesce(case when v_stu.whatsapp_same then v_stu.mobile else v_stu.whatsapp_mobile end, '')), '') is not null),
     'contact_source', case when v_stu.whatsapp_same then 'primary_mobile' else 'whatsapp_mobile' end,
-    'recipient_mobile', case when v_stu.whatsapp_same then v_stu.mobile else v_stu.whatsapp_mobile end,
+    'recipient_mobile', nullif(btrim(coalesce(case when v_stu.whatsapp_same then v_stu.mobile else v_stu.whatsapp_mobile end, '')), ''),
     'institute_name', v_inst_name,
     'student_name', v_stu.name,
     'student_code', v_stu.code,

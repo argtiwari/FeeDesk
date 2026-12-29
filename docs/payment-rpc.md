@@ -6,19 +6,19 @@ Migration: `supabase/migrations/20261230000800_payment_ledger.sql`
 
 ## Schema Overview
 
-| Table                                | Purpose                                                                  | Immutability                                                         |
-| ------------------------------------ | ------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `public.institute_receipt_profiles`  | Optional institute display details & logo path reference (no data URIs)  | Admin upsert with optimistic `version`                               |
-| `public.payments`                    | Payment header, FY receipt number, split/credit/discount totals          | Amounts/facts immutable; only cancellation & replacement overlay     |
-| `public.payment_splits`              | Cash / UPI / Bank Transfer / Cheque / Other method breakdown             | Strictly append-only                                                 |
-| `public.payment_allocations`         | Per-charge principal, late fee & advance discount allocation             | Strictly append-only; unique `(institute_id, payment_id, charge_id)` |
-| `public.receipt_snapshots`           | Structured JSONB historical receipt snapshot (`currency = 'INR'`)        | Strictly append-only; rejects `data:application/pdf` / `data:image/` |
-| `public.student_credit_ledger`       | Traceable credit movements (`created`, `applied`, `refunded`, reversals) | Strictly append-only                                                 |
-| `public.payment_refunds`             | Authorized credit & advance refunds (`RFD-YYYY-YY-00001`)                | Strictly append-only                                                 |
-| `public.payment_refund_items`        | Per-charge refund principal & discount clawback breakdown                | Strictly append-only                                                 |
-| `public.payment_correction_requests` | Accountant correction queue (max 1 pending per payment)                  | Admin resolves (`approved_reversed` / `rejected`)                    |
-| `fee_private.receipt_numbers`        | Locked per-institute, per-FY receipt counter (`RCP-YYYY-YY-00001`)       | Internal schema only                                                 |
-| `fee_private.refund_numbers`         | Locked per-institute, per-FY refund counter (`RFD-YYYY-YY-00001`)        | Internal schema only                                                 |
+| Table                                | Purpose                                                                                 | Immutability                                                            |
+| ------------------------------------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `public.institute_receipt_profiles`  | Optional institute display details & logo path reference (no data URIs)                 | Admin upsert with optimistic `version`                                  |
+| `public.payments`                    | Payment header, FY receipt number, immutable `advance_discount_policy_snapshot`, totals | Amounts/policy/facts immutable; only cancellation & replacement overlay |
+| `public.payment_splits`              | Cash / UPI / Bank Transfer / Cheque / Other method breakdown                            | Strictly append-only                                                    |
+| `public.payment_allocations`         | Per-charge principal, late fee & advance discount allocation                            | Strictly append-only; unique `(institute_id, payment_id, charge_id)`    |
+| `public.receipt_snapshots`           | Structured JSONB historical receipt snapshot (`currency = 'INR'`)                       | Strictly append-only; rejects `data:application/pdf` / `data:image/`    |
+| `public.student_credit_ledger`       | Traceable credit movements (`created`, `applied`, `refunded`, reversals)                | Strictly append-only                                                    |
+| `public.payment_refunds`             | Authorized credit & advance refunds (`RFD-YYYY-YY-00001`)                               | Strictly append-only                                                    |
+| `public.payment_refund_items`        | Per-charge refund principal & discount clawback breakdown                               | Strictly append-only                                                    |
+| `public.payment_correction_requests` | Accountant correction queue (max 1 pending per payment)                                 | Admin resolves (`approved_reversed` / `rejected`)                       |
+| `fee_private.receipt_numbers`        | Locked per-institute, per-FY receipt counter (`RCP-YYYY-YY-00001`)                      | Internal schema only                                                    |
+| `fee_private.refund_numbers`         | Locked per-institute, per-FY refund counter (`RFD-YYYY-YY-00001`)                       | Internal schema only                                                    |
 
 Zero `bytea` columns, zero base64 PDF blobs, and zero permanent receipt files exist in PostgreSQL or Supabase Storage.
 
@@ -65,9 +65,14 @@ All mutating RPCs are `SECURITY DEFINER`, `set search_path = ''`, enforce actor-
 
 ## WhatsApp Sharing Contract (Data-Only)
 
-- **Receipt sharing (`get_receipt_share_payload`):** Uses `students.whatsapp_mobile` when `whatsapp_same = false`, else `students.mobile` (`contact_source` reports which). Includes `institute_name`, `student_name`, `student_code`, `receipt_no`, `paid_on`, `amount_received_paise`, `current_payable_now_paise`, `overdue_paise`, `upcoming_excluded_paise`, `requires_review: true`, and `disclaimer: 'Opening WhatsApp does not confirm delivery.'`.
-- **Pending reminders (`get_pending_reminder_payload`):** Excludes future/upcoming periods from `pending_periods` and `payable_now_paise`. Returns `has_pending_dues: false` for settled students so the UI never sends redundant reminders.
+- **Receipt sharing (`get_receipt_share_payload`):** Uses `students.whatsapp_mobile` when `whatsapp_same = false`, else `students.mobile` (`contact_source` reports which; `has_contact` handles missing numbers safely). Returns `share_kind` (`payment_receipt` vs `cancelled_receipt_notice`), `can_share_as_payment_receipt` (`false` for cancelled payments), `cancellation_parent_label`, `replacement_receipt_no`, `requires_review: true`, and `disclaimer: 'Opening WhatsApp does not confirm delivery.'`.
+- **Pending reminders (`get_pending_reminder_payload`):** Excludes future/upcoming periods from `pending_periods` and `payable_now_paise`. Returns `has_pending_dues: false` and `can_send_reminder: false` for settled students or students missing an authorized contact.
 - **Privacy:** Never includes internal waiver reasons, `payments.note`, `reversal_reason`, or permanent public receipt URLs.
+
+## Refund & Policy Provenance Rules
+
+- **Source payment allocation cap:** `advance_payment_refund` is strictly capped to `min(charge.paid_principal_paise, source_allocation.principal_paise - already_refunded_from_source_payment)`. A refund against Payment A can never consume principal paid by Payment B on the same charge.
+- **Historical advance discount policy:** `payments.advance_discount_policy_snapshot` (`settings_version`, `min_months`, `bps`) is immutable and used for all future partial-refund recalculations — later changes or disabling of live `institute_billing_settings` never alter historical refund or reversal calculations.
 
 ## Financial Reconciliation Formula
 
