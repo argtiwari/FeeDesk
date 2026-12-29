@@ -248,10 +248,13 @@ begin
   assert (select original_paise = 150000 and discount_paise = 15000 from public.fee_charges where student_id = v_stu_sib and period_month = '2026-03');
   assert not exists (select 1 from public.fee_charges where student_id = v_stu_deact and period_month = '2026-03');
 
-  -- Reactivate v_stu_deact in 2026-04 -> preserves Feb charge, never bills inactive March!
+  -- Reactivate v_stu_deact in 2026-04 -> preserves Feb charge, never bills inactive March (even retroactively)!
   perform public.reactivate_student(v_t1, 'react-apr-001', v_stu_deact, v_bat_b, date '2026-04-01', 'Returned', 2);
   assert exists (select 1 from public.fee_charges where student_id = v_stu_deact and period_month = '2026-02');
   assert not exists (select 1 from public.fee_charges where student_id = v_stu_deact and period_month = '2026-03');
+  v_prev := public.preview_monthly_fee_generation(v_t1, '2026-03', 'student', v_stu_deact, null, 50);
+  assert (v_prev->'summary'->>'skipped_count')::int = 1;
+  assert (v_prev->'items'->0->>'skip_reason') = 'inactive_during_period';
 
   -- Changing late fee policy in April must NOT alter March's snapshotted policy!
   perform public.set_late_fee_policy(v_t1, 'lfp-v2-00001', true, 10, 0, 'fixed', 50000, 50000, true, date '2026-04-01');
@@ -290,11 +293,202 @@ begin
   begin delete from public.fee_waivers; raise exception 'delete waiver allowed'; exception when insufficient_privilege then null; end;
   begin delete from public.financial_audit_logs; raise exception 'delete audit allowed'; exception when insufficient_privilege then null; end;
 
+  -- Manual execution policy checks on authenticated Admin entrypoint:
+  begin
+    perform public.execute_monthly_fee_generation(v_t1, 'gen-auto-ban1', '2026-04', 'institute', null, v_prev->>'preview_hash', 'automatic', false);
+    raise exception 'authenticated admin bypassed manual mode via automatic';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.execute_monthly_fee_generation(v_t1, 'gen-null-mod1', '2026-04', 'institute', null, v_prev->>'preview_hash', null, true);
+    raise exception 'null generation mode allowed';
+  exception when invalid_parameter_value then null; end;
+  begin
+    perform public.execute_monthly_fee_generation(v_t1, 'gen-bad-mod01', '2026-04', 'institute', null, v_prev->>'preview_hash', 'bogus', true);
+    raise exception 'invalid generation mode allowed';
+  exception when invalid_parameter_value then null; end;
+  begin
+    perform public.execute_monthly_fee_generation(v_t1, 'gen-null-cnf1', '2026-04', 'institute', null, v_prev->>'preview_hash', 'manual', null);
+    raise exception 'null confirmation allowed for manual mode';
+  exception when invalid_parameter_value then null; end;
+
   -- Sensitive medical note must never appear in financial_audit_logs!
   assert not exists (select 1 from public.financial_audit_logs where summary::text ilike '%hospitalization%');
 end $$;
 
+-- Verify fee_private.execute_automatic_fee_generation is revoked from anon, authenticated, and service_role.
+reset role;
+set local role anon;
+do $$
+begin
+  begin
+    perform fee_private.execute_automatic_fee_generation('f1111111-1111-1111-1111-111111111111', 'auto-anon-001', '2026-07');
+    raise exception 'anon called automatic generation';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = 'f0000000-0000-0000-0000-000000000001';
+do $$
+begin
+  begin
+    perform fee_private.execute_automatic_fee_generation('f1111111-1111-1111-1111-111111111111', 'auto-auth-001', '2026-07');
+    raise exception 'authenticated called automatic generation';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+set local role service_role;
+do $$
+begin
+  begin
+    perform fee_private.execute_automatic_fee_generation('f1111111-1111-1111-1111-111111111111', 'auto-svc-0001', '2026-07');
+    raise exception 'service_role called automatic generation';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+
+-- Isolated F2 policy & edge-case checks (keeps F1 state clean for concurrency races):
+-- missing/manual automatic rejection, automatic success & replay, billing settings hash invalidation,
+-- multiple transfers in one period, mid-month reactivation batch, anniversary month-end clamping,
+-- and partial principal waiver + late-fee reconciliation.
+set local role authenticated;
+set local request.jwt.claim.sub = 'f0000000-0000-0000-0000-000000000004';
+do $$
+declare
+  v_t2 constant uuid := 'f2222222-2222-2222-2222-222222222222';
+  v_ses uuid;
+  v_cls uuid;
+  v_ba uuid;
+  v_bb uuid;
+  v_bc uuid;
+  v_stu_mt uuid;
+  v_stu_mr uuid;
+  v_stu_an uuid;
+  v_prev jsonb;
+  v_prev_old_hash text;
+  v_ch_id uuid;
+  v_waiv jsonb;
+begin
+  v_ses := (public.create_session(v_t2, 'F2 Ongoing', 'ongoing')).id;
+  v_cls := (public.create_class(v_t2, v_ses, 'F2 Class', null, 100000, false, null)).id;
+  v_ba := (public.create_batch(v_t2, v_ses, v_cls, 'F2 Batch A', true, null, null, null, null, 100000)).id;
+  v_bb := (public.create_batch(v_t2, v_ses, v_cls, 'F2 Batch B', false, null, null, null, null, 150000)).id;
+  v_bc := (public.create_batch(v_t2, v_ses, v_cls, 'F2 Batch C', false, null, null, null, null, 200000)).id;
+
+  -- Multiple transfers within one period (A -> B day 10, B -> C day 20 of 2026-07)
+  v_stu_mt := (public.admit_student(v_t2, 'f2-mt-000001', v_ba, 'Multi Transfer', 'Parent MT', '9810000001', date '2026-06-01')->'student'->>'id')::uuid;
+  perform public.transfer_student_batch(v_t2, 'f2-mt-tr-001', v_stu_mt, v_bb, date '2026-07-10', 'First July move', 1);
+  perform public.transfer_student_batch(v_t2, 'f2-mt-tr-002', v_stu_mt, v_bc, date '2026-07-20', 'Second July move', 2);
+
+  -- Mid-month reactivation: admitted A, deactivated Jun 15, reactivated Jul 10 into Batch B -> July uses Batch B!
+  v_stu_mr := (public.admit_student(v_t2, 'f2-mr-000001', v_ba, 'Mid React', 'Parent MR', '9810000002', date '2026-05-01')->'student'->>'id')::uuid;
+  perform public.deactivate_student(v_t2, 'f2-mr-de-001', v_stu_mr, date '2026-06-15', 'paused', 'Summer break', 1);
+  perform public.reactivate_student(v_t2, 'f2-mr-re-001', v_stu_mr, v_bb, date '2026-07-10', 'Returned to B', 2);
+
+  -- Anniversary month-end student (admitted 2026-01-31 -> Feb 2026 due date clamps to 2026-02-28)
+  v_stu_an := (public.admit_student(v_t2, 'f2-an-000001', v_ba, 'Anniv Student', 'Parent AN', '9810000003', date '2026-01-31')->'student'->>'id')::uuid;
+
+  -- Multi-transfer preview: July keeps A (₹1,000), August uses C (₹2,000)
+  v_prev := public.preview_monthly_fee_generation(v_t2, '2026-07', 'student', v_stu_mt, null, 10);
+  assert (v_prev->'items'->0->>'batch_id')::uuid = v_ba;
+  assert (v_prev->'items'->0->>'original_paise')::bigint = 100000;
+  v_prev := public.preview_monthly_fee_generation(v_t2, '2026-08', 'student', v_stu_mt, null, 10);
+  assert (v_prev->'items'->0->>'batch_id')::uuid = v_bc;
+  assert (v_prev->'items'->0->>'original_paise')::bigint = 200000;
+
+  -- Mid-month reactivation preview: July uses reactivated Batch B (₹1,500), NOT pre-deactivation Batch A!
+  v_prev := public.preview_monthly_fee_generation(v_t2, '2026-07', 'student', v_stu_mr, null, 10);
+  assert (v_prev->'items'->0->>'batch_id')::uuid = v_bb;
+  assert (v_prev->'items'->0->>'original_paise')::bigint = 150000;
+  assert (v_prev->'items'->0->>'status') = 'generate';
+
+  -- Billing settings change must invalidate preview_hash (40001)
+  v_prev := public.preview_monthly_fee_generation(v_t2, '2026-02', 'student', v_stu_an, null, 10);
+  v_prev_old_hash := v_prev->>'preview_hash';
+  perform public.upsert_billing_settings(v_t2, 'f2-bs-anniv-1', null, 'manual', 'anniversary', 'full', 0, 10, 0, 0);
+  begin
+    perform public.execute_monthly_fee_generation(v_t2, 'f2-gen-stale-bs', '2026-02', 'student', v_stu_an, v_prev_old_hash, 'manual', true);
+    raise exception 'billing settings change did not invalidate preview hash';
+  exception when serialization_failure then null; end;
+
+  -- Anniversary month-end clamping: 2026-02 due_date = 2026-02-28
+  v_prev := public.preview_monthly_fee_generation(v_t2, '2026-02', 'student', v_stu_an, null, 10);
+  assert (v_prev->'items'->0->>'due_date')::date = date '2026-02-28';
+
+  -- Partial principal waiver + late-fee reconciliation (partial enabled vs full waiver -> 0 late fee)
+  perform public.set_late_fee_policy(v_t2, 'f2-lfp-00001', true, 10, 0, 'fixed', 5000, 5000, true, date '2026-02-01');
+  perform public.execute_monthly_fee_generation(v_t2, 'f2-gen-an-feb1', '2026-02', 'student', v_stu_an, v_prev->>'preview_hash', 'manual', true);
+  select id into v_ch_id from public.fee_charges where institute_id = v_t2 and student_id = v_stu_an and period_month = '2026-02';
+  v_waiv := public.grant_fee_waiver(v_t2, 'f2-waiv-part1', v_ch_id, 'partial', 40000, 'financial_hardship', 'Partial support', 'Approved waiver');
+  assert (select original_paise = 100000 and waiver_paise = 40000 from public.fee_charges where id = v_ch_id);
+  -- Remaining principal = ₹600 -> late fee still applies (₹50)
+  assert ((public.get_fee_charge_late_preview(v_t2, v_ch_id, date '2026-03-10'))->>'assessed_late_paise')::bigint = 5000;
+  -- Waive remaining ₹600 -> full principal waived, late fee drops to ₹0!
+  perform public.grant_fee_waiver(v_t2, 'f2-waiv-rest1', v_ch_id, 'full', null, 'financial_hardship', 'Remainder waived', 'Approved waiver');
+  assert (select original_paise = 100000 and waiver_paise = 100000 from public.fee_charges where id = v_ch_id);
+  assert ((public.get_fee_charge_late_preview(v_t2, v_ch_id, date '2026-03-10'))->>'assessed_late_paise')::bigint = 0;
+end $$;
+
+-- Trusted internal automatic execution checks (missing settings, manual settings, automatic success + replay).
+reset role;
+do $$
+declare
+  v_t1 constant uuid := 'f1111111-1111-1111-1111-111111111111';
+  v_t2 constant uuid := 'f2222222-2222-2222-2222-222222222222';
+  v_f2_prev text;
+  v_res jsonb;
+  v_replay jsonb;
+  v_ver bigint;
+begin
+  -- F1 has generation_mode='manual' -> automatic execution must be rejected (23514)!
+  begin
+    perform fee_private.execute_automatic_fee_generation(v_t1, 'auto-f1-man01', '2026-07', 'institute', null, 'placeholder');
+    raise exception 'automatic run succeeded when generation_mode=manual';
+  exception when check_violation then null; end;
+
+  -- F3 has expired subscription -> automatic execution rejected (42501)!
+  begin
+    perform fee_private.execute_automatic_fee_generation('f3333333-3333-3333-3333-333333333333', 'auto-f3-exp01', '2026-07', 'institute', null, 'placeholder');
+    raise exception 'automatic run succeeded on expired subscription';
+  exception when insufficient_privilege then null; end;
+
+  -- Delete F2's settings temporarily inside a subtransaction? No, check missing settings using F3? No, use a brand-new check:
+  -- Temporarily update F2 via a fresh trusted test institute? Even simpler: create F4 (active Free, NO billing settings row).
+  insert into public.institutes (id, name) values ('f4444444-4444-4444-4444-444444444444', 'FinTest NoSettings');
+  insert into public.institute_subscriptions (institute_id, plan_code, billing_interval, status, starts_at, expires_at)
+    values ('f4444444-4444-4444-4444-444444444444', 'free', 'free', 'active', '2025-01-01T00:00:00Z', null);
+  begin
+    perform fee_private.execute_automatic_fee_generation('f4444444-4444-4444-4444-444444444444', 'auto-f4-miss1', '2026-07', 'institute', null, 'placeholder');
+    raise exception 'automatic run succeeded when billing settings row is missing';
+  exception when check_violation then null; end;
+
+  -- Switch F2 to generation_mode='automatic' and execute via internal path with matching preview_hash.
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claim.sub', 'f0000000-0000-0000-0000-000000000004', true);
+  select version into v_ver from public.institute_billing_settings where institute_id = v_t2;
+  perform public.upsert_billing_settings(v_t2, 'f2-bs-auto-01', v_ver, 'automatic', 'anniversary', 'full', 0, 10, 0, 0);
+  v_f2_prev := public.preview_monthly_fee_generation(v_t2, '2026-07', 'institute', null, null, 50)->>'preview_hash';
+  perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+
+  v_res := fee_private.execute_automatic_fee_generation(v_t2, 'auto-f2-jul01', '2026-07', 'institute', null, v_f2_prev);
+  assert (v_res->>'replayed')::boolean = false;
+  assert (v_res->>'mode') = 'automatic';
+  assert (select mode = 'automatic' from public.fee_generation_runs where id = (v_res->>'run_id')::uuid);
+
+  -- Idempotent replay returns replayed=true
+  v_replay := fee_private.execute_automatic_fee_generation(v_t2, 'auto-f2-jul01', '2026-07', 'institute', null, v_f2_prev);
+  assert (v_replay->>'replayed')::boolean = true;
+  assert (v_replay->>'run_id') = (v_res->>'run_id');
+
+  -- Conflicting idempotency key reuse rejected (22023)
+  begin
+    perform fee_private.execute_automatic_fee_generation(v_t2, 'auto-f2-jul01', '2026-08', 'institute', null, v_f2_prev);
+    raise exception 'conflicting automatic idempotency key allowed';
+  exception when invalid_parameter_value then null; end;
+end $$;
+
 -- Accountant permissions: may read charges/config, denied ALL mutations & sensitive tables!
+set local role authenticated;
 set local request.jwt.claim.sub = 'f0000000-0000-0000-0000-000000000002';
 do $$
 declare

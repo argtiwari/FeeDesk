@@ -690,17 +690,23 @@ language sql stable set search_path = '' as $$
     select fee_private.month_start(p_period_month) as p_start,
            fee_private.month_end(p_period_month) as p_end
   ),
-  at_start as (
-    select e.to_batch_id as b_id, 'event_at_start'::text as src
+  at_start_event as (
+    select e.event_type, e.to_batch_id
     from public.student_enrollment_events e, bounds b
     where e.institute_id = p_institute_id
       and e.student_id = p_student_id
       and e.effective_date is not null
       and e.effective_date <= b.p_start
-      and e.event_type in ('admitted', 'transferred', 'reactivated')
-      and e.to_batch_id is not null
+      and e.event_type in ('admitted', 'transferred', 'deactivated', 'reactivated')
     order by e.effective_date desc, e.id desc
     limit 1
+  ),
+  at_start as (
+    -- Only treat the start-of-month batch as active if the latest event <= p_start
+    -- was NOT a deactivation (so deactivation -> mid-month reactivation uses the new batch).
+    select to_batch_id as b_id, 'event_at_start'::text as src
+    from at_start_event
+    where event_type <> 'deactivated' and to_batch_id is not null
   ),
   in_month as (
     select
@@ -900,6 +906,16 @@ language sql stable set search_path = '' as $$
       ss.history_source,
       ss.admitted_on,
       ss.active,
+      coalesce(st_start.event_type = 'deactivated', false)
+        and not exists (
+          select 1
+          from public.student_enrollment_events e_react
+          where e_react.institute_id = p_institute_id
+            and e_react.student_id = ss.id
+            and e_react.effective_date is not null
+            and e_react.effective_date between p.p_start + 1 and p.p_end
+            and e_react.event_type in ('admitted', 'reactivated')
+        ) as inactive_full_period,
       p.p_start,
       p.p_end,
       p.dim,
@@ -932,6 +948,17 @@ language sql stable set search_path = '' as $$
      and ex.category_code = 'tuition'
      and ex.period_month = p_period_month
      and ex.charge_kind = 'recurring_tuition'
+    left join lateral (
+      select e.event_type
+      from public.student_enrollment_events e
+      where e.institute_id = p_institute_id
+        and e.student_id = ss.id
+        and e.effective_date is not null
+        and e.effective_date <= p.p_start
+        and e.event_type in ('admitted', 'transferred', 'deactivated', 'reactivated')
+      order by e.effective_date desc, e.id desc
+      limit 1
+    ) st_start on true
     cross join lateral fee_private.resolve_effective_fee(
       p_institute_id, 'tuition', ss.id, ss.eff_batch_id, ss.class_id,
       greatest(p.p_start, ss.admitted_on)
@@ -961,6 +988,7 @@ language sql stable set search_path = '' as $$
       case
         when e.existing_charge_id is not null then 'existing'
         when not e.active then 'skipped'
+        when e.inactive_full_period then 'skipped'
         when e.admitted_on > e.p_end then 'skipped'
         when not e.fee_found then 'missing_config'
         when e.admitted_on between e.p_start and e.p_end
@@ -973,6 +1001,7 @@ language sql stable set search_path = '' as $$
       case
         when e.existing_charge_id is not null then null
         when not e.active then 'inactive_student'
+        when e.inactive_full_period then 'inactive_during_period'
         when e.admitted_on > e.p_end then 'not_yet_admitted'
         when not e.fee_found then 'missing_fee_configuration'
         when e.admitted_on between e.p_start and e.p_end
@@ -1065,7 +1094,7 @@ begin
 
   perform fee_private.ensure_default_fee_categories(p_institute_id);
 
-  if p_status not in ('active', 'archived') then
+  if p_status is null or p_status not in ('active', 'archived') then
     raise exception 'Invalid category status' using errcode = '22023';
   end if;
 
@@ -1351,7 +1380,7 @@ begin
   v_cached := fee_private.check_financial_idempotency(p_institute_id, p_request_key, 'set_student_concession_status', v_hash);
   if v_cached is not null then return v_cached; end if;
 
-  if p_status not in ('active', 'rejected', 'expired') then
+  if p_status is null or p_status not in ('active', 'rejected', 'expired') then
     raise exception 'Invalid concession status' using errcode = '22023';
   end if;
   select * into v_row from public.student_concessions
@@ -1406,7 +1435,7 @@ declare
   v_row public.fee_charges;
 begin
   perform fee_private.lock_tenant_write(p_institute_id, true);
-  if p_charge_kind not in ('registration', 'one_time') then
+  if p_charge_kind is null or p_charge_kind not in ('registration', 'one_time') then
     raise exception 'Charge kind must be registration or one_time' using errcode = '22023';
   end if;
   if not fee_private.valid_period_month(p_period_month) then
@@ -1500,19 +1529,32 @@ begin
   if not fee_private.valid_period_month(p_period_month) then
     raise exception 'Invalid period month' using errcode = '22023';
   end if;
-  if p_scope_type not in ('institute', 'session', 'class', 'batch', 'student')
+  if p_scope_type is null
+     or p_scope_type not in ('institute', 'session', 'class', 'batch', 'student')
      or (p_scope_type = 'institute') <> (p_scope_id is null) then
     raise exception 'Invalid generation scope' using errcode = '22023';
   end if;
 
   with plan as (
     select * from fee_private.compute_monthly_tuition_plan(p_institute_id, p_period_month, p_scope_type, p_scope_id)
+  ),
+  cfg as (
+    select
+      coalesce(bs.version, 0) as settings_version,
+      coalesce(bs.generation_mode, 'manual') as generation_mode,
+      coalesce(bs.billing_cycle, 'calendar_month') as billing_cycle,
+      coalesce(bs.first_month_mode, 'pro_rata') as first_month_mode,
+      coalesce(bs.free_last_n_days, 0) as free_last_n_days,
+      coalesce(bs.due_day, 10) as due_day
+    from (select 1) _
+    left join public.institute_billing_settings bs on bs.institute_id = p_institute_id
   )
   select
     fee_private.financial_payload_hash(jsonb_build_object(
       'period', p_period_month,
       'scope_type', p_scope_type,
       'scope_id', p_scope_id,
+      'settings', (select to_jsonb(cfg) from cfg),
       'rows', coalesce((
         select jsonb_agg(jsonb_build_array(
           p.student_id, p.batch_id, p.status, p.skip_reason, p.due_date,
@@ -1556,19 +1598,24 @@ begin
   );
 end $$;
 
-create function public.execute_monthly_fee_generation(
+-- Shared internal execution core (caller MUST already hold institute_subscriptions FOR UPDATE lock
+-- and have verified authorization for either manual Admin execution or authorized automatic backend execution).
+create function fee_private.execute_monthly_fee_generation_core(
   p_institute_id uuid,
   p_request_key text,
   p_period_month text,
   p_scope_type text,
   p_scope_id uuid,
   p_expected_preview_hash text,
-  p_mode text default 'manual',
-  p_confirm boolean default false
+  p_mode text,
+  p_confirm boolean,
+  p_actor_id uuid
 ) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
+  v_settings public.institute_billing_settings;
+  v_settings_json jsonb;
   v_req_hash text;
   v_cached jsonb;
   v_actual_hash text;
@@ -1584,36 +1631,80 @@ declare
   v_waiv bigint := 0;
   v_net bigint := 0;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
-  if p_mode not in ('manual', 'automatic') then
+  if p_mode is null or p_mode not in ('manual', 'automatic') then
     raise exception 'Invalid generation mode' using errcode = '22023';
   end if;
-  if p_mode = 'manual' and not coalesce(p_confirm, false) then
+  if p_mode = 'manual' and p_confirm is distinct from true then
     raise exception 'Explicit confirmation is required for manual fee generation' using errcode = '22023';
   end if;
   if not fee_private.valid_period_month(p_period_month) then
     raise exception 'Invalid period month' using errcode = '22023';
   end if;
-  if p_scope_type not in ('institute', 'session', 'class', 'batch', 'student')
+  if p_scope_type is null
+     or p_scope_type not in ('institute', 'session', 'class', 'batch', 'student')
      or (p_scope_type = 'institute') <> (p_scope_id is null) then
     raise exception 'Invalid generation scope' using errcode = '22023';
   end if;
+
+  -- Lock and revalidate persisted billing settings under the tenant lock.
+  select * into v_settings
+  from public.institute_billing_settings
+  where institute_id = p_institute_id
+  for share;
+
+  if p_mode = 'automatic' and (not found or v_settings.generation_mode is distinct from 'automatic') then
+    raise exception 'Automatic fee generation is not enabled for this institute' using errcode = '23514';
+  end if;
+
+  v_settings_json := jsonb_build_object(
+    'settings_version', coalesce(v_settings.version, 0),
+    'generation_mode', coalesce(v_settings.generation_mode, 'manual'),
+    'billing_cycle', coalesce(v_settings.billing_cycle, 'calendar_month'),
+    'first_month_mode', coalesce(v_settings.first_month_mode, 'pro_rata'),
+    'free_last_n_days', coalesce(v_settings.free_last_n_days, 0),
+    'due_day', coalesce(v_settings.due_day, 10)
+  );
 
   v_req_hash := fee_private.financial_payload_hash(jsonb_build_object(
     'period', p_period_month, 'scope_type', p_scope_type, 'scope_id', p_scope_id,
     'expected_hash', p_expected_preview_hash, 'mode', p_mode, 'confirm', p_confirm
   ));
-  v_cached := fee_private.check_financial_idempotency(p_institute_id, p_request_key, 'execute_monthly_fee_generation', v_req_hash);
-  if v_cached is not null then return v_cached; end if;
+  -- Actor-scoped idempotency (uses explicit p_actor_id so trusted automatic runner
+  -- also enforces consistent key conflict checks).
+  if p_actor_id is not null then
+    v_cached := fee_private.check_financial_idempotency(p_institute_id, p_request_key, 'execute_monthly_fee_generation', v_req_hash);
+    if v_cached is not null then return v_cached; end if;
+  else
+    declare
+      v_key text := btrim(coalesce(p_request_key, ''));
+      v_existing fee_private.financial_idempotency_requests;
+    begin
+      if v_key ~ '[[:space:]]' or length(v_key) < 8 or length(v_key) > 128 then
+        raise exception 'Request key must be between 8 and 128 characters' using errcode = '22023';
+      end if;
+      select * into v_existing from fee_private.financial_idempotency_requests
+      where institute_id = p_institute_id and request_key = v_key;
+      if found then
+        if v_existing.actor_id <> '00000000-0000-0000-0000-000000000000'::uuid
+           or v_existing.operation <> 'execute_monthly_fee_generation'
+           or v_existing.payload_hash <> v_req_hash then
+          raise exception 'Idempotency key reused with conflicting payload' using errcode = '22023';
+        end if;
+        return jsonb_build_object('replayed', true) || v_existing.response_summary;
+      end if;
+    end;
+  end if;
 
   perform fee_private.ensure_default_fee_categories(p_institute_id);
 
-  -- Recompute full preview hash inside the tenant write lock to detect stale previews.
+  -- Recompute full preview hash inside the tenant write lock to detect stale previews
+  -- (including billing settings, effective batches, fee rules, and concessions).
   select
     fee_private.financial_payload_hash(jsonb_build_object(
       'period', p_period_month,
       'scope_type', p_scope_type,
       'scope_id', p_scope_id,
+      'settings', v_settings_json,
       'rows', coalesce((
         select jsonb_agg(jsonb_build_array(
           p.student_id, p.batch_id, p.status, p.skip_reason, p.due_date,
@@ -1644,7 +1735,7 @@ begin
     gross_paise, discount_paise, waiver_paise, net_paise, started_by
   ) values (
     p_institute_id, p_period_month, p_mode, p_scope_type, p_scope_id, 'running', v_actual_hash,
-    v_elig, v_exist, v_skip, v_miss, v_gross, v_disc, v_waiv, v_net, auth.uid()
+    v_elig, v_exist, v_skip, v_miss, v_gross, v_disc, v_waiv, v_net, p_actor_id
   ) returning id into v_run_id;
 
   v_policy := fee_private.current_late_fee_policy(p_institute_id, fee_private.month_start(p_period_month));
@@ -1671,7 +1762,7 @@ begin
       v_policy.id,
       case when v_policy.id is not null then to_jsonb(v_policy) else null end,
       fee_private.month_start(p_period_month) > date_trunc('month', v_today)::date,
-      auth.uid()
+      p_actor_id
     from fee_private.compute_monthly_tuition_plan(p_institute_id, p_period_month, p_scope_type, p_scope_id) p
     where p.status = 'generate'
     on conflict (institute_id, student_id, category_code, period_month)
@@ -1692,10 +1783,11 @@ begin
       'generated_count', v_gen, 'skipped_count', v_skip, 'missing_config_count', v_miss, 'net_paise', v_net
     ));
 
-  return fee_private.record_financial_idempotency(p_institute_id, p_request_key, 'execute_monthly_fee_generation', v_req_hash,
-    jsonb_build_object(
+  declare
+    v_summary jsonb := jsonb_build_object(
       'run_id', v_run_id,
       'period_month', p_period_month,
+      'mode', p_mode,
       'eligible_count', v_elig,
       'existing_count', v_exist,
       'generated_count', v_gen,
@@ -1705,7 +1797,75 @@ begin
       'discount_paise', v_disc,
       'waiver_paise', v_waiv,
       'net_paise', v_net
-    ));
+    );
+  begin
+    if p_actor_id is not null then
+      return fee_private.record_financial_idempotency(p_institute_id, p_request_key, 'execute_monthly_fee_generation', v_req_hash, v_summary);
+    end if;
+    insert into fee_private.financial_idempotency_requests (
+      institute_id, request_key, operation, payload_hash, actor_id, response_summary
+    ) values (
+      p_institute_id, btrim(p_request_key), 'execute_monthly_fee_generation', v_req_hash,
+      '00000000-0000-0000-0000-000000000000'::uuid, v_summary
+    );
+    return jsonb_build_object('replayed', false) || v_summary;
+  end;
+end $$;
+
+-- Strictly internal automatic execution entrypoint (NOT granted to anon, authenticated, or service_role).
+-- Future scheduled workers must call through a separately reviewed trusted backend boundary.
+create function fee_private.execute_automatic_fee_generation(
+  p_institute_id uuid,
+  p_request_key text,
+  p_period_month text,
+  p_scope_type text default 'institute',
+  p_scope_id uuid default null,
+  p_expected_preview_hash text default null
+) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_term public.institute_subscriptions;
+begin
+  select * into v_term from public.institute_subscriptions
+  where institute_id = p_institute_id for update;
+  if not found or v_term.status <> 'active'
+     or v_term.starts_at > statement_timestamp()
+     or (v_term.expires_at is not null and v_term.expires_at <= clock_timestamp()) then
+    raise exception 'Access denied' using errcode = '42501';
+  end if;
+  return fee_private.execute_monthly_fee_generation_core(
+    p_institute_id, p_request_key, p_period_month, p_scope_type, p_scope_id,
+    p_expected_preview_hash, 'automatic', false, auth.uid()
+  );
+end $$;
+
+revoke all on function fee_private.execute_monthly_fee_generation_core(uuid, text, text, text, uuid, text, text, boolean, uuid) from public, anon, authenticated, service_role;
+revoke all on function fee_private.execute_automatic_fee_generation(uuid, text, text, text, uuid, text) from public, anon, authenticated, service_role;
+
+-- Authenticated Admin entrypoint: MANUAL mode ONLY. Cannot bypass confirmation via p_mode='automatic'.
+create function public.execute_monthly_fee_generation(
+  p_institute_id uuid,
+  p_request_key text,
+  p_period_month text,
+  p_scope_type text,
+  p_scope_id uuid,
+  p_expected_preview_hash text,
+  p_mode text default 'manual',
+  p_confirm boolean default false
+) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform fee_private.lock_tenant_write(p_institute_id, true);
+  if p_mode is null or p_mode not in ('manual', 'automatic') then
+    raise exception 'Invalid generation mode' using errcode = '22023';
+  end if;
+  if p_mode = 'automatic' then
+    raise exception 'Automatic fee generation requires an authorized backend execution path' using errcode = '42501';
+  end if;
+  return fee_private.execute_monthly_fee_generation_core(
+    p_institute_id, p_request_key, p_period_month, p_scope_type, p_scope_id,
+    p_expected_preview_hash, 'manual', p_confirm, auth.uid()
+  );
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -1731,8 +1891,11 @@ declare
   v_waiver public.fee_waivers;
 begin
   perform fee_private.lock_tenant_write(p_institute_id, true);
-  if p_kind not in ('full', 'partial') then
+  if p_kind is null or p_kind not in ('full', 'partial') then
     raise exception 'Invalid waiver kind' using errcode = '22023';
+  end if;
+  if nullif(btrim(coalesce(p_internal_reason_note, '')), '') is null then
+    raise exception 'Internal waiver reason is required' using errcode = '22023';
   end if;
   v_hash := fee_private.financial_payload_hash(jsonb_build_object(
     'charge', p_charge_id, 'kind', p_kind, 'amt', p_amount_paise,
@@ -1797,6 +1960,9 @@ declare
   v_waiver public.late_fee_waivers;
 begin
   perform fee_private.lock_tenant_write(p_institute_id, true);
+  if nullif(btrim(coalesce(p_internal_reason_note, '')), '') is null then
+    raise exception 'Internal waiver reason is required' using errcode = '22023';
+  end if;
   v_hash := fee_private.financial_payload_hash(jsonb_build_object(
     'charge', p_charge_id, 'amt', p_amount_paise,
     'note', btrim(coalesce(p_internal_reason_note, '')),

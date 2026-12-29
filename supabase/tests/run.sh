@@ -221,6 +221,14 @@ race_pair fee_rule_vs_generation \
   "Stale fee generation preview" \
   "select not exists(select 1 from public.fee_charges where institute_id='$f1' and period_month='2026-06')"
 
+f1_hash_jul=$(sql -c "$f1_admin select public.preview_monthly_fee_generation('$f1','2026-07','institute',null,null,50)->>'preview_hash';" | tail -n1)
+f1_bs_ver=$(sql -c "select version from public.institute_billing_settings where institute_id='$f1';")
+race_pair billing_settings_vs_generation \
+  "$f1_admin select public.upsert_billing_settings('$f1','race-bs-jul-01',$f1_bs_ver,'manual','calendar_month','pro_rata',7,15,3,500);" \
+  "$f1_admin select public.execute_monthly_fee_generation('$f1','race-fg-jul-01','2026-07','institute',null,'$f1_hash_jul','manual',true);" \
+  "Stale fee generation preview" \
+  "select not exists(select 1 from public.fee_charges where institute_id='$f1' and period_month='2026-07')"
+
 waiv_ch=$(sql -c "select id from public.fee_charges where institute_id='$f1' and period_month='2026-04' and original_paise - discount_paise - waiver_paise >= 50000 limit 1")
 race_pair waiver_double_spend \
   "$f1_admin select public.grant_fee_waiver('$f1','race-waiv-a-01','$waiv_ch','full',null,'approved_absence','Race A');" \
