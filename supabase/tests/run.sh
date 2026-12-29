@@ -77,8 +77,8 @@ race admissions "$admin_a" \
 race accountants "set role service_role;" \
   "insert into institute_memberships select institute_id,
     lpad('CANDIDATE',32,'0')::uuid, 'accountant','active'
-   from institute_subscriptions where plan_code='starter';" \
-  "select count(*)=1 from institute_memberships where status='active' and role='accountant'"
+   from institute_subscriptions where institute_id='$tenant_b' and plan_code='starter';" \
+  "select count(*)=1 from institute_memberships where institute_id='$tenant_b' and status='active' and role='accountant'"
 
 # Concurrent automatic STU-XXXX numbering race via admit_student RPC.
 race numbering "$admin_b" \
