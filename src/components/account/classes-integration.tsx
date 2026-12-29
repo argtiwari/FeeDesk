@@ -661,6 +661,17 @@ export default function RealClassesWorkspace({
         </div>
       )}
 
+      {!data.batchCountsComplete && data.countsSource !== "unavailable" && (
+        <div className="ci-banner ci-banner--warn" role="status">
+          <Info size={17} />
+          <span>
+            Per-batch occupancy is incomplete or changed while loading. Refresh
+            to retry. Capacity limits are always enforced by the database when
+            saving.
+          </span>
+        </div>
+      )}
+
       <div className="ci-stats" aria-label="Workspace summary">
         <div className="panel ci-stat">
           <small>Active students</small>

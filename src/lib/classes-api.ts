@@ -9,6 +9,8 @@ export const classesEnabled =
 // and avoids silent PostgREST 1,000-row truncation).
 export const OCCUPANCY_PAGE_SIZE = 1000;
 export const MAX_OCCUPANCY_PAGES = 10;
+// Pre-count + bounded scan + post-count retry limit when concurrent writes shift totals.
+export const MAX_CONSISTENCY_ATTEMPTS = 2;
 
 export type StudentCountsRow = {
   active_count: number;
@@ -330,20 +332,24 @@ export async function fetchBatchStudentCount(
   };
 }
 
-async function scanActiveStudentsByBatch(
+type ScanStopReason =
+  "reached_target" | "empty_page" | "max_pages" | "bad_cursor";
+
+type ScanResult = {
+  activeByBatch: Record<string, number>;
+  rowsSeen: number;
+  stoppedReason: ScanStopReason;
+};
+
+async function scanActiveStudentsOnce(
   db: SupabaseClient,
   instituteId: string,
   expectedActiveTotal: number | null,
   signal: AbortSignal,
-): Promise<{
-  activeByBatch: Record<string, number>;
-  rowsSeen: number;
-  complete: boolean;
-}> {
+): Promise<ScanResult> {
   const activeByBatch: Record<string, number> = {};
   let rowsSeen = 0;
   let lastId: string | null = null;
-  let reachedEnd = false;
 
   for (let page = 0; page < MAX_OCCUPANCY_PAGES; page++) {
     let q = db
@@ -356,32 +362,65 @@ async function scanActiveStudentsByBatch(
     if (lastId) q = q.gt("id", lastId);
     const res = await q.abortSignal(signal).throwOnError();
     const rows = (res.data ?? []) as { id?: string; batch_id: string }[];
+
     if (rows.length === 0) {
-      reachedEnd = true;
-      break;
+      return { activeByBatch, rowsSeen, stoppedReason: "empty_page" };
     }
+
     for (const row of rows) {
       activeByBatch[row.batch_id] = (activeByBatch[row.batch_id] ?? 0) + 1;
     }
     rowsSeen += rows.length;
 
     if (expectedActiveTotal !== null && rowsSeen >= expectedActiveTotal) {
-      reachedEnd = true;
-      break;
+      return { activeByBatch, rowsSeen, stoppedReason: "reached_target" };
     }
+
     const nextCursor = rows[rows.length - 1]?.id;
-    // If rows don't carry id (older fixture) or page was strictly below expected page size
-    // in fallback mode (no authoritative total), stop safely.
     if (!nextCursor || nextCursor === lastId) {
-      reachedEnd = rows.length < OCCUPANCY_PAGE_SIZE;
-      break;
+      return { activeByBatch, rowsSeen, stoppedReason: "bad_cursor" };
     }
     lastId = nextCursor;
   }
 
-  return { activeByBatch, rowsSeen, complete: reachedEnd };
+  return { activeByBatch, rowsSeen, stoppedReason: "max_pages" };
 }
 
+async function fetchInstituteStudentCounts(
+  db: SupabaseClient,
+  instituteId: string,
+  signal: AbortSignal,
+): Promise<StudentCountsRow | null> {
+  const res = await db
+    .rpc("student_counts", { p_institute_id: instituteId })
+    .abortSignal(signal);
+  if (res.error) throw res.error;
+  const raw = Array.isArray(res.data) ? res.data[0] : res.data;
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    active_count: parsePgCount(r.active_count),
+    inactive_count: parsePgCount(r.inactive_count),
+    student_limit: typeof r.student_limit === "number" ? r.student_limit : null,
+    batch_capacity:
+      typeof r.batch_capacity === "number" ? r.batch_capacity : null,
+  };
+}
+
+/**
+ * Loads institute hierarchy and occupancy.
+ *
+ * Consistency note:
+ * PostgREST executes `student_counts` and paginated `students` reads as separate
+ * statements (not a single MVCC snapshot). We bracket the bounded keyset scan with
+ * pre- and post-`student_counts` calls and retry once if totals disagree or shift.
+ * If counts still cannot be reconciled, `batchCountsComplete` is returned `false`
+ * with an empty `activeByBatch` map so partial/truncated counts are never shown as
+ * exact. Note that concurrent batch transfers preserve the total active count while
+ * moving one student between batches, so individual batch displays can temporarily
+ * lag until refresh; database RPCs and triggers remain authoritative for capacity
+ * and archive rules.
+ */
 export async function fetchClassesWorkspace(
   db: SupabaseClient,
   instituteId: string,
@@ -477,20 +516,85 @@ export async function fetchClassesWorkspace(
   if (countsSource === "unavailable") {
     activeByBatch = {};
     batchCountsComplete = false;
-  } else if (countsSource === "student_counts" && activeStudentTotal === 0) {
+  } else if (countsSource === "fallback") {
+    const scan = await scanActiveStudentsOnce(db, instituteId, null, signal);
+    if (scan.stoppedReason === "empty_page") {
+      activeByBatch = scan.activeByBatch;
+      activeStudentTotal = scan.rowsSeen;
+      batchCountsComplete = true;
+    } else {
+      // Never present truncated fallback totals as exact.
+      activeByBatch = {};
+      activeStudentTotal = null;
+      batchCountsComplete = false;
+    }
+  } else if (activeStudentTotal === 0) {
     activeByBatch = {};
     batchCountsComplete = true;
   } else {
-    const scan = await scanActiveStudentsByBatch(
-      db,
-      instituteId,
-      countsSource === "student_counts" ? activeStudentTotal : null,
-      signal,
-    );
-    activeByBatch = scan.activeByBatch;
-    batchCountsComplete = scan.complete;
-    if (countsSource === "fallback") {
-      activeStudentTotal = scan.rowsSeen;
+    const maxKnownRows = MAX_OCCUPANCY_PAGES * OCCUPANCY_PAGE_SIZE;
+    let beforeTotal = activeStudentTotal ?? 0;
+
+    for (let attempt = 0; attempt < MAX_CONSISTENCY_ATTEMPTS; attempt++) {
+      // Skip scanning if authoritative count already exceeds the bounded scan ceiling.
+      if (beforeTotal > maxKnownRows) {
+        activeByBatch = {};
+        batchCountsComplete = false;
+        break;
+      }
+
+      const scan = await scanActiveStudentsOnce(
+        db,
+        instituteId,
+        beforeTotal,
+        signal,
+      );
+
+      // Scan ceiling or invalid cursor cannot be resolved by rescanning the same cap.
+      if (
+        scan.stoppedReason === "max_pages" ||
+        scan.stoppedReason === "bad_cursor"
+      ) {
+        activeByBatch = {};
+        batchCountsComplete = false;
+        break;
+      }
+
+      const afterCounts = await fetchInstituteStudentCounts(
+        db,
+        instituteId,
+        signal,
+      );
+      if (!afterCounts) {
+        countsSource = "unavailable";
+        activeStudentTotal = null;
+        inactiveStudentTotal = null;
+        activeByBatch = {};
+        batchCountsComplete = false;
+        break;
+      }
+
+      activeStudentTotal = afterCounts.active_count;
+      inactiveStudentTotal = afterCounts.inactive_count;
+      studentLimit = afterCounts.student_limit;
+
+      if (
+        beforeTotal === afterCounts.active_count &&
+        scan.rowsSeen === afterCounts.active_count
+      ) {
+        activeByBatch = scan.activeByBatch;
+        batchCountsComplete = true;
+        break;
+      }
+
+      // Totals shifted or scan returned unexpected count — clear partial map and retry once.
+      activeByBatch = {};
+      batchCountsComplete = false;
+      beforeTotal = afterCounts.active_count;
+      if (beforeTotal === 0) {
+        batchCountsComplete = true;
+        break;
+      }
     }
   }
 

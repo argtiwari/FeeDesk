@@ -35,6 +35,7 @@ async function setupMock(
     multiInstitute?: boolean;
     largeRoster?: boolean;
     specialBatches?: boolean;
+    emptyStudentPages?: boolean;
   },
 ) {
   let seq = 100;
@@ -372,6 +373,7 @@ async function setupMock(
     }
     if (p === "/rest/v1/students") {
       state.studentPageRequests++;
+      if (opts?.emptyStudentPages) return send([]);
       const eq = parseEqInst(url);
       if (!allowedIds.has(eq)) state.badFilterSeen = true;
       const gtRaw = url.searchParams.get("id") ?? "";
@@ -738,8 +740,8 @@ if (enabled) {
     await expect(page.getByText("500/600 seats (100 left)")).toBeVisible();
     await expect(page.getByText("450/500 seats (50 left)")).toBeVisible();
     await expect(page.getByText("300 enrolled · Unlimited")).toBeVisible();
-    // Single institute-wide aggregate RPC + 2 bounded keyset pages (no N+1 per batch).
-    expect(state.studentCountsCalls.length).toBe(1);
+    // Pre- and post-student_counts bracket (2 calls) + 2 bounded keyset pages (no N+1 per batch).
+    expect(state.studentCountsCalls.length).toBe(2);
     expect(state.studentPageRequests).toBe(2);
   });
 
@@ -832,6 +834,22 @@ if (enabled) {
     await expect(page.getByRole("button", { name: "New class" })).toHaveCount(
       0,
     );
+  });
+
+  test("shows incomplete occupancy banner honestly on unexpected empty pages", async ({
+    page,
+  }) => {
+    await setupMock(page, { emptyStudentPages: true });
+    await loginAndOpenClasses(page);
+
+    await expect(
+      page.getByText(
+        /Per-batch occupancy is incomplete or changed while loading/,
+      ),
+    ).toBeVisible();
+    await expect(page.getByText("25 / 49")).toBeVisible();
+    await expect(page.getByText("Seat limit: 25")).toBeVisible();
+    await expect(page.getByText("0/25 seats")).toHaveCount(0);
   });
 
   test("handles missing migration and network retry without fictional fallback", async ({

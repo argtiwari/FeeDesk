@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import {
+  MAX_CONSISTENCY_ATTEMPTS,
   MAX_OCCUPANCY_PAGES,
   OCCUPANCY_PAGE_SIZE,
   countActiveStudentsByBatch,
@@ -25,10 +26,96 @@ const instId = "af7c5a3d-3971-4a67-a430-e6315730c085";
 const sesId = "11111111-1111-1111-1111-111111111111";
 const clsId = "22222222-2222-2222-2222-222222222222";
 const batId = "33333333-3333-3333-3333-333333333333";
+const bat2Id = "44444444-4444-4444-4444-444444444444";
 
 function mockRpcClient(returnData: unknown = {}) {
   const rpc = vi.fn().mockResolvedValue({ data: returnData, error: null });
   return { rpc, db: { rpc } as unknown as SupabaseClient };
+}
+
+function makeChainResult<T>(value: T) {
+  const p = Promise.resolve(value);
+  return Object.assign(p, { throwOnError: () => p });
+}
+
+function makeRosterRows(count: number, splitAt = count) {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `00000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`,
+    batch_id: i < splitAt ? batId : bat2Id,
+  }));
+}
+
+function makeWorkspaceDb(opts: {
+  getStudentPage: (
+    gtId: string | null,
+    callIndex: number,
+  ) => {
+    id: string;
+    batch_id: string;
+  }[];
+  getCounts: (callIndex: number) => {
+    data: unknown;
+    error: unknown;
+  };
+  planLimit?: number;
+}) {
+  let studentCalls = 0;
+  let countCalls = 0;
+
+  const db = {
+    from: (table: string) => {
+      let gtId: string | null = null;
+      const b = {
+        select: () => b,
+        eq: () => b,
+        order: () => b,
+        limit: () => b,
+        gt: (_col: string, val: string) => {
+          gtId = val;
+          return b;
+        },
+        abortSignal: () => b,
+        maybeSingle: () =>
+          makeChainResult({
+            data:
+              table === "subscription_plans"
+                ? { student_limit: opts.planLimit ?? 49 }
+                : {
+                    institute_id: instId,
+                    plan_code: "growth",
+                    billing_interval: "monthly",
+                    status: "active",
+                    starts_at: "2026-01-01T00:00:00Z",
+                    expires_at: "2027-01-01T00:00:00Z",
+                  },
+            error: null,
+          }),
+        throwOnError: () => {
+          if (table === "students") {
+            const idx = studentCalls++;
+            return Promise.resolve({
+              data: opts.getStudentPage(gtId, idx),
+              error: null,
+            });
+          }
+          return Promise.resolve({ data: [], error: null });
+        },
+      };
+      return b;
+    },
+    rpc: () => ({
+      abortSignal: () => {
+        const idx = countCalls++;
+        return Promise.resolve(opts.getCounts(idx));
+      },
+    }),
+  } as unknown as SupabaseClient;
+
+  return {
+    db,
+    getStudentCalls: () => studentCalls,
+    getCountCalls: () => countCalls,
+  };
 }
 
 describe("classes-api (Phase 05B.2 real database adapter)", () => {
@@ -174,7 +261,12 @@ describe("classes-api (Phase 05B.2 real database adapter)", () => {
     ).toBe("ended");
     expect(
       deriveSessionState(
-        { kind: "ongoing", status: "archived", starts_on: null, ends_on: null },
+        {
+          kind: "ongoing",
+          status: "archived",
+          starts_on: null,
+          ends_on: null,
+        },
         "2026-12-28",
       ),
     ).toBe("archived");
@@ -326,261 +418,326 @@ describe("classes-api (Phase 05B.2 real database adapter)", () => {
     expect(parsePgCount("invalid")).toBe(0);
   });
 
-  it("loads occupancy above 1,000 students with student_counts and bounded keyset pagination", async () => {
-    const bat2 = "44444444-4444-4444-4444-444444444444";
-    const allStudents = Array.from({ length: 1250 }, (_, i) => ({
-      id: `00000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`,
-      batch_id: i < 700 ? batId : bat2,
-    }));
-    let studentQueries = 0;
-    let studentCountsCalls = 0;
-
-    const makeTableBuilder = (table: string) => {
-      let gtId: string | null = null;
-      const b = {
-        select: () => b,
-        eq: () => b,
-        order: () => b,
-        limit: () => b,
-        gt: (_col: string, val: string) => {
-          gtId = val;
-          return b;
-        },
-        abortSignal: () => b,
-        maybeSingle: () => {
-          const val = Promise.resolve({
-            data:
-              table === "institute_subscriptions"
-                ? {
-                    institute_id: instId,
-                    plan_code: "growth",
-                    billing_interval: "monthly",
-                    status: "active",
-                    starts_at: "2026-01-01T00:00:00Z",
-                    expires_at: "2027-01-01T00:00:00Z",
-                  }
-                : { student_limit: 1500 },
-            error: null,
-          });
-          return Object.assign(val, { throwOnError: () => val });
-        },
-        throwOnError: () => {
-          if (table === "students") {
-            studentQueries++;
-            const startIdx = gtId
-              ? allStudents.findIndex((s) => s.id === gtId) + 1
-              : 0;
-            const page = allStudents.slice(
-              startIdx,
-              startIdx + OCCUPANCY_PAGE_SIZE,
-            );
-            return Promise.resolve({ data: page, error: null });
-          }
-          return Promise.resolve({ data: [], error: null });
-        },
-      };
-      return b;
-    };
-
-    const db = {
-      from: (table: string) => makeTableBuilder(table),
-      rpc: (name: string) => {
-        if (name === "student_counts") studentCountsCalls++;
-        return {
-          abortSignal: () =>
-            Promise.resolve({
-              data: [
-                {
-                  active_count: "1250",
-                  inactive_count: "37",
-                  student_limit: 1500,
-                  batch_capacity: null,
-                },
-              ],
-              error: null,
-            }),
-        };
+  it("loads occupancy above 1,000 students with pre/post student_counts bracket and keyset pagination", async () => {
+    const roster = makeRosterRows(1250, 700);
+    const mock = makeWorkspaceDb({
+      getStudentPage: (gtId) => {
+        const start = gtId ? roster.findIndex((r) => r.id === gtId) + 1 : 0;
+        return roster.slice(start, start + OCCUPANCY_PAGE_SIZE);
       },
-    } as unknown as SupabaseClient;
+      getCounts: () => ({
+        data: [
+          {
+            active_count: "1250",
+            inactive_count: "37",
+            student_limit: 1500,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
+      }),
+    });
 
     const res = await fetchClassesWorkspace(
-      db,
+      mock.db,
       instId,
       new AbortController().signal,
     );
-    expect(studentCountsCalls).toBe(1);
-    expect(studentQueries).toBe(2);
+    expect(mock.getCountCalls()).toBe(2); // pre + post bracket
+    expect(mock.getStudentCalls()).toBe(2);
     expect(res.activeStudentTotal).toBe(1250);
     expect(res.inactiveStudentTotal).toBe(37);
     expect(res.studentLimit).toBe(1500);
     expect(res.batchCountsComplete).toBe(true);
     expect(res.countsSource).toBe("student_counts");
-    expect(res.activeByBatch).toEqual({ [batId]: 700, [bat2]: 550 });
+    expect(res.activeByBatch).toEqual({ [batId]: 700, [bat2Id]: 550 });
   });
 
-  it("bounds scan pages for huge institutes and marks per-batch counts incomplete", async () => {
-    let studentQueries = 0;
-    const makeTableBuilder = (table: string) => {
-      let pageIdx = 0;
-      let gtId: string | null = null;
-      const b = {
-        select: () => b,
-        eq: () => b,
-        order: () => b,
-        limit: () => b,
-        gt: (_col: string, val: string) => {
-          gtId = val;
-          pageIdx = Number(val.split("-").pop()) / OCCUPANCY_PAGE_SIZE;
-          return b;
-        },
-        abortSignal: () => b,
-        maybeSingle: () => {
-          const val = Promise.resolve({ data: null, error: null });
-          return Object.assign(val, { throwOnError: () => val });
-        },
-        throwOnError: () => {
-          if (table === "students") {
-            studentQueries++;
-            const base = gtId ? pageIdx * OCCUPANCY_PAGE_SIZE : 0;
-            const page = Array.from(
-              { length: OCCUPANCY_PAGE_SIZE },
-              (_, i) => ({
-                id: `00000000-0000-0000-0000-${String(base + i + 1).padStart(12, "0")}`,
-                batch_id: batId,
-              }),
-            );
-            return Promise.resolve({ data: page, error: null });
-          }
-          return Promise.resolve({ data: [], error: null });
-        },
-      };
-      return b;
-    };
-
-    const db = {
-      from: (table: string) => makeTableBuilder(table),
-      rpc: () => ({
-        abortSignal: () =>
-          Promise.resolve({
+  it("retries once on concurrent admission and reconciles to exact new total", async () => {
+    const rosterAfter = makeRosterRows(1001, 600);
+    let currentRoster = rosterAfter.slice(0, 1000);
+    const mock = makeWorkspaceDb({
+      getStudentPage: (gtId) => {
+        const start = gtId
+          ? currentRoster.findIndex((r) => r.id === gtId) + 1
+          : 0;
+        return currentRoster.slice(start, start + OCCUPANCY_PAGE_SIZE);
+      },
+      getCounts: (idx) => {
+        if (idx === 0) {
+          // Student admitted immediately after pre-count.
+          currentRoster = rosterAfter;
+          return {
             data: [
               {
-                active_count: 15000,
+                active_count: 1000,
                 inactive_count: 0,
-                student_limit: 20000,
+                student_limit: 1500,
                 batch_capacity: null,
               },
             ],
             error: null,
-          }),
-      }),
-    } as unknown as SupabaseClient;
+          };
+        }
+        return {
+          data: [
+            {
+              active_count: 1001,
+              inactive_count: 0,
+              student_limit: 1500,
+              batch_capacity: null,
+            },
+          ],
+          error: null,
+        };
+      },
+    });
 
     const res = await fetchClassesWorkspace(
-      db,
+      mock.db,
       instId,
       new AbortController().signal,
     );
-    expect(studentQueries).toBe(MAX_OCCUPANCY_PAGES);
-    expect(res.activeStudentTotal).toBe(15000);
-    expect(res.batchCountsComplete).toBe(false);
-    expect(res.countsSource).toBe("student_counts");
+    expect(mock.getCountCalls()).toBe(3); // pre(1000) -> post(1001) -> retry post(1001)
+    expect(res.activeStudentTotal).toBe(1001);
+    expect(res.batchCountsComplete).toBe(true);
+    expect(res.activeByBatch).toEqual({ [batId]: 600, [bat2Id]: 401 });
   });
 
-  it("handles zero active students, unavailable student_counts, and pre-00600 fallback", async () => {
-    let studentQueries = 0;
-    const baseFrom = (table: string) => {
-      const b = {
-        select: () => b,
-        eq: () => b,
-        order: () => b,
-        limit: () => b,
-        gt: () => b,
-        abortSignal: () => b,
-        maybeSingle: () => {
-          const val = Promise.resolve({
-            data:
-              table === "subscription_plans"
-                ? { student_limit: 49 }
-                : {
-                    institute_id: instId,
-                    plan_code: "free",
-                    billing_interval: "free",
-                    status: "active",
-                    starts_at: "2026-01-01T00:00:00Z",
-                    expires_at: null,
-                  },
-            error: null,
-          });
-          return Object.assign(val, { throwOnError: () => val });
-        },
-        throwOnError: () => {
-          if (table === "students") studentQueries++;
-          return Promise.resolve({ data: [], error: null });
-        },
-      };
-      return b;
-    };
-
-    // 0 active students -> skips student scan completely
-    const zeroDb = {
-      from: baseFrom,
-      rpc: () => ({
-        abortSignal: () =>
-          Promise.resolve({
-            data: [
-              {
-                active_count: 0,
-                inactive_count: 4,
-                student_limit: 49,
-                batch_capacity: null,
-              },
-            ],
-            error: null,
-          }),
+  it("retries once on concurrent deactivation when scan hits empty page below initial total", async () => {
+    const rosterAfter = makeRosterRows(999, 500);
+    const mock = makeWorkspaceDb({
+      getStudentPage: (gtId) => {
+        const start = gtId
+          ? rosterAfter.findIndex((r) => r.id === gtId) + 1
+          : 0;
+        return rosterAfter.slice(start, start + OCCUPANCY_PAGE_SIZE);
+      },
+      getCounts: (idx) => ({
+        data: [
+          {
+            active_count: idx === 0 ? 1000 : 999,
+            inactive_count: idx === 0 ? 0 : 1,
+            student_limit: 1500,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
       }),
-    } as unknown as SupabaseClient;
-    const zeroRes = await fetchClassesWorkspace(
-      zeroDb,
+    });
+
+    const res = await fetchClassesWorkspace(
+      mock.db,
       instId,
       new AbortController().signal,
     );
-    expect(studentQueries).toBe(0);
+    expect(mock.getCountCalls()).toBe(3);
+    expect(res.activeStudentTotal).toBe(999);
+    expect(res.inactiveStudentTotal).toBe(1);
+    expect(res.batchCountsComplete).toBe(true);
+    expect(res.activeByBatch).toEqual({ [batId]: 500, [bat2Id]: 499 });
+  });
+
+  it("never marks unexpected empty pages complete when authoritative total remains higher", async () => {
+    const mock = makeWorkspaceDb({
+      getStudentPage: () => [],
+      getCounts: () => ({
+        data: [
+          {
+            active_count: 500,
+            inactive_count: 0,
+            student_limit: 1500,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
+      }),
+    });
+
+    const res = await fetchClassesWorkspace(
+      mock.db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(mock.getStudentCalls()).toBe(MAX_CONSISTENCY_ATTEMPTS);
+    expect(res.activeStudentTotal).toBe(500);
+    expect(res.batchCountsComplete).toBe(false);
+    expect(res.activeByBatch).toEqual({});
+  });
+
+  it("handles reduced server page limits accurately (e.g. 300 rows/page)", async () => {
+    const roster = makeRosterRows(750, 400);
+    const serverCap = 300;
+    const mock = makeWorkspaceDb({
+      getStudentPage: (gtId) => {
+        const start = gtId ? roster.findIndex((r) => r.id === gtId) + 1 : 0;
+        return roster.slice(start, start + serverCap);
+      },
+      getCounts: () => ({
+        data: [
+          {
+            active_count: 750,
+            inactive_count: 2,
+            student_limit: 1000,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
+      }),
+    });
+
+    const res = await fetchClassesWorkspace(
+      mock.db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(mock.getStudentCalls()).toBe(3); // 300 + 300 + 150
+    expect(res.activeStudentTotal).toBe(750);
+    expect(res.batchCountsComplete).toBe(true);
+    expect(res.activeByBatch).toEqual({ [batId]: 400, [bat2Id]: 350 });
+  });
+
+  it("respects scan ceiling both for >10k totals and reduced server page limits", async () => {
+    // Case A: authoritative total > MAX_OCCUPANCY_PAGES * OCCUPANCY_PAGE_SIZE skips scan.
+    const huge = makeWorkspaceDb({
+      getStudentPage: () => makeRosterRows(OCCUPANCY_PAGE_SIZE),
+      getCounts: () => ({
+        data: [
+          {
+            active_count: 15000,
+            inactive_count: 0,
+            student_limit: 20000,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
+      }),
+    });
+    const hugeRes = await fetchClassesWorkspace(
+      huge.db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(huge.getStudentCalls()).toBe(0);
+    expect(hugeRes.activeStudentTotal).toBe(15000);
+    expect(hugeRes.batchCountsComplete).toBe(false);
+    expect(hugeRes.activeByBatch).toEqual({});
+
+    // Case B: reduced server page size (500) hits MAX_OCCUPANCY_PAGES with 6000 active.
+    const serverCap = 500;
+    const roster = makeRosterRows(6000);
+    const capped = makeWorkspaceDb({
+      getStudentPage: (gtId) => {
+        const start = gtId ? roster.findIndex((r) => r.id === gtId) + 1 : 0;
+        return roster.slice(start, start + serverCap);
+      },
+      getCounts: () => ({
+        data: [
+          {
+            active_count: 6000,
+            inactive_count: 0,
+            student_limit: 10000,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
+      }),
+    });
+    const cappedRes = await fetchClassesWorkspace(
+      capped.db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(capped.getStudentCalls()).toBe(MAX_OCCUPANCY_PAGES);
+    expect(capped.getCountCalls()).toBe(1); // does not waste retry on scan ceiling
+    expect(cappedRes.activeStudentTotal).toBe(6000);
+    expect(cappedRes.batchCountsComplete).toBe(false);
+    expect(cappedRes.activeByBatch).toEqual({});
+  });
+
+  it("returns incomplete when authoritative totals keep shifting across bounded retries", async () => {
+    const countsSequence = [500, 501, 502];
+    const mock = makeWorkspaceDb({
+      getStudentPage: (_gtId, idx) =>
+        idx === 0 ? makeRosterRows(500) : makeRosterRows(501),
+      getCounts: (idx) => ({
+        data: [
+          {
+            active_count: countsSequence[idx] ?? 502,
+            inactive_count: 0,
+            student_limit: 1000,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
+      }),
+    });
+
+    const res = await fetchClassesWorkspace(
+      mock.db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(mock.getCountCalls()).toBe(3); // pre(500) -> post(501) -> retry post(502)
+    expect(res.activeStudentTotal).toBe(502);
+    expect(res.batchCountsComplete).toBe(false);
+    expect(res.activeByBatch).toEqual({});
+  });
+
+  it("handles zero active students, unavailable student_counts, and truncated fallback safely", async () => {
+    // 0 active students -> skips student scan completely
+    const zero = makeWorkspaceDb({
+      getStudentPage: () => [],
+      getCounts: () => ({
+        data: [
+          {
+            active_count: 0,
+            inactive_count: 4,
+            student_limit: 49,
+            batch_capacity: null,
+          },
+        ],
+        error: null,
+      }),
+    });
+    const zeroRes = await fetchClassesWorkspace(
+      zero.db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(zero.getStudentCalls()).toBe(0);
     expect(zeroRes.batchCountsComplete).toBe(true);
     expect(zeroRes.inactiveStudentTotal).toBe(4);
 
     // 0 rows -> unavailable
-    const emptyDb = {
-      from: baseFrom,
-      rpc: () => ({
-        abortSignal: () => Promise.resolve({ data: [], error: null }),
-      }),
-    } as unknown as SupabaseClient;
+    const empty = makeWorkspaceDb({
+      getStudentPage: () => [],
+      getCounts: () => ({ data: [], error: null }),
+    });
     const emptyRes = await fetchClassesWorkspace(
-      emptyDb,
+      empty.db,
       instId,
       new AbortController().signal,
     );
-    expect(studentQueries).toBe(0);
+    expect(empty.getStudentCalls()).toBe(0);
     expect(emptyRes.countsSource).toBe("unavailable");
     expect(emptyRes.activeStudentTotal).toBeNull();
     expect(emptyRes.batchCountsComplete).toBe(false);
 
-    // Missing student_counts (PGRST202) -> fallback to subscription_plans + bounded scan
-    const fallbackDb = {
-      from: baseFrom,
-      rpc: () => ({
-        abortSignal: () =>
-          Promise.resolve({
-            data: null,
-            error: {
-              code: "PGRST202",
-              message: "Could not find the function public.student_counts",
-            },
-          }),
+    // Missing student_counts (PGRST202) reaching natural EOF
+    const fallbackClean = makeWorkspaceDb({
+      getStudentPage: () => [],
+      getCounts: () => ({
+        data: null,
+        error: {
+          code: "PGRST202",
+          message: "Could not find the function public.student_counts",
+        },
       }),
-    } as unknown as SupabaseClient;
+      planLimit: 49,
+    });
     const fallbackRes = await fetchClassesWorkspace(
-      fallbackDb,
+      fallbackClean.db,
       instId,
       new AbortController().signal,
     );
@@ -588,6 +745,34 @@ describe("classes-api (Phase 05B.2 real database adapter)", () => {
     expect(fallbackRes.studentLimit).toBe(49);
     expect(fallbackRes.activeStudentTotal).toBe(0);
     expect(fallbackRes.batchCountsComplete).toBe(true);
+
+    // Missing student_counts hitting scan ceiling -> NEVER present truncated total as exact
+    const hugeRoster = makeRosterRows(
+      MAX_OCCUPANCY_PAGES * OCCUPANCY_PAGE_SIZE + 50,
+    );
+    const fallbackTrunc = makeWorkspaceDb({
+      getStudentPage: (gtId) => {
+        const start = gtId ? hugeRoster.findIndex((r) => r.id === gtId) + 1 : 0;
+        return hugeRoster.slice(start, start + OCCUPANCY_PAGE_SIZE);
+      },
+      getCounts: () => ({
+        data: null,
+        error: {
+          code: "PGRST202",
+          message: "Could not find the function public.student_counts",
+        },
+      }),
+      planLimit: 49,
+    });
+    const truncRes = await fetchClassesWorkspace(
+      fallbackTrunc.db,
+      instId,
+      new AbortController().signal,
+    );
+    expect(truncRes.countsSource).toBe("fallback");
+    expect(truncRes.activeStudentTotal).toBeNull();
+    expect(truncRes.batchCountsComplete).toBe(false);
+    expect(truncRes.activeByBatch).toEqual({});
 
     // Targeted single-batch student_counts lookup
     const singleRpc = vi.fn().mockResolvedValue({
