@@ -14,6 +14,7 @@ jobs:
       NEXT_PUBLIC_SUPABASE_URL: https://myfeedeskfixtureonly.supabase.co
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_offline_test_fixture
       NEXT_PUBLIC_REGISTRATION_ENABLED: "true"
+      NEXT_PUBLIC_STUDENTS_ENABLED: "true"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

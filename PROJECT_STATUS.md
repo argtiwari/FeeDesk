@@ -80,8 +80,15 @@
 
 ## Phase 04B.1 — Student lifecycle database
 
-- Draft PR #15 adds RPC-only writes, version checks, scoped retries, directory counts and admin enrollment history. See the [frontend contract](docs/student-rpc.md).
-- Local upgrade and rollback coverage includes legacy identities, timestamps, audit history and numbering. Hosted rollout and frontend wiring are pending. Reconcile 00400 and 00500 before 00600.
+- PR #15 merged at `b5648f4` with RPC-only writes, version checks, scoped retries, directory counts and admin enrollment history. See the [frontend contract](docs/student-rpc.md).
+- Local upgrade and rollback coverage includes legacy identities, timestamps, audit history and numbering. Hosted rollout remains pending. Reconcile 00400 and 00500 before 00600.
+
+## Phase 04B.2 — Student workspace integration
+
+- The authenticated Students section uses all nine [student RPCs](docs/student-rpc.md). The real directory and development preview share presentation components only. Print templates, import tools and sample data remain in development.
+- Leave `NEXT_PUBLIC_STUDENTS_ENABLED` unset or false in production. It is a build-time flag separate from Classes. CI enables it with intercepted Auth and Data API fixtures. No hosted verification is implied.
+- Student writes use the current session and office. A retry within the active form reuses its request key and payload. On a reload or session change, check the directory and history before resubmitting. No personal drafts or keys are persisted. Profile history displays the latest 50 events available to admins.
+- Pending separate approval, verify migration order, backups and staging access before enabling a staging build. Check both roles, tenant isolation, concurrent edits, seat limits and retry reconciliation with real staging sessions.
 
 ## Phase 05B.1 — Classes and batches database
 
