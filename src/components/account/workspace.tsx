@@ -17,6 +17,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { Workspace } from "@/lib/supabase";
+import { classesEnabled } from "@/lib/classes-api";
+import RealClassesWorkspace from "./classes-integration";
 
 const sections = [
   { title: "Dashboard", icon: LayoutDashboard, description: "" },
@@ -53,7 +55,7 @@ export default function WorkspaceView({
   const office = workspace.offices[choice];
   const role = office.admin ? "Institute Admin" : "Accountant";
   const links = sections
-    .slice(0, office.admin ? 4 : 3)
+    .slice(0, office.admin || classesEnabled ? 4 : 3)
     .map(({ title, icon: Icon }, index) => (
       <a
         key={title}
@@ -197,6 +199,12 @@ export default function WorkspaceView({
                 </div>
               </section>
             </>
+          ) : page === 3 && classesEnabled ? (
+            <RealClassesWorkspace
+              key={office.id}
+              institute={office}
+              onBackToDashboard={() => go(0)}
+            />
           ) : (
             <section className="panel module-empty">
               <Icon />
