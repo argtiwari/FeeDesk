@@ -876,3 +876,204 @@ if (enabled) {
     ).toBeVisible();
   });
 }
+
+if (process.env.NEXT_PUBLIC_SUPABASE_URL === fixture && !enabled) {
+  test("disabled classes do not load hierarchy", async ({ page }) => {
+    const state = await setupMock(page);
+    await loginAndOpenClasses(page);
+    await expect(page.getByText("Classes coming soon")).toBeVisible();
+    expect(state.classesLoadSeq).toBe(0);
+    expect(state.rpcCalls).toHaveLength(0);
+  });
+}
+
+// One shared, intercepted roster drives both workspaces, including the occupancy scan.
+if (enabled && process.env.NEXT_PUBLIC_STUDENTS_ENABLED === "true") {
+  test("connected enrollment updates both batch counts and history across workspace switches", async ({
+    page,
+  }) => {
+    const state = await setupMock(page, { empty: true, multiInstitute: true });
+    const events: DbRow[] = [];
+    const keys = new Set<string>();
+    await page.route(fixture + "/rest/v1/rpc/*", async (route) => {
+      const request = route.request();
+      const op = request.url().split("/").at(-1)!;
+      if (
+        ![
+          "search_students",
+          "get_student_profile",
+          "check_student_duplicates",
+          "admit_student",
+          "update_student_profile",
+          "transfer_student_batch",
+          "deactivate_student",
+          "reactivate_student",
+        ].includes(op)
+      )
+        return route.fallback();
+      const body = request.postDataJSON();
+      const send = (json: unknown) =>
+        route.fulfill({
+          json,
+          headers: { "access-control-allow-origin": "*" },
+        });
+      const rows = state.students.filter(
+        (s) => s.institute_id === body.p_institute_id,
+      );
+      if (op === "search_students")
+        return send(
+          rows.filter(
+            (s) => body.p_active === null || s.active === body.p_active,
+          ),
+        );
+      expect(body.p_institute_id).toBe(instA.id);
+      if (op === "check_student_duplicates") return send([]);
+      const student = rows[0];
+      if (op === "get_student_profile") return send({ student, events });
+      expect(body.p_request_key).toBeTruthy();
+      expect(keys.has(body.p_request_key)).toBe(false);
+      keys.add(body.p_request_key);
+      if (op === "admit_student") {
+        expect(rows).toHaveLength(0);
+        expect(body.p_batch_id).toBe(state.batches[0].id);
+        state.students.push({
+          id: "student-1",
+          institute_id: instA.id,
+          student_id: "STU-0001",
+          name: body.p_name,
+          mobile: body.p_mobile,
+          guardian_name: body.p_guardian_name,
+          admitted_on: body.p_admitted_on,
+          batch_id: body.p_batch_id,
+          active: true,
+          version: 1,
+          whatsapp_same: true,
+        });
+      } else {
+        expect(body.p_student_id).toBe(student.id);
+        expect(body.p_expected_version).toBe(student.version);
+        student.version = Number(student.version) + 1;
+        if (body.p_name) student.name = body.p_name;
+        student.active = op !== "deactivate_student";
+        if (body.p_target_batch_id) student.batch_id = body.p_target_batch_id;
+      }
+      const event_type = (
+        {
+          admit_student: "admitted",
+          update_student_profile: "updated",
+          transfer_student_batch: "transferred",
+          deactivate_student: "deactivated",
+          reactivate_student: "reactivated",
+        } as Record<string, string>
+      )[op];
+      events.unshift({
+        event_type,
+        id: keys.size,
+        effective_date: body.p_effective_date ?? body.p_admitted_on,
+        to_batch_id: state.students[0].batch_id,
+      });
+      return send({
+        student: state.students[0],
+        event_id: keys.size,
+        replayed: false,
+      });
+    });
+    const click = (name: string) =>
+      page.getByRole("button", { name, exact: true }).first().click();
+    const visit = (name: string) =>
+      page.getByRole("link", { name, exact: true }).click();
+    await loginAndOpenClasses(page);
+    await page.getByRole("tab", { name: "Year-round ongoing" }).click();
+    await click("Save session & continue");
+    await page.getByLabel(/First class or program name/).fill("English");
+    await click("Continue to batch setup");
+    await click("Create class & finish");
+    await click("Open Classes workspace");
+    await click("Add batch");
+    await page.getByLabel(/Batch name/).fill("Evening");
+    await page.getByLabel(/Seat limit/).fill("15");
+    await click("Create batch");
+    const counts = async (main: number, evening: number) => {
+      await expect(
+        page.getByText(main + evening + " / 49", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.locator(".ci-batch-row").filter({ hasText: "Main batch" }),
+      ).toContainText(main + " enrolled");
+      await expect(
+        page.locator(".ci-batch-row").filter({ hasText: "Evening" }),
+      ).toContainText(evening + "/15 seats");
+    };
+    await counts(0, 0);
+    await visit("Students");
+    await click("Add student");
+    await page.fill("#adm-name", "Tara Rao");
+    await page.fill("#adm-guardian", "Ravi Rao");
+    await page.fill("#adm-mobile", "9876543210");
+    await page.selectOption("#adm-class", String(state.classes[0].id));
+    await expect(
+      page.getByRole("button", { name: "Save student" }),
+    ).toBeEnabled();
+    await page.locator(".sm-drawer-form").evaluate((f) => {
+      if (!(f instanceof HTMLFormElement)) throw Error("Expected form");
+      f.requestSubmit();
+      f.requestSubmit();
+    });
+    const profile = page.getByRole("button", { name: /Open profile for Tara/ });
+    await expect(profile).toBeVisible();
+    expect(keys.size).toBe(1);
+    await visit("Classes");
+    await counts(1, 0);
+    await visit("Students");
+    await profile.click();
+    await click("Edit details");
+    await page.fill("#adm-name", "Tara Rani");
+    await click("Save changes");
+    await page
+      .getByRole("button", { name: /Open profile for Tara Rani/ })
+      .click();
+    await click("Transfer");
+    await page.selectOption("#move-target", String(state.batches[1].id));
+    await click("Confirm transfer");
+    await expect(page.getByText("Transferred", { exact: true })).toBeVisible();
+    await page
+      .getByRole("button", { name: /^(Back to students|Close)$/ })
+      .click();
+    await visit("Classes");
+    await counts(0, 1);
+    await visit("Students");
+    await profile.click();
+    await click("Deactivate");
+    await click("Deactivate student");
+    await expect(page.getByText("Deactivated", { exact: true })).toBeVisible();
+    await page
+      .getByRole("button", { name: /^(Back to students|Close)$/ })
+      .click();
+    await visit("Classes");
+    await counts(0, 0);
+    await visit("Students");
+    await page.getByRole("button", { name: /^Inactive/ }).click();
+    await profile.click();
+    await click("Reactivate");
+    await page.selectOption("#move-target", String(state.batches[0].id));
+    await click("Confirm reactivate");
+    await expect(page.locator(".sm-history-top strong")).toHaveText([
+      "Reactivated",
+      "Deactivated",
+      "Transferred",
+      "Updated",
+      "Admitted",
+    ]);
+    await page
+      .getByRole("button", { name: /^(Back to students|Close)$/ })
+      .click();
+    await visit("Classes");
+    await counts(1, 0);
+    await click("Account menu");
+    await page.getByLabel("Institute").selectOption({ label: instB.name });
+    await visit("Students");
+    await expect(page.getByText("No students found.")).toBeVisible();
+    await expect(profile).toHaveCount(0);
+    expect(state.badFilterSeen).toBe(false);
+  });
+}

@@ -9,12 +9,20 @@ permissions:
 
 jobs:
   prototype:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { check: prototype, browser: chromium }
+          - { check: webkit, browser: webkit }
     # Synthetic build inputs. Playwright intercepts all Auth and Data API requests.
     env:
       NEXT_PUBLIC_SUPABASE_URL: https://myfeedeskfixtureonly.supabase.co
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_offline_test_fixture
       NEXT_PUBLIC_REGISTRATION_ENABLED: "true"
       NEXT_PUBLIC_STUDENTS_ENABLED: "true"
+      NEXT_PUBLIC_CLASSES_ENABLED: "true"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,14 +32,18 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run format:check
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
+      - if: matrix.browser == 'chromium'
+        run: npm run format:check
+      - if: matrix.browser == 'chromium'
+        run: npm run typecheck
+      - if: matrix.browser == 'chromium'
+        run: npm run lint
+      - if: matrix.browser == 'chromium'
+        run: npm test
       - run: npm run build
       - run: npm run verify:export
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm run test:e2e
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:e2e -- --project="${{ matrix.browser }}-*"
 
   database:
     runs-on: ubuntu-latest

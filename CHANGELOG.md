@@ -1,5 +1,9 @@
 # Changelog
 
+## Connected classes and student verification
+
+- Integrated the merged Classes workspace and exercised both modules against a shared synthetic roster. Both build flags remain opt-in.
+
 ## Student workspace integration (Phase 04B.2)
 
 - Added the opt-in authenticated student directory, admission, profile edits, batch transfers, deactivation, reactivation and enrollment history.

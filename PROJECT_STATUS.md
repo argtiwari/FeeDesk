@@ -76,7 +76,7 @@
 
 - Development only at `/prototype/classes/`. Admissions and transfers share the student directory's in-memory store. One current batch per active student. Transfer preserves identity and records history. Role switches are fictional previews, never authorization.
 - With Playwright Chromium installed, run `npm run dev -- --hostname 127.0.0.1 --port 4312` and in another terminal run `node scripts/check-prototypes.mjs`. This exercises the two development routes. The normal Playwright suite uses only the production export.
-- Before production wiring, require tenant-scoped constraints, transactional capacity and history checks, and server-enforced permissions. Reconcile Starter's existing 250 with the intended 199 separately across data, existing terms and pricing.
+- Before production wiring, require tenant-scoped constraints, transactional capacity and history checks, and server-enforced permissions. The owner confirmed Starter remains at 250 students. Free stays at 49 and Growth at 750.
 
 ## Phase 04B.1 — Student lifecycle database
 
@@ -89,6 +89,8 @@
 - Leave `NEXT_PUBLIC_STUDENTS_ENABLED` unset or false in production. It is a build-time flag separate from Classes. CI enables it with intercepted Auth and Data API fixtures. No hosted verification is implied.
 - Student writes use the current session and office. A retry within the active form reuses its request key and payload. On a reload or session change, check the directory and history before resubmitting. No personal drafts or keys are persisted. Profile history displays the latest 50 events available to admins.
 - Pending separate approval, verify migration order, backups and staging access before enabling a staging build. Check both roles, tenant isolation, concurrent edits, seat limits and retry reconciliation with real staging sessions.
+
+The Students and Classes flags are independent. Keep both off in production. CI uses an intercepted shared roster to check that enrollment changes update usage and batch counts across workspaces.
 
 ## Phase 05B.1 — Classes and batches database
 
