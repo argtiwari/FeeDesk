@@ -252,7 +252,7 @@ race_pair simultaneous_receipt_numbering \
   "$p1_admin select public.collect_payment('$p1','rc-num-a-0001','$p1_stu_a','[{\"method\":\"Cash\",\"amount_paise\":5000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_a',true);" \
   "$p1_admin select public.collect_payment('$p1','rc-num-b-0001','$p1_stu_b','[{\"method\":\"UPI\",\"amount_paise\":100000}]'::jsonb,'oldest_first',null,false,true,'$p1_hash_b',true);" \
   "" \
-  "select count(distinct receipt_no)=2 from public.payments where institute_id='$p1' and student_id in ('$p1_stu_a','$p1_stu_b') and total_received_paise in (5000,100000) and status='completed'"
+  "select count(distinct receipt_no)=2 from public.payments where institute_id='$p1' and ((student_id='$p1_stu_a' and total_received_paise=5000) or (student_id='$p1_stu_b' and total_received_paise=100000)) and status='completed'"
 
 p1_hash_same=$(sql -c "$p1_admin select public.preview_payment_collection('$p1','$p1_stu_b','[{\"method\":\"Cash\",\"amount_paise\":50000}]'::jsonb,'oldest_first',null,false,true)->>'preview_hash';" | tail -n1)
 race_pair concurrent_same_dues \
