@@ -62,7 +62,10 @@ test("private route, session restoration, verified role and sign out", async ({
   scenario.role = "accountant";
   await page.reload();
   await expect(page.getByText("Accountant").last()).toBeVisible();
-  await expect(page.getByRole("link", { name: "Classes" })).toHaveCount(0);
+  const classes = page.getByRole("link", { name: "Classes" });
+  if (process.env.NEXT_PUBLIC_CLASSES_ENABLED === "true")
+    await expect(classes).toBeVisible();
+  else await expect(classes).toHaveCount(0);
   expect(scenario.logins).toBe(1);
   await page.getByRole("button", { name: "Account menu" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
