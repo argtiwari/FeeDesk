@@ -1,40 +1,8 @@
 # Phase 03C staging guide
 
-Use an isolated staging project with Phase 03B applied. Do this **only after review and approval**. No production migration, Cloudflare configuration or registration change is required.
+Use the [consolidated staging workflow](../supabase/verification/README.md) for the approved migration cutoff, ledger, recovery gate, existing private bucket and institute-logo verification. The owner already verified 00400 and the function on staging. Do not repeat provisioning or previously successful checks. The steps below are reference instructions for a fresh environment or approved troubleshooting only.
 
-## 1. Check the migration
-
-Take a [backup](database.md#backup-and-recovery). From the PR checkout on Windows with Node 24, run PowerShell commands below. Enter the staging project reference from Supabase Project Settings → General. Use only the browser and CLI prompts for authentication.
-
-```powershell
-$ref = Read-Host 'Staging project reference'
-npx supabase@2 login
-npx supabase@2 projects list
-npx supabase@2 link --project-ref $ref
-npx supabase@2 migration list --linked
-npx supabase@2 db push --linked --dry-run
-```
-
-Check that the reference matches staging, the first three versions match, and the only pending version is `20261224000400_account_settings.sql`. Stop on drift, existing custom columns, a bucket named `institute-logos` or broad Storage policies. Inspect the following in the staging SQL Editor before applying anything. Existing permissive policies can combine with new ones.
-
-```sql
-select id, public, file_size_limit, allowed_mime_types
-from storage.buckets where id='institute-logos';
-select policyname, roles, cmd, qual, with_check
-from pg_policies where schemaname='storage' and tablename='objects';
-```
-
-## 2. Install in staging after approval
-
-```powershell
-npx supabase@2 db push --linked
-npx supabase@2 migration list --linked
-npx supabase@2 functions deploy institute-logo --project-ref $ref --use-api
-```
-
-Confirm all four versions match. The migration creates the private bucket. Do not create a second bucket or grant direct uploads. Repeat the SQL inspection above. Expect a private bucket, 2097152-byte limit, image/png only and the authenticated `own_institute_logo` SELECT policy. Verify the function appears in Edge Functions. It uses the runtime-provided SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY only on Supabase. Never put privileged credentials in Pages, a front-end environment file or browser code.
-
-## 3. Enable recovery in staging
+## Recovery reference
 
 1. Use a trusted origin. For a local staging build use `http://localhost:3000`. In Authentication → URL Configuration add the exact redirect `http://localhost:3000/reset-password/`. Preserve existing registration URLs. For a staging website replace the origin in both places with its exact HTTPS origin. Do not use wildcard redirects.
 2. **Keep the standard Supabase Reset Password email unchanged.** Its default `{{ .ConfirmationURL }}` link works with PKCE. No template editor or custom SMTP is required for this path. Recovery alone requires no database migration or Edge Function.

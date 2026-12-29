@@ -73,7 +73,8 @@
 - [x] Support the unmodified Supabase reset email via PKCE and keep optional custom template support.
 - [x] Start from merged PR #9. Add recovery and password management, profile and institute details, branding and plan usage.
 - [x] Prepare migration 00400 and the private logo Edge Function. Validate locally with PostgreSQL and simulated services.
-- [ ] Review [staging instructions](docs/account-settings.md) before hosted migration, function deployment, email configuration and verification. Keep production registration disabled. Signature images are deferred.
+- [x] Owner verified staging 00400, recovery, password change, global logout after refresh, settings and private logo lifecycle.
+- [ ] Complete the [combined rehearsal](supabase/verification/README.md) after recovery evidence and separate approval. Production registration stays disabled. Signature images are deferred.
 
 ## Student management preview
 
@@ -102,7 +103,7 @@ The Students and Classes flags are independent. Keep both off in production. CI 
 ## Phase 05B.1 — Classes and batches database
 
 - Draft 00500 includes guarded enrollment, legacy upgrade and rollback fixtures, and concurrent admission tests. See the [database guide](docs/database.md).
-- No hosted rollout or frontend wiring. Reconcile PR #10 migration order before staging. Enrollment history and production transfer operations remain future work.
+- PRs #16 and #17 connected Classes and Students behind independent flags. Hosted 00500 and 00600 validation remains pending.
 
 ## Phase 06A — Fee management preview
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Combined staging readiness
+
+- Reconciled account settings with the connected Classes and Students workspace and retained both database access suites. Added settings upgrade and rollback coverage.
+- Added read-only ledger checks and bounded CLI workdirs. Replaced the staging direct-write workflow with RPC checks, private logo tests and guarded membership retirement that preserves enrollment history.
+
 ## Financial database & fee generation engine (Phase 06B.1 draft)
 
 - Added `20261229000700_fee_generation_foundation.sql` covering fee categories, billing settings, versioned late-fee policies, effective-dated rules (`student → batch → class`), concessions/scholarships, append-only waivers, permanent fee charges, financial idempotency, and non-PII audit logs.

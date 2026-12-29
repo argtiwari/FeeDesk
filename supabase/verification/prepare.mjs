@@ -20,7 +20,10 @@ const [a, b] = [randomUUID(), randomUUID()];
 const emails = ["admina", "account", "adminb", "suspended"].map(
   (label) => `mfd-${run}-${label}@example.com`,
 );
-save("run.json", JSON.stringify({ stage, live, run, a, b, emails }, null, 2));
+save(
+  "run.json",
+  JSON.stringify({ version: "00600", stage, live, run, a, b, emails }, null, 2),
+);
 const names = emails.map((e) => `'${e}'`).join(",");
 const header = `-- Only in approved disposable staging project ${stage}. Run as one block.
 begin;
@@ -45,8 +48,12 @@ const tag = "MFD-" + run;
 save(
   "setup.sql",
   `${header}
-  if to_regclass('public.student_enrollment_events') is not null then
-    raise exception 'This direct-write rehearsal requires 00500. Stop before creating fixtures on 00600.';
+  if to_regclass('public.student_enrollment_events') is null or
+      to_regprocedure('public.plan_usage(uuid)') is null or
+      (select array_agg(version::text order by version) from supabase_migrations.schema_migrations)
+       is distinct from array['20261224000100','20261224000200','20261224000300',
+          '20261224000400','20261226000500','20261228000600'] then
+    raise exception 'Stop. Expected exactly the six reviewed migrations through 00600.';
   end if;
   insert into public.institutes(id,name) values (a,'${tag}-A'),(b,'${tag}-B');
   insert into public.institute_subscriptions(institute_id,plan_code,billing_interval,expires_at)
@@ -59,31 +66,21 @@ save(
 ${footer}`,
 );
 save(
-  "cleanup.sql",
+  "retire.sql",
   `${header}
   if (select count(*) from public.institutes where
     (id=a and name='${tag}-A') or (id=b and name='${tag}-B')) <> 2
     or (select count(*) from public.profiles where id=any(users) and display_name='${tag}') <> 4
     or exists (select from public.institute_memberships
       where (institute_id in (a,b)) <> (user_id=any(users)))
-    or exists (select from public.students where institute_id in (a,b) and name <> '${tag}')
-    or exists (select from public.batches where institute_id in (a,b) and name <> '${tag}')
-    or exists (select from public.classes where institute_id in (a,b) and name <> '${tag}')
-    or exists (select from public.academic_sessions where institute_id in (a,b) and name <> '${tag}')
-    or exists (select from public.audit_logs where institute_id in (a,b)
-      and actor_id is not null and not (actor_id=any(users))) then
+    or (select count(*) from public.institute_memberships where
+       (institute_id=a and user_id in (users[1],users[2],users[4])) or
+       (institute_id=b and user_id=users[3])) <> 4 then
     raise exception 'Fixture ownership mismatch. Stop and review.';
   end if;
-  delete from public.students where institute_id in (a,b);
-  delete from public.batches where institute_id in (a,b);
-  delete from public.classes where institute_id in (a,b);
-  delete from public.academic_sessions where institute_id in (a,b);
-  delete from public.institute_memberships where institute_id in (a,b);
-  delete from fee_private.student_numbers where institute_id in (a,b);
-  delete from public.institute_subscriptions where institute_id in (a,b);
-  delete from public.audit_logs where institute_id in (a,b);
-  delete from public.institutes where id in (a,b);
-  delete from public.profiles where id=any(users);
+  -- Keep immutable history, audit, identities and request keys intact.
+  update public.institute_memberships set status='suspended'
+    where institute_id in (a,b) and user_id=any(users) and status='active';
 ${footer}`,
 );
 console.log(dir);
