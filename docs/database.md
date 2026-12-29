@@ -74,6 +74,16 @@ order by id limit 50;
   - **Read (`SECURITY INVOKER`, RLS preserved):** `check_student_duplicates`, `search_students` (keyset pagination capped at 50), `student_counts`, `get_student_profile` (latest 50 events for admins only).
 - Probable duplicates (same normalized name + phone across active/inactive) require `p_confirm_duplicate = true`; legitimate siblings sharing a guardian mobile are always allowed.
 
+## Financial database & fee generation engine (00700)
+
+- Migration `20261229000700_fee_generation_foundation.sql` sits after `000600` (leaving `20261224000400` reserved for pending PR #10). Run the [read-only preflight](../supabase/verification/preflight_06b1.sql) before applying.
+- Stores all monetary values strictly as integer paise with deterministic half-up rounding, tenant-safe composite foreign keys, RLS, append-only waivers/policies/audit logs, and private SHA-256 payload idempotency.
+- Supports manual (default) and configurable automatic monthly tuition generation (no hosted scheduler activated), approved priority (`student → batch → class`), explicit zero vs missing fee configuration, mid-month transfer history lookup, pro-rata/leap-year/free-last-N-days rules, concessions, waivers, and versioned late-fee policy snapshots.
+- Approved subscription limits remain Free **49**, Starter **250**, Growth **750**. See [docs/fee-rpc.md](fee-rpc.md) for exact RPC signatures, permission matrix, and the Phase 06B.2 payment/receipt contract (`RCP-YYYY-YY-00001`). Use these RPCs:
+  - **Write (`SECURITY DEFINER`, tenant-scoped idempotency key + SHA-256 payload fingerprint):** `admit_student` (Admin/Accountant; explicit `p_student_id` Admin-only), `update_student_profile` (Admin, requires `p_expected_version`), `transfer_student_batch` (Admin; succeeds at full plan capacity when destination batch has space), `deactivate_student` (Admin; requires reason), `reactivate_student` (Admin; requires open destination batch and rechecks plan + batch capacity).
+  - **Read (`SECURITY INVOKER`, RLS preserved):** `check_student_duplicates`, `search_students` (keyset pagination capped at 50), `student_counts`, `get_student_profile` (latest 50 events for admins only).
+- Probable duplicates (same normalized name + phone across active/inactive) require `p_confirm_duplicate = true`; legitimate siblings sharing a guardian mobile are always allowed.
+
 ## Development and migration
 
 Apply approved migrations in timestamp order. The second migration adds a private counter table, a composite student key, subscription terms and write policies. Counters initialize lazily and check existing codes. Existing Free rows receive the migration time as their start. If an intermediate database has paid rows, the migration stops before assigning any guessed terms. Prepare a reviewed backfill from verified billing records for that environment before proceeding. Never remove those rows to make the migration pass.

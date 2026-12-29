@@ -1,5 +1,11 @@
 # Changelog
 
+## Financial database & fee generation engine (Phase 06B.1 draft)
+
+- Added `20261229000700_fee_generation_foundation.sql` covering fee categories, billing settings, versioned late-fee policies, effective-dated rules (`student → batch → class`), concessions/scholarships, append-only waivers, permanent fee charges, financial idempotency, and non-PII audit logs.
+- Added set-based preview/execute monthly tuition generation with stale-preview rejection (`40001`), mid-month transfer history resolution, explicit zero vs missing fee handling, pro-rata/leap-year/free-last-N-days rules, and concurrency/upgrade/large-scale (>1,000 students) PostgreSQL tests.
+- Confirmed Starter limit stays at **250** active students (proposed 199 cancelled) and documented the Phase 06B.2 payment/receipt contract (`RCP-YYYY-YY-00001`) in `docs/fee-rpc.md`.
+
 ## Fee management preview (Phase 06A)
 
 - Added development-only fee structures, dues, collection, receipt and statement screens with fictional records.
