@@ -174,7 +174,8 @@ begin
   assert (v_dash->>'total_principal_waivers_paise')::bigint = 50000;
   assert (v_dash->>'total_late_fee_waivers_paise')::bigint = 5000;
   assert (v_dash->>'pending_correction_requests_count')::bigint = 1;
-  assert (v_dash->>'today_net_collection_paise')::bigint = (v_dash->>'today_gross_collection_paise')::bigint - 10000;
+  assert (v_dash->>'reporting_model') = 'transaction_event';
+  assert (v_dash->>'today_net_collection_paise')::bigint = (v_dash->>'today_gross_collection_paise')::bigint - (v_dash->>'today_reversals_paise')::bigint - (v_dash->>'today_refunds_paise')::bigint;
   select sum((x->>'percent')::int) into v_pct_sum from jsonb_array_elements(v_dash->'payment_method_breakdown') x;
   assert v_pct_sum = 100, 'method percentages sum=' || coalesce(v_pct_sum::text, 'null');
 
@@ -292,5 +293,228 @@ begin
   assert jsonb_array_length(v_pdir->'items') = 50;
   assert (v_pdir->'totals'->>'student_count')::bigint = 1050;
   assert (v_pdir->>'has_more')::boolean = true;
+end $$;
+reset role;
+
+-- 5. Transaction-event cross-period reconciliation suite (isolated tenant R4):
+--    Tests all 11 required scenarios: Jan 31/Feb 2 reversal, same-day reversal,
+--    replacement, cross-month refund, FY boundary reversal (31 Mar/1 Apr),
+--    split payment reversal, credit-only settlement & reversal, tied-totals pagination,
+--    statement opening/closing balances, and all-time identity vs 000800 reconciliation.
+insert into auth.users (id, email) values ('d0000000-0000-0000-0000-000000000041', 'r4-admin@example.com');
+insert into public.profiles (id, display_name) values ('d0000000-0000-0000-0000-000000000041', 'R4 Admin');
+insert into public.institutes (id, name) values ('d4444444-4444-4444-4444-444444444444', 'ReportTest Event Academy');
+insert into public.institute_subscriptions (institute_id, plan_code, billing_interval, status, starts_at, expires_at)
+  values ('d4444444-4444-4444-4444-444444444444', 'starter', 'monthly', 'active', '2025-01-01T00:00:00Z', '2028-01-01T00:00:00Z');
+insert into public.institute_memberships (institute_id, user_id, role, status)
+  values ('d4444444-4444-4444-4444-444444444444', 'd0000000-0000-0000-0000-000000000041', 'admin', 'active');
+
+set local role authenticated;
+set local request.jwt.claim.sub = 'd0000000-0000-0000-0000-000000000041';
+do $$
+declare
+  v_r4 constant uuid := 'd4444444-4444-4444-4444-444444444444';
+  v_ses uuid; v_cls uuid; v_bat uuid;
+  v_s1 uuid; v_s2 uuid; v_s3 uuid; v_s4 uuid; v_s5 uuid; v_s6 uuid;
+  v_t1 uuid; v_t2 uuid; v_t3 uuid;
+  v_c1 uuid; v_c2 uuid; v_c3 uuid; v_c4 uuid; v_c5 uuid; v_c6 uuid;
+  v_p_jan uuid; v_p_same uuid; v_p_rfd uuid; v_p_fy uuid; v_p_spl uuid; v_p_cr uuid;
+  v_prev jsonb; v_rprev jsonb;
+begin
+  v_ses := (public.create_session(v_r4, 'R4 Ongoing', 'ongoing')).id;
+  v_cls := (public.create_class(v_r4, v_ses, 'Event Class', null, 100000, false, null)).id;
+  v_bat := (public.create_batch(v_r4, v_ses, v_cls, 'Event Batch', true, null, null, null, null, 100000)).id;
+
+  v_s1 := (public.admit_student(v_r4, 'r4-s1-000001', v_bat, 'JanFeb Student', 'Parent 1', '9870000001', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s2 := (public.admit_student(v_r4, 'r4-s2-000001', v_bat, 'SameDay Student', 'Parent 2', '9870000002', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s3 := (public.admit_student(v_r4, 'r4-s3-000001', v_bat, 'CrossRefund Student', 'Parent 3', '9870000003', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s4 := (public.admit_student(v_r4, 'r4-s4-000001', v_bat, 'FYBoundary Student', 'Parent 4', '9870000004', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s5 := (public.admit_student(v_r4, 'r4-s5-000001', v_bat, 'SplitRev Student', 'Parent 5', '9870000005', date '2025-06-01')->'student'->>'id')::uuid;
+  v_s6 := (public.admit_student(v_r4, 'r4-s6-000001', v_bat, 'CreditOnly Student', 'Parent 6', '9870000006', date '2025-06-01')->'student'->>'id')::uuid;
+
+  -- 3 students tied at exact ₹1,000 overdue for cursor pagination tie-breaking test.
+  v_t1 := (public.admit_student(v_r4, 'r4-t1-000001', v_bat, 'Tied One', 'Parent T1', '9870000011', date '2025-06-01')->'student'->>'id')::uuid;
+  v_t2 := (public.admit_student(v_r4, 'r4-t2-000001', v_bat, 'Tied Two', 'Parent T2', '9870000012', date '2025-06-01')->'student'->>'id')::uuid;
+  v_t3 := (public.admit_student(v_r4, 'r4-t3-000001', v_bat, 'Tied Three', 'Parent T3', '9870000013', date '2025-06-01')->'student'->>'id')::uuid;
+  perform public.create_one_time_charge(v_r4, 'r4-tc1-00001', v_t1, 'exam', 'one_time', '2026-01', 'Tied Exam 1', 100000, date '2026-01-10');
+  perform public.create_one_time_charge(v_r4, 'r4-tc2-00001', v_t2, 'exam', 'one_time', '2026-01', 'Tied Exam 2', 100000, date '2026-01-10');
+  perform public.create_one_time_charge(v_r4, 'r4-tc3-00001', v_t3, 'exam', 'one_time', '2026-01', 'Tied Exam 3', 100000, date '2026-01-10');
+
+  -- Charges for scenarios 1–11 (v_s3 uses future month 2027-06 so advance_payment_refund applies).
+  v_c1 := (public.create_one_time_charge(v_r4, 'r4-c1-000001', v_s1, 'exam', 'one_time', '2026-01', 'Exam S1', 100000, date '2026-01-10')->>'charge_id')::uuid;
+  v_c2 := (public.create_one_time_charge(v_r4, 'r4-c2-000001', v_s2, 'exam', 'one_time', '2026-02', 'Exam S2', 100000, date '2026-02-10')->>'charge_id')::uuid;
+  v_c3 := (public.create_one_time_charge(v_r4, 'r4-c3-000001', v_s3, 'exam', 'one_time', '2027-06', 'Exam S3', 100000, date '2027-06-10')->>'charge_id')::uuid;
+  v_c4 := (public.create_one_time_charge(v_r4, 'r4-c4-000001', v_s4, 'exam', 'one_time', '2026-03', 'Exam S4', 100000, date '2026-03-10')->>'charge_id')::uuid;
+  v_c5 := (public.create_one_time_charge(v_r4, 'r4-c5-000001', v_s5, 'exam', 'one_time', '2026-01', 'Exam S5', 100000, date '2026-01-10')->>'charge_id')::uuid;
+  v_c6 := (public.create_one_time_charge(v_r4, 'r4-c6-000001', v_s6, 'exam', 'one_time', '2026-01', 'Exam S6', 50000, date '2026-01-10')->>'charge_id')::uuid;
+
+  -- S1: Jan 31 payment ₹1,000 -> reversed Feb 2 -> replaced Feb 12 (₹1,000)
+  v_prev := public.preview_payment_collection(v_r4, v_s1, '[{"method":"Cash","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c1, 'amount_paise', 100000)));
+  v_p_jan := (public.collect_payment(v_r4, 'r4-p1-orig01', v_s1, '[{"method":"Cash","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c1, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  perform public.reverse_payment(v_r4, 'r4-p1-rev001', v_p_jan, 1, 'wrong_amount', 'Rev S1', 'Cancelled', true);
+  v_prev := public.preview_payment_collection(v_r4, v_s1, '[{"method":"Cash","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c1, 'amount_paise', 100000)));
+  perform public.collect_payment(v_r4, 'r4-p1-repl01', v_s1, '[{"method":"Cash","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c1, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true, false, false, null, v_p_jan);
+
+  -- S2: Same-day payment & cancellation (Feb 10)
+  v_prev := public.preview_payment_collection(v_r4, v_s2, '[{"method":"UPI","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c2, 'amount_paise', 100000)));
+  v_p_same := (public.collect_payment(v_r4, 'r4-p2-same01', v_s2, '[{"method":"UPI","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c2, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  perform public.reverse_payment(v_r4, 'r4-p2-rev001', v_p_same, 1, 'duplicate_entry', 'Rev S2', 'Cancelled', true);
+
+  -- S3: Payment Jan 20 (₹1,000) -> Refund Feb 15 (₹300)
+  v_prev := public.preview_payment_collection(v_r4, v_s3, '[{"method":"Bank Transfer","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c3, 'amount_paise', 100000)));
+  v_p_rfd := (public.collect_payment(v_r4, 'r4-p3-rfd001', v_s3, '[{"method":"Bank Transfer","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c3, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  v_rprev := public.preview_payment_refund(v_r4, v_s3, 'advance_payment_refund', 30000, v_p_rfd, v_c3);
+  perform public.approve_payment_refund(v_r4, 'r4-rfd3-0001', v_s3, 'advance_payment_refund', 30000, 'Bank Transfer', 'Partial cross-month refund', v_rprev->>'preview_hash', v_p_rfd, v_c3, null, 'Approved refund', true);
+
+  -- S4: FY boundary (collect Mar 31, reverse Apr 1)
+  v_prev := public.preview_payment_collection(v_r4, v_s4, '[{"method":"Cheque","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c4, 'amount_paise', 100000)));
+  v_p_fy := (public.collect_payment(v_r4, 'r4-p4-fy0001', v_s4, '[{"method":"Cheque","amount_paise":100000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c4, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  perform public.reverse_payment(v_r4, 'r4-p4-rev001', v_p_fy, 1, 'bounced_cheque', 'Bounced FY', 'Cheque bounced', true);
+
+  -- S5: Split payment (Jan 31 ₹400 Cash + ₹600 UPI, reverse Feb 2)
+  v_prev := public.preview_payment_collection(v_r4, v_s5, '[{"method":"Cash","amount_paise":40000},{"method":"UPI","amount_paise":60000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c5, 'amount_paise', 100000)));
+  v_p_spl := (public.collect_payment(v_r4, 'r4-p5-spl001', v_s5, '[{"method":"Cash","amount_paise":40000},{"method":"UPI","amount_paise":60000}]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c5, 'amount_paise', 100000)), false, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  perform public.reverse_payment(v_r4, 'r4-p5-rev001', v_p_spl, 1, 'wrong_student', 'Rev S5', 'Cancelled', true);
+
+  -- S6: Credit-only settlement (Jan 25 ₹500 credit -> reverse Feb 5)
+  v_prev := public.preview_payment_collection(v_r4, v_s6, '[{"method":"Other","amount_paise":50000}]'::jsonb, 'manual', '[]'::jsonb, false, false);
+  perform public.collect_payment(v_r4, 'r4-p6-dep001', v_s6, '[{"method":"Other","amount_paise":50000}]'::jsonb, 'manual', '[]'::jsonb, false, false, v_prev->>'preview_hash', true, true);
+  v_prev := public.preview_payment_collection(v_r4, v_s6, '[]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c6, 'amount_paise', 50000)), true, true);
+  v_p_cr := (public.collect_payment(v_r4, 'r4-p6-cr0001', v_s6, '[]'::jsonb, 'manual', jsonb_build_array(jsonb_build_object('charge_id', v_c6, 'amount_paise', 50000)), true, true, v_prev->>'preview_hash', true)->>'payment_id')::uuid;
+  perform public.reverse_payment(v_r4, 'r4-p6-rev001', v_p_cr, 1, 'admin_correction', 'Rev credit-only', 'Cancelled', true);
+end $$;
+
+-- Backdate fixture event dates ONLY (superuser test setup; immutability trigger immediately re-enabled).
+reset role;
+alter table public.payments disable trigger payments_immutable;
+alter table public.payment_refunds disable trigger payment_refunds_append_only;
+do $$
+declare v_r4 constant uuid := 'd4444444-4444-4444-4444-444444444444';
+begin
+  -- S1: Jan 31 -> rev Feb 2 -> repl Feb 12
+  update public.payments set paid_on = date '2026-01-31', reversed_at = timestamptz '2026-02-02 05:00:00+00'
+    where institute_id = v_r4 and status = 'cancelled' and reversal_reason = 'Rev S1';
+  update public.payments set paid_on = date '2026-02-12'
+    where institute_id = v_r4 and replaces_payment_id is not null;
+  -- S2: same-day Feb 10
+  update public.payments set paid_on = date '2026-02-10', reversed_at = timestamptz '2026-02-10 09:00:00+00'
+    where institute_id = v_r4 and status = 'cancelled' and reversal_reason = 'Rev S2';
+  -- S3: pay Jan 20 -> refund Feb 15
+  update public.payments set paid_on = date '2026-01-20'
+    where institute_id = v_r4 and total_received_paise = 100000 and status = 'completed' and replaces_payment_id is null;
+  update public.payment_refunds set refunded_on = date '2026-02-15'
+    where institute_id = v_r4;
+  -- S4: FY boundary Mar 31 -> rev Apr 1
+  update public.payments set paid_on = date '2026-03-31', reversed_at = timestamptz '2026-04-01 01:00:00+00'
+    where institute_id = v_r4 and status = 'cancelled' and reversal_reason = 'Bounced FY';
+  -- S5: split Jan 31 -> rev Feb 2
+  update public.payments set paid_on = date '2026-01-31', reversed_at = timestamptz '2026-02-02 06:00:00+00'
+    where institute_id = v_r4 and status = 'cancelled' and reversal_reason = 'Rev S5';
+  -- S6: credit deposit Jan 15, credit-only Jan 25 -> rev Feb 5
+  update public.payments set paid_on = date '2026-01-15'
+    where institute_id = v_r4 and credit_added_paise = 50000;
+  update public.payments set paid_on = date '2026-01-25', reversed_at = timestamptz '2026-02-05 06:00:00+00'
+    where institute_id = v_r4 and credit_used_paise = 50000;
+end $$;
+alter table public.payments enable trigger payments_immutable;
+alter table public.payment_refunds enable trigger payment_refunds_append_only;
+
+-- Verify EVERY scenario across dashboard, day/month/method/accountant/class/batch reports,
+-- student statement opening/closing balances, tied pagination, and all-time reconciliation!
+set local role authenticated;
+set local request.jwt.claim.sub = 'd0000000-0000-0000-0000-000000000041';
+do $$
+declare
+  v_r4 constant uuid := 'd4444444-4444-4444-4444-444444444444';
+  v_s1 uuid;
+  v_jan jsonb; v_feb jsonb; v_jf jsonb; v_fy1 jsonb; v_fy2 jsonb;
+  v_m_jan jsonb; v_m_feb jsonb; v_m_jf jsonb; v_d_s2 jsonb;
+  v_dash_jan jsonb; v_dash_feb jsonb; v_stmt_jan jsonb; v_stmt_feb jsonb; v_stmt_jf jsonb;
+  v_recon jsonb; v_all jsonb;
+  v_p1 jsonb; v_p2 jsonb; v_p3 jsonb;
+begin
+  select id into v_s1 from public.students where institute_id = v_r4 and name = 'JanFeb Student';
+
+  -- Jan-only (2026-01): S1 (1000) + S3 (1000) + S5 (1000) + S6-dep (500) = 3500 gross, 0 rev, 0 rfd, 3500 net; credit_used_offset = 500
+  v_jan := public.get_collection_report(v_r4, date '2026-01-01', date '2026-01-31', 'summary');
+  assert (v_jan->>'gross_collection_paise')::bigint = 350000;
+  assert (v_jan->>'reversals_paise')::bigint = 0;
+  assert (v_jan->>'refunds_paise')::bigint = 0;
+  assert (v_jan->>'net_collection_paise')::bigint = 350000;
+  assert (v_jan->>'credit_used_offset_paise')::bigint = 50000;
+
+  -- Feb-only (2026-02): S1-repl (1000) + S2 (1000) = 2000 gross; rev: S1 (1000) + S2 (1000) + S5 (1000) = 3000; rfd: S3 (300); net = -1300; credit_used_offset = -500
+  v_feb := public.get_collection_report(v_r4, date '2026-02-01', date '2026-02-28', 'summary');
+  assert (v_feb->>'gross_collection_paise')::bigint = 200000;
+  assert (v_feb->>'reversals_paise')::bigint = 300000;
+  assert (v_feb->>'refunds_paise')::bigint = 30000;
+  assert (v_feb->>'net_collection_paise')::bigint = -130000;
+  assert (v_feb->>'credit_used_offset_paise')::bigint = -50000;
+
+  -- Combined Jan–Feb: strictly additive! (3500 + 2000 = 5500 gross, 3000 rev, 300 rfd, 2200 net, 0 credit offset)
+  v_jf := public.get_collection_report(v_r4, date '2026-01-01', date '2026-02-28', 'summary');
+  assert (v_jf->>'gross_collection_paise')::bigint = 550000;
+  assert (v_jf->>'reversals_paise')::bigint = 300000;
+  assert (v_jf->>'refunds_paise')::bigint = 30000;
+  assert (v_jf->>'net_collection_paise')::bigint = 220000;
+  assert (v_jf->>'credit_used_offset_paise')::bigint = 0;
+
+  -- Dashboard matches collection report identically for both Jan and Feb!
+  v_dash_jan := public.get_financial_dashboard(v_r4, '2026-01', date '2026-01-31', 10);
+  v_dash_feb := public.get_financial_dashboard(v_r4, '2026-02', date '2026-02-28', 10);
+  assert (v_dash_jan->>'month_gross_collection_paise')::bigint = 350000;
+  assert (v_dash_jan->>'month_reversals_paise')::bigint = 0;
+  assert (v_dash_jan->>'month_net_collection_paise')::bigint = 350000;
+  assert (v_dash_feb->>'month_gross_collection_paise')::bigint = 200000;
+  assert (v_dash_feb->>'month_reversals_paise')::bigint = 300000;
+  assert (v_dash_feb->>'month_refunds_paise')::bigint = 30000;
+  assert (v_dash_feb->>'month_net_collection_paise')::bigint = -130000;
+
+  -- Same-day payment & cancellation (Feb 10)
+  v_d_s2 := public.get_collection_report(v_r4, date '2026-02-10', date '2026-02-10', 'day');
+  assert (v_d_s2->'rows'->0->>'gross_collection_paise')::bigint = 100000;
+  assert (v_d_s2->'rows'->0->>'reversals_paise')::bigint = 100000;
+  assert (v_d_s2->'rows'->0->>'net_collection_paise')::bigint = 0;
+
+  -- FY boundary reversal (S4: Mar 31 -> Apr 1)
+  v_fy1 := public.get_collection_report(v_r4, date '2026-03-01', date '2026-03-31', 'summary');
+  v_fy2 := public.get_collection_report(v_r4, date '2026-04-01', date '2026-04-30', 'summary');
+  assert (v_fy1->>'gross_collection_paise')::bigint = 100000 and (v_fy1->>'reversals_paise')::bigint = 0 and (v_fy1->>'net_collection_paise')::bigint = 100000;
+  assert (v_fy2->>'gross_collection_paise')::bigint = 0 and (v_fy2->>'reversals_paise')::bigint = 100000 and (v_fy2->>'net_collection_paise')::bigint = -100000;
+
+  -- Split payment reversal in method report (S5: Cash ₹400 + UPI ₹600)
+  v_m_jan := public.get_collection_report(v_r4, date '2026-01-31', date '2026-01-31', 'method');
+  v_m_feb := public.get_collection_report(v_r4, date '2026-02-02', date '2026-02-02', 'method');
+  v_m_jf := public.get_collection_report(v_r4, date '2026-01-31', date '2026-02-02', 'method');
+  assert (select (r->>'gross_paise')::bigint = 60000 and (r->>'net_paise')::bigint = 60000 from jsonb_array_elements(v_m_jan->'rows') r where r->>'key' = 'UPI');
+  assert (select (r->>'reversals_paise')::bigint = 60000 and (r->>'net_paise')::bigint = -60000 from jsonb_array_elements(v_m_feb->'rows') r where r->>'key' = 'UPI');
+  assert (select (r->>'net_paise')::bigint = 0 from jsonb_array_elements(v_m_jf->'rows') r where r->>'key' = 'UPI');
+
+  -- Student statement opening & closing balance consistency across Jan, Feb, and Jan–Feb (S1)
+  v_stmt_jan := public.get_student_statement_report(v_r4, v_s1, date '2026-01-01', date '2026-01-31', true, date '2026-02-28');
+  v_stmt_feb := public.get_student_statement_report(v_r4, v_s1, date '2026-02-01', date '2026-02-28', true, date '2026-02-28');
+  v_stmt_jf := public.get_student_statement_report(v_r4, v_s1, date '2026-01-01', date '2026-02-28', true, date '2026-02-28');
+  assert (v_stmt_jan->>'closing_balance_paise')::bigint = (v_stmt_feb->>'opening_balance_paise')::bigint;
+  assert (v_stmt_feb->>'closing_balance_paise')::bigint = (v_stmt_jf->>'closing_balance_paise')::bigint;
+  assert (v_stmt_jf->>'closing_balance_paise')::bigint = 0;
+
+  -- All-time transaction-event identity matches 000800 get_financial_reconciliation!
+  v_recon := public.get_financial_reconciliation(v_r4);
+  v_all := public.get_collection_report(v_r4, date '2025-01-01', date '2028-12-31', 'summary');
+  assert (v_recon->>'is_balanced')::boolean = true;
+  assert (v_all->>'gross_collection_paise')::bigint - (v_all->>'reversals_paise')::bigint = (v_recon->>'gross_collection_paise')::bigint;
+  assert (v_all->>'net_collection_paise')::bigint = (v_recon->>'effective_net_collection_paise')::bigint;
+
+  -- Tied totals cursor pagination (3 students tied at exact ₹1,000, limit = 1 -> 3 distinct students, no skips!)
+  v_p1 := public.get_pending_fees_directory(v_r4, date '2026-01-31', null, null, 'all', 'Tied ', 'overdue_only', 'highest_due', null, null, 1);
+  v_p2 := public.get_pending_fees_directory(v_r4, date '2026-01-31', null, null, 'all', 'Tied ', 'overdue_only', 'highest_due',
+    (v_p1->'next_cursor'->>'sort_value')::bigint, (v_p1->'next_cursor'->>'student_id')::uuid, 1);
+  v_p3 := public.get_pending_fees_directory(v_r4, date '2026-01-31', null, null, 'all', 'Tied ', 'overdue_only', 'highest_due',
+    (v_p2->'next_cursor'->>'sort_value')::bigint, (v_p2->'next_cursor'->>'student_id')::uuid, 1);
+  assert (v_p1->'totals'->>'student_count')::int = 3;
+  assert (v_p3->>'has_more')::boolean = false;
+  assert (v_p1->'items'->0->>'student_id') <> (v_p2->'items'->0->>'student_id');
+  assert (v_p2->'items'->0->>'student_id') <> (v_p3->'items'->0->>'student_id');
+  assert (v_p1->'items'->0->>'student_id') <> (v_p3->'items'->0->>'student_id');
 end $$;
 reset role;

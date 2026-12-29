@@ -5,17 +5,26 @@ Depends on: Phase 06B.1 (`000700`) and Phase 06B.2 (`000800`, PR #19 — stacked
 
 > **Scope note:** Strictly read-only PostgreSQL RPCs + targeted reporting indexes. No payment mutations, pricing changes (Free **49**, Starter **250**, Growth **750**), permanent PDF storage, automatic WhatsApp sending, or hosted migrations.
 
-## Historical Attribution Rules
+## Historical Attribution Rules (Transaction-Event Semantics)
 
-| Report / Metric                                                     | Authoritative Attribution Basis                                                                                                             |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Daily / monthly / custom collection & method breakdown              | `payments.paid_on` (`Asia/Kolkata`), completed receipts only; refunds by `payment_refunds.refunded_on`; reversals by `reversed_at` IST date |
-| Class-wise & batch-wise collection                                  | Historical `fee_charges.class_id` & `fee_charges.batch_id` at charge issuance (never rewritten by later student transfers!)                 |
-| Accountant-wise collection                                          | Historical `payments.collected_by` & `payments.collector_name` captured at receipt time                                                     |
-| Pending dues, overdue & upcoming                                    | Evaluated at `p_as_of_date` (`Asia/Kolkata`). Upcoming (`period_month > current YYYY-MM`) is **strictly excluded** from overdue & payable   |
-| Discounts (`concession_discounts_paise`, `advance_discounts_paise`) | Both attributed by `fee_charges.due_date` so `concession + advance == total_discounts_paise` identically for every date range               |
-| Waivers (`fee_waivers`, `late_fee_waivers`)                         | IST date of `created_at`; internal notes redacted for non-Admins                                                                            |
-| Student credit & advance                                            | Unallocated credit (`student_credit_ledger`) reported separately from future allocated payments (`fee_charges.paid_*` where future)         |
+All period-scoped dashboard and collection reports follow **transaction-event semantics** matching student statements (`get_student_statement_report` / `get_student_fee_statement`) so every date window is strictly additive and never retroactively erases prior-period collections:
+
+- **`gross_collection_paise`:** ALL payment receipts (`completed` and later-`cancelled`) attributed to `payments.paid_on` (`Asia/Kolkata`).
+- **`reversals_paise`:** Cancelled receipts attributed to `(payments.reversed_at AT TIME ZONE 'Asia/Kolkata')::date`.
+- **`refunds_paise`:** Refunds attributed to `payment_refunds.refunded_on`.
+- **`net_collection_paise`:** `gross_collection_paise - reversals_paise - refunds_paise` (never double-subtracts cancelled payments).
+- **All-time identity with `000800`:** Over an unbounded window, `gross_collection_paise - reversals_paise == get_financial_reconciliation.gross_collection_paise` and `net_collection_paise == effective_net_collection_paise`.
+- **`month_active_receipt_gross_paise`:** Informational cohort field on `get_financial_dashboard` showing only still-completed receipts issued in the selected month.
+
+| Report / Metric                                                     | Authoritative Attribution Basis                                                                                                                                             |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Daily / monthly / custom collection & method breakdown              | Transaction-event: `payments.paid_on`, reversals by `reversed_at` (IST), refunds by `refunded_on`; `net = gross - reversals - refunds`                                      |
+| Class-wise & batch-wise collection                                  | Transaction-event attributed to historical `fee_charges.class_id` & `fee_charges.batch_id` at charge issuance (never rewritten by later student transfers!)                 |
+| Accountant-wise collection                                          | Transaction-event attributed to historical `payments.collected_by` & `payments.collector_name` captured at receipt time                                                     |
+| Pending dues, overdue & upcoming                                    | Evaluated at `p_as_of_date` (`Asia/Kolkata`). Upcoming (`period_month > current YYYY-MM`) is **strictly excluded** from overdue & payable                                   |
+| Discounts (`concession_discounts_paise`, `advance_discounts_paise`) | Both attributed by `fee_charges.due_date` so `concession + advance == total_discounts_paise` identically for every date range                                               |
+| Waivers (`fee_waivers`, `late_fee_waivers`)                         | IST date of `created_at`; internal notes redacted for non-Admins                                                                                                            |
+| Student credit & advance                                            | Unallocated credit (`student_credit_ledger`) reported separately from future allocated payments (`fee_charges.paid_*` where future); credit-only reversals track net offset |
 
 ## Exact RPC Signatures (`public.*`)
 
