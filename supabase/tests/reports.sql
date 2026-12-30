@@ -518,3 +518,5 @@ begin
   assert (v_p1->'items'->0->>'student_id') <> (v_p3->'items'->0->>'student_id');
 end $$;
 reset role;
+\ir report_audit.sql
+\ir report_scale.sql

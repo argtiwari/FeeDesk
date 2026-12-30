@@ -19,6 +19,7 @@ begin
   perform set_config('role', 'authenticated', true);
   perform set_config('request.jwt.claim.sub', 'e0000000-0000-0000-0000-000000000002', true);
   v_dash := public.get_financial_dashboard(v_inst);
+  assert (v_dash->>'today_gross_collection_paise')::bigint = 10001;
   perform pg_temp.expect(
     (v_dash->>'is_balanced')::boolean = true,
     'post-upgrade dashboard executes cleanly for accountant'

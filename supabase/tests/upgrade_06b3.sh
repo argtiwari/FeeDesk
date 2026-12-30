@@ -5,11 +5,15 @@
 sql -c "create database legacy_06b3 template legacy_06b1"
 legacy8() { sql -d legacy_06b3 "$@"; }
 legacy8 -1 -f "$migration_06b2"
+legacy8 -1 -f tests/report_seed.sql
 
 fp8="
   select coalesce(jsonb_agg(to_jsonb(t) order by t.institute_id, t.id), '[]'::jsonb) from public.students t;
   select coalesce(jsonb_agg(to_jsonb(t) order by t.institute_id, t.id), '[]'::jsonb) from public.fee_charges t;
   select coalesce(jsonb_agg(to_jsonb(t) order by t.institute_id, t.id), '[]'::jsonb) from public.payments t;
+  select jsonb_agg(to_jsonb(t) order by to_jsonb(t)) from public.payment_allocations t;
+  select jsonb_agg(to_jsonb(t) order by to_jsonb(t)) from public.receipt_snapshots t;
+  select jsonb_agg(to_jsonb(t) order by to_jsonb(t)) from public.payment_splits t;
   select coalesce(jsonb_agg(to_jsonb(t) order by t.code), '[]'::jsonb) from public.subscription_plans t;
 "
 before8=$(legacy8 -c "$fp8")

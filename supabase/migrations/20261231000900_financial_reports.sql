@@ -76,7 +76,8 @@ end $$;
 
 create function fee_private.report_charge_balances(
   p_institute_id uuid,
-  p_as_of_date date
+  p_as_of_date date,
+  p_student_id uuid default null
 ) returns table (
   charge_id uuid,
   student_id uuid,
@@ -134,7 +135,7 @@ language sql stable set search_path = '' as $$
       c.paid_late_paise,
       c.period_month > ctx.cur_ym as is_future
     from public.fee_charges c, ctx
-    where c.institute_id = p_institute_id
+    where c.institute_id = p_institute_id and (p_student_id is null or c.student_id = p_student_id)
   )
   select
     r.charge_id, r.student_id, r.session_id, r.class_id, r.batch_id,
@@ -152,7 +153,7 @@ language sql stable set search_path = '' as $$
 $$;
 
 revoke all on function fee_private.compute_rounded_percentages(bigint[]) from public, anon, authenticated, service_role;
-revoke all on function fee_private.report_charge_balances(uuid, date) from public, anon, authenticated, service_role;
+revoke all on function fee_private.report_charge_balances(uuid, date, uuid) from public, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- 3. Financial Dashboard RPC (server-side aggregation, Asia/Kolkata)
@@ -210,33 +211,23 @@ begin
   --   reversals = cancelled receipts attributed to (reversed_at AT TIME ZONE 'Asia/Kolkata')::date
   --   refunds   = refunds attributed to payment_refunds.refunded_on
   --   net       = gross - reversals - refunds
-  select
-    coalesce(sum(total_received_paise) filter (where paid_on = v_today), 0)::bigint,
-    coalesce(sum(total_received_paise) filter (where paid_on between v_m_start and v_m_end), 0)::bigint,
-    coalesce(sum(total_received_paise) filter (where status = 'completed' and paid_on between v_m_start and v_m_end), 0)::bigint,
-    coalesce(count(*) filter (where status = 'completed' and paid_on between v_m_start and v_m_end), 0)::bigint,
-    coalesce(count(*) filter (where status = 'cancelled' and paid_on between v_m_start and v_m_end), 0)::bigint
-  into v_today_gross, v_month_gross, v_month_active_gross, v_month_completed, v_month_cancelled
-  from public.payments
-  where institute_id = p_institute_id;
+  v_recon := public.get_financial_reconciliation(p_institute_id, v_m_start, v_m_end);
+  v_month_gross := (v_recon->>'event_gross_paise')::bigint;
+  v_month_active_gross := (v_recon->>'gross_collection_paise')::bigint;
+  v_month_completed := (v_recon->>'completed_receipt_count')::bigint;
+  v_month_cancelled := (v_recon->>'cancelled_receipt_count')::bigint;
+  v_month_reversals := (v_recon->>'reversals_paise')::bigint;
+  v_month_refunds := (v_recon->>'total_refunds_paise')::bigint;
 
-  -- Reversals attributed by IST reversal date (reversed_at).
-  select
-    coalesce(sum(total_received_paise) filter (where (reversed_at at time zone 'Asia/Kolkata')::date = v_today), 0)::bigint,
-    coalesce(sum(total_received_paise) filter (where (reversed_at at time zone 'Asia/Kolkata')::date between v_m_start and v_m_end), 0)::bigint
-  into v_today_reversals, v_month_reversals
-  from public.payments
-  where institute_id = p_institute_id and status = 'cancelled';
+  -- The selected month need not include the dashboard business date.
+  select coalesce(sum(total_received_paise), 0) into v_today_gross
+  from public.payments where institute_id = p_institute_id and paid_on = v_today;
+  select coalesce(sum(total_received_paise), 0) into v_today_reversals
+  from public.payments where institute_id = p_institute_id and status = 'cancelled'
+    and (reversed_at at time zone 'Asia/Kolkata')::date = v_today;
+  select coalesce(sum(amount_paise), 0) into v_today_refunds
+  from public.payment_refunds where institute_id = p_institute_id and refunded_on = v_today;
 
-  -- Refunds attributed by refunded_on.
-  select
-    coalesce(sum(amount_paise) filter (where refunded_on = v_today), 0)::bigint,
-    coalesce(sum(amount_paise) filter (where refunded_on between v_m_start and v_m_end), 0)::bigint
-  into v_today_refunds, v_month_refunds
-  from public.payment_refunds
-  where institute_id = p_institute_id;
-
-  -- Payment method breakdown for selected month (transaction-event: gross, reversals, refunds, net).
   select
     coalesce(sum(s.amount_paise) filter (where s.method = 'Cash' and p.paid_on between v_m_start and v_m_end), 0)::bigint,
     coalesce(sum(s.amount_paise) filter (where s.method = 'UPI' and p.paid_on between v_m_start and v_m_end), 0)::bigint,
@@ -252,7 +243,9 @@ begin
        v_cash_rev, v_upi_rev, v_bank_rev, v_cheque_rev, v_other_rev
   from public.payment_splits s
   join public.payments p on p.institute_id = s.institute_id and p.id = s.payment_id
-  where s.institute_id = p_institute_id;
+  where s.institute_id = p_institute_id
+    and (p.paid_on between v_m_start and v_m_end or
+      (p.status = 'cancelled' and (p.reversed_at at time zone 'Asia/Kolkata')::date between v_m_start and v_m_end));
 
   select
     coalesce(sum(amount_paise) filter (where method = 'Cash'), 0)::bigint,
@@ -339,7 +332,7 @@ begin
   ) p
   join public.students s on s.institute_id = p.institute_id and s.id = p.student_id;
 
-  v_recon := public.get_financial_reconciliation(p_institute_id);
+
 
   return jsonb_build_object(
     'as_of_date', v_today,
@@ -423,9 +416,14 @@ begin
     raise exception 'Invalid sort order' using errcode = '22023';
   end if;
 
+  if (p_after_student_id is null) <> (p_after_sort_value is null) or p_after_sort_value < 0 then
+    raise exception 'Invalid directory cursor' using errcode = '22023';
+  end if;
   if v_q is not null then
     v_q_like := replace(replace(replace(lower(v_q), '\', '\\'), '%', '\%'), '_', '\_') || '%';
-    v_q_phone := nullif(fee_private.normalize_phone(v_q), '');
+    if v_q ~ '^[+0-9 ()-]+$' and length(fee_private.normalize_phone(v_q)) >= 3 then
+      v_q_phone := fee_private.normalize_phone(v_q);
+    end if;
   end if;
 
   with ch as (select * from fee_private.report_charge_balances(p_institute_id, v_today)),
@@ -440,10 +438,8 @@ begin
            s.id as student_id,
            s.student_id as student_code,
            s.name as student_name,
-           s.guardian_name,
            s.mobile,
-           s.whatsapp_same,
-           s.whatsapp_mobile,
+           count(ch.charge_id) > 0 or cr.bal is not null as has_ledger,
            s.active,
            s.batch_id,
            b.name as batch_name,
@@ -460,8 +456,7 @@ begin
          left join ch on ch.student_id = s.id
          left join cred cr on cr.student_id = s.id
          where s.institute_id = p_institute_id
-         group by s.id, s.student_id, s.name, s.guardian_name, s.mobile, s.whatsapp_same,
-                  s.whatsapp_mobile, s.active, s.batch_id, b.name, b.class_id, c.name, cr.bal
+         group by s.id, s.student_id, s.name, s.mobile, s.active, s.batch_id, b.name, b.class_id, c.name, cr.bal
        ),
        filtered as (
          select
@@ -474,7 +469,7 @@ begin
            and (p_batch_id is null or ps.batch_id = p_batch_id)
            and (p_active_filter = 'all' or (p_active_filter = 'active' and ps.active) or (p_active_filter = 'inactive' and not ps.active))
            and (
-             p_dues_filter = 'all_with_ledger'
+             (p_dues_filter = 'all_with_ledger' and ps.has_ledger)
              or (p_dues_filter = 'pending_now' and ps.overdue_paise + ps.current_due_paise > 0)
              or (p_dues_filter = 'overdue_only' and ps.overdue_paise > 0)
            )
@@ -489,7 +484,7 @@ begin
          select *
          from filtered f
          where p_after_student_id is null
-            or (f.sort_value, f.student_id) < (coalesce(p_after_sort_value, f.sort_value), p_after_student_id)
+            or (f.sort_value, f.student_id) < (p_after_sort_value, p_after_student_id)
          order by f.sort_value desc, f.student_id desc
          limit v_lim + 1
        ),
@@ -600,10 +595,10 @@ begin
       from public.fee_waivers w
       where w.institute_id = p_institute_id and w.student_id = p_student_id
       union all
-      select 'late-' || c.charge_id, c.due_date, 4, now(),
+      select 'late-' || c.charge_id, c.due_date, 4, null::timestamptz,
              'late_fee', 'late_fee', 'Late fee (' || c.period_month || ')', c.period_month,
              c.late_fee_gross_paise, 0::bigint, 0::bigint, '[]'::jsonb
-      from fee_private.report_charge_balances(p_institute_id, v_today) c
+      from fee_private.report_charge_balances(p_institute_id, v_today, p_student_id) c
       where c.student_id = p_student_id and c.late_fee_gross_paise > 0
       union all
       select 'lwav-' || lw.id, (lw.created_at at time zone 'Asia/Kolkata')::date, 5, lw.created_at,
@@ -630,16 +625,23 @@ begin
       select 'cred-' || p.id, p.paid_on, 7, p.paid_at,
              'credit_applied', 'memo', 'Existing credit applied', p.receipt_no,
              0::bigint, 0::bigint, p.credit_used_paise,
-             coalesce((
+             -- Mixed receipts already expose these allocations on the payment row.
+             case when p.total_received_paise > 0 then '[]'::jsonb else coalesce((
                select jsonb_agg(jsonb_build_object(
                  'charge_id', a.charge_id, 'period_month', a.period_month, 'category_code', a.category_code,
                  'principal_paise', a.principal_paise, 'late_fee_paise', a.late_fee_paise
                ) order by a.period_month, a.charge_id)
                from public.payment_allocations a
                where a.institute_id = p.institute_id and a.payment_id = p.id
-             ), '[]'::jsonb)
+             ), '[]'::jsonb) end
       from public.payments p
       where p.institute_id = p_institute_id and p.student_id = p_student_id and p.credit_used_paise > 0
+      union all
+      select 'undo-cred-' || p.id, (p.reversed_at at time zone 'Asia/Kolkata')::date, 10, p.reversed_at,
+        'credit_applied_reversal', 'memo', 'Existing credit restored', p.receipt_no,
+        0::bigint, 0::bigint, -p.credit_used_paise, '[]'::jsonb
+      from public.payments p
+      where p.institute_id = p_institute_id and p.status = 'cancelled' and p.credit_used_paise > 0
       union all
       select 'ref-' || r.id, r.refunded_on, 8, r.created_at,
              'refund', r.refund_kind, case when v_redact then r.parent_label else r.parent_label || ': ' || r.reason end, r.refund_no,
@@ -648,13 +650,13 @@ begin
       where r.institute_id = p_institute_id and r.student_id = p_student_id
       union all
       select 'rev-' || p.id, (p.reversed_at at time zone 'Asia/Kolkata')::date, 9, p.reversed_at,
-             'reversal', p.reversal_reason_code, case when v_redact then coalesce(p.reversal_parent_label, 'Receipt cancelled') else coalesce(p.reversal_reason, 'Receipt cancelled') end, p.receipt_no,
+             'reversal', case when not v_redact then p.reversal_reason_code end, case when v_redact then coalesce(p.reversal_parent_label, 'Receipt cancelled') else coalesce(p.reversal_reason, 'Receipt cancelled') end, p.receipt_no,
              p.total_received_paise, 0::bigint, 0::bigint, '[]'::jsonb
       from public.payments p
       where p.institute_id = p_institute_id and p.student_id = p_student_id and p.status = 'cancelled' and p.total_received_paise > 0
     )
     select * from raw
-    where debit > 0 or credit > 0 or kind = 'credit_applied'
+    where dt <= p_to_date and (debit > 0 or credit > 0 or kind in ('credit_applied','credit_applied_reversal'))
     order by dt asc, rnk asc, ts asc, eid asc
   loop
     if v_ev.dt < p_from_date then
@@ -725,6 +727,7 @@ declare
   v_gross bigint := 0;
   v_refunds bigint := 0;
   v_reversals bigint := 0;
+  v_credit_refunds bigint;
   v_unalloc_credit bigint := 0;
   v_credit_used bigint := 0;
   v_rows jsonb := '[]'::jsonb;
@@ -754,9 +757,12 @@ begin
     coalesce(sum(total_received_paise) filter (where status = 'cancelled' and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date), 0)::bigint
   into v_gross, v_unalloc_credit, v_credit_used, v_reversals
   from public.payments
-  where institute_id = p_institute_id;
+  where institute_id = p_institute_id and (paid_on between p_from_date and p_to_date
+    or (status = 'cancelled' and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date));
 
-  select coalesce(sum(amount_paise), 0)::bigint into v_refunds
+  select coalesce(sum(amount_paise), 0)::bigint,
+    coalesce(sum(amount_paise) filter (where refund_kind = 'credit_refund'), 0)::bigint
+  into v_refunds, v_credit_refunds
   from public.payment_refunds
   where institute_id = p_institute_id and refunded_on between p_from_date and p_to_date;
 
@@ -849,7 +855,7 @@ begin
       'refunded_allocated_paise', x.rfprin,
       'allocated_total_paise', (x.prin + x.lf) - (x.rprin + x.rlf) - x.rfprin,
       'advance_discount_paise', x.adv_d - x.radv_d - x.rfadv_d
-    ) order by ((x.prin + x.lf) - (x.rprin + x.rlf) - x.rfprin) desc, x.class_name asc), '[]'::jsonb)
+    ) order by ((x.prin + x.lf) - (x.rprin + x.rlf) - x.rfprin) desc, x.class_name asc, x.class_id asc), '[]'::jsonb)
     into v_rows
     from (
       select
@@ -891,7 +897,7 @@ begin
       'refunded_allocated_paise', x.rfprin,
       'allocated_total_paise', (x.prin + x.lf) - (x.rprin + x.rlf) - x.rfprin,
       'advance_discount_paise', x.adv_d - x.radv_d - x.rfadv_d
-    ) order by ((x.prin + x.lf) - (x.rprin + x.rlf) - x.rfprin) desc, x.batch_name asc), '[]'::jsonb)
+    ) order by ((x.prin + x.lf) - (x.rprin + x.rlf) - x.rfprin) desc, x.batch_name asc, x.batch_id asc), '[]'::jsonb)
     into v_rows
     from (
       select
@@ -923,32 +929,34 @@ begin
       group by c.batch_id, c.class_id, cl.name, b.name
     ) x;
   elsif p_group_by = 'accountant' then
-    v_attribution := 'transaction_event: historical payments.collected_by and collector_name at receipt time';
+    -- Credit refunds have no source receipt. Attribute the outflow to the approving operator.
+    v_attribution := 'Receipts and cancellations by original collector, refunds by approving operator';
+    with events as (
+      select collected_by as actor, collector_name as label, paid_at as ts, id,
+        total_received_paise as gross, 0::bigint as rev, 0::bigint as rfd,
+        credit_used_paise as used, credit_added_paise as added, 1 as receipts, 0 as cancellations
+      from public.payments where institute_id = p_institute_id and paid_on between p_from_date and p_to_date
+      union all
+      select collected_by, collector_name, paid_at, id, 0, total_received_paise, 0,
+        -credit_used_paise, -credit_added_paise, 0, 1
+      from public.payments where institute_id = p_institute_id and status = 'cancelled'
+        and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date
+      union all
+      select approved_by, null, created_at, id, 0, 0, amount_paise, 0, 0, 0, 0
+      from public.payment_refunds where institute_id = p_institute_id and refunded_on between p_from_date and p_to_date
+    ), grouped as (
+      select actor, coalesce((array_agg(label order by ts desc, id desc) filter (where label is not null))[1],
+               'Refund approver') as label,
+        sum(gross) as gross, sum(rev) as rev, sum(rfd) as rfd, sum(gross - rev - rfd) as net,
+        sum(used) as used, sum(added) as added, sum(receipts) as receipts, sum(cancellations) as cancellations
+      from events group by actor
+    )
     select coalesce(jsonb_agg(jsonb_build_object(
-      'key', x.collected_by, 'label', x.collector_name,
-      'gross_collection_paise', x.gross, 'receipt_count', x.cnt,
-      'reversals_paise', x.rev, 'reversal_count', x.rcnt,
-      'net_collection_paise', x.gross - x.rev,
-      'credit_applied_paise', x.c_used, 'credit_added_paise', x.c_add
-    ) order by (x.gross - x.rev) desc, x.collector_name asc), '[]'::jsonb)
-    into v_rows
-    from (
-      select
-        collected_by, collector_name,
-        coalesce(sum(total_received_paise) filter (where paid_on between p_from_date and p_to_date), 0)::bigint as gross,
-        coalesce(count(*) filter (where paid_on between p_from_date and p_to_date), 0)::bigint as cnt,
-        coalesce(sum(total_received_paise) filter (where status = 'cancelled' and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date), 0)::bigint as rev,
-        coalesce(count(*) filter (where status = 'cancelled' and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date), 0)::bigint as rcnt,
-        (coalesce(sum(credit_used_paise) filter (where paid_on between p_from_date and p_to_date), 0)
-         - coalesce(sum(credit_used_paise) filter (where status = 'cancelled' and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date), 0))::bigint as c_used,
-        (coalesce(sum(credit_added_paise) filter (where paid_on between p_from_date and p_to_date), 0)
-         - coalesce(sum(credit_added_paise) filter (where status = 'cancelled' and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date), 0))::bigint as c_add
-      from public.payments
-      where institute_id = p_institute_id
-        and (paid_on between p_from_date and p_to_date
-             or (status = 'cancelled' and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date))
-      group by collected_by, collector_name
-    ) x;
+      'key', actor, 'label', label, 'gross_collection_paise', gross, 'receipt_count', receipts,
+      'reversals_paise', rev, 'reversal_count', cancellations, 'refunds_paise', rfd,
+      'net_collection_paise', net, 'credit_applied_paise', used, 'credit_added_paise', added
+    ) order by net desc, label, actor), '[]'::jsonb) into v_rows from grouped;
+
   elsif p_group_by = 'method' then
     v_attribution := 'transaction_event: payment_splits by paid_on, reversals by reversed_at (IST), refunds by refunded_on';
     select coalesce(jsonb_agg(jsonb_build_object(
@@ -999,6 +1007,7 @@ begin
     'gross_collection_paise', v_gross,
     'unallocated_credit_added_paise', v_unalloc_credit,
     'credit_used_offset_paise', v_credit_used,
+    'credit_refunds_paise', v_credit_refunds,
     'refunds_paise', v_refunds,
     'reversals_paise', v_reversals,
     'net_collection_paise', v_gross - v_reversals - v_refunds,
@@ -1060,7 +1069,7 @@ begin
       'key', class_id, 'label', class_name,
       'overdue_paise', ov, 'current_due_paise', cur, 'current_outstanding_paise', ov + cur,
       'upcoming_excluded_paise', upc, 'student_count', sc
-    ) order by (ov + cur) desc, class_name asc), '[]'::jsonb)
+    ) order by (ov + cur) desc, class_name asc, class_id asc), '[]'::jsonb)
     into v_rows
     from (
       select class_id, class_name,
@@ -1083,7 +1092,7 @@ begin
       'key', batch_id, 'label', class_name || ' — ' || batch_name,
       'overdue_paise', ov, 'current_due_paise', cur, 'current_outstanding_paise', ov + cur,
       'upcoming_excluded_paise', upc, 'student_count', sc
-    ) order by (ov + cur) desc, batch_name asc), '[]'::jsonb)
+    ) order by (ov + cur) desc, batch_name asc, batch_id asc), '[]'::jsonb)
     into v_rows
     from (
       select batch_id, class_name, batch_name,
@@ -1154,10 +1163,17 @@ create function public.get_concessions_report(
   p_institute_id uuid,
   p_from_date date default null,
   p_to_date date default null,
-  p_as_of_date date default null
+  p_as_of_date date default null,
+  p_limit integer default 50,
+  p_after jsonb default null
 ) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 declare
+  v_next jsonb;
+  v_cursor_at timestamptz := (p_after->>'at')::timestamptz;
+  v_cursor_id uuid := (p_after->>'id')::uuid;
+  v_cursor_kind text := p_after->>'kind';
+  v_lim integer := greatest(1, least(coalesce(p_limit, 50), 100));
   v_d_from date := coalesce(p_from_date, date '2000-01-01');
   v_d_to date := coalesce(p_to_date, date '2199-12-31');
   v_is_admin boolean;
@@ -1173,6 +1189,10 @@ begin
   end if;
   if v_d_to < v_d_from then
     raise exception 'Invalid date range' using errcode = '22023';
+  end if;
+  if p_after is not null and (v_cursor_at is null or v_cursor_id is null or
+      v_cursor_kind is null or v_cursor_kind not in ('first','second')) then
+    raise exception 'Invalid detail cursor' using errcode='22023';
   end if;
   v_is_admin := fee_private.member(p_institute_id, true);
 
@@ -1198,38 +1218,50 @@ begin
     ), 0::bigint)
   ) into v_adv_disc;
 
-  select
-    coalesce(sum(amount_paise), 0)::bigint,
-    coalesce(jsonb_agg(jsonb_build_object(
-      'id', w.id, 'charge_id', w.charge_id, 'student_id', w.student_id, 'student_name', s.name,
+  select coalesce(sum(amount_paise),0) into v_waiv_p from public.fee_waivers
+  where institute_id=p_institute_id and (created_at at time zone 'Asia/Kolkata')::date between v_d_from and v_d_to;
+  select coalesce(sum(amount_paise),0) into v_waiv_lf from public.late_fee_waivers
+  where institute_id=p_institute_id and (created_at at time zone 'Asia/Kolkata')::date between v_d_from and v_d_to;
+
+  -- Share one bounded cursor across the two detail arrays. Totals always cover the full range.
+  with details as (
+    select w.created_at as ts, w.id, 'first' as kind,
+      jsonb_build_object(
+        'id', w.id, 'charge_id', w.charge_id, 'student_id', w.student_id, 'student_name', s.name,
       'period_month', w.period_month, 'kind', w.kind, 'amount_paise', w.amount_paise,
       'parent_label', w.parent_label,
       'reason_code', case when v_is_admin then w.reason_code else null end,
       'internal_reason_note', case when v_is_admin then w.internal_reason_note else null end,
       'created_at', w.created_at
-    ) order by w.created_at desc, w.id desc), '[]'::jsonb)
-  into v_waiv_p, v_waivers
-  from public.fee_waivers w
-  join public.students s on s.institute_id = w.institute_id and s.id = w.student_id
-  where w.institute_id = p_institute_id
-    and (w.created_at at time zone 'Asia/Kolkata')::date between v_d_from and v_d_to;
-
-  select
-    coalesce(sum(lw.amount_paise), 0)::bigint,
-    coalesce(jsonb_agg(jsonb_build_object(
-      'id', lw.id, 'charge_id', lw.charge_id, 'student_id', lw.student_id, 'student_name', s.name,
+      ) as item
+    from public.fee_waivers w
+    join public.students s on s.institute_id=w.institute_id and s.id=w.student_id
+    where w.institute_id=p_institute_id and (w.created_at at time zone 'Asia/Kolkata')::date between v_d_from and v_d_to
+    union all
+    select lw.created_at as ts, lw.id, 'second' as kind,
+      jsonb_build_object(
+        'id', lw.id, 'charge_id', lw.charge_id, 'student_id', lw.student_id, 'student_name', s.name,
       'assessed_late_paise', lw.assessed_late_paise, 'amount_paise', lw.amount_paise,
       'parent_label', lw.parent_label,
       'internal_reason_note', case when v_is_admin then lw.internal_reason_note else null end,
       'created_at', lw.created_at
-    ) order by lw.created_at desc, lw.id desc), '[]'::jsonb)
-  into v_waiv_lf, v_late_waivers
-  from public.late_fee_waivers lw
-  join public.students s on s.institute_id = lw.institute_id and s.id = lw.student_id
-  where lw.institute_id = p_institute_id
-    and (lw.created_at at time zone 'Asia/Kolkata')::date between v_d_from and v_d_to;
+      ) as item
+    from public.late_fee_waivers lw
+    join public.students s on s.institute_id=lw.institute_id and s.id=lw.student_id
+    where lw.institute_id=p_institute_id and (lw.created_at at time zone 'Asia/Kolkata')::date between v_d_from and v_d_to
+  ), page as (
+    select *, row_number() over (order by ts desc, id desc, kind desc) as rn from details
+    where p_after is null or (ts,id,kind) < (v_cursor_at,v_cursor_id,v_cursor_kind)
+    order by ts desc, id desc, kind desc limit v_lim+1
+  )
+  select coalesce(jsonb_agg(item order by rn) filter(where kind='first' and rn<=v_lim),'[]'),
+         coalesce(jsonb_agg(item order by rn) filter(where kind='second' and rn<=v_lim),'[]'),
+         case when count(*)>v_lim then
+           (select jsonb_build_object('at',ts,'id',id,'kind',kind) from page where rn=v_lim) end
+  into v_waivers, v_late_waivers, v_next from page;
 
   return jsonb_build_object(
+    'next_cursor', v_next, 'has_more', v_next is not null,
     'from_date', v_d_from,
     'to_date', v_d_to,
     'redacted', not v_is_admin,
@@ -1251,10 +1283,15 @@ create function public.get_refunds_reversals_report(
   p_institute_id uuid,
   p_from_date date,
   p_to_date date,
-  p_limit integer default 50
+  p_limit integer default 50,
+  p_after jsonb default null
 ) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 declare
+  v_next jsonb;
+  v_cursor_at timestamptz := (p_after->>'at')::timestamptz;
+  v_cursor_id uuid := (p_after->>'id')::uuid;
+  v_cursor_kind text := p_after->>'kind';
   v_lim integer := greatest(1, least(coalesce(p_limit, 50), 100));
   v_is_admin boolean;
   v_cr_ref bigint := 0;
@@ -1270,6 +1307,10 @@ begin
   if p_from_date is null or p_to_date is null or p_to_date < p_from_date then
     raise exception 'Invalid date range' using errcode = '22023';
   end if;
+  if p_after is not null and (v_cursor_at is null or v_cursor_id is null or
+      v_cursor_kind is null or v_cursor_kind not in ('first','second')) then
+    raise exception 'Invalid detail cursor' using errcode='22023';
+  end if;
   v_is_admin := fee_private.member(p_institute_id, true);
 
   select
@@ -1280,47 +1321,53 @@ begin
   from public.payment_refunds
   where institute_id = p_institute_id and refunded_on between p_from_date and p_to_date;
 
-  select coalesce(jsonb_agg(jsonb_build_object(
-    'id', r.id, 'refund_no', r.refund_no, 'refund_kind', r.refund_kind,
-    'student_id', r.student_id, 'student_name', s.name, 'student_code', s.student_id,
-    'refunded_on', r.refunded_on, 'amount_paise', r.amount_paise,
-    'advance_discount_clawback_paise', r.advance_discount_clawback_paise,
-    'method', r.method, 'reference', r.reference, 'parent_label', r.parent_label,
-    'reason', case when v_is_admin then r.reason else null end,
-    'created_at', r.created_at
-  ) order by r.created_at desc, r.id desc), '[]'::jsonb)
-  into v_refunds
-  from (
-    select * from public.payment_refunds
-    where institute_id = p_institute_id and refunded_on between p_from_date and p_to_date
-    order by created_at desc, id desc limit v_lim
-  ) r
-  join public.students s on s.institute_id = r.institute_id and s.id = r.student_id;
-
   select coalesce(sum(total_received_paise), 0)::bigint into v_rev_total
   from public.payments
   where institute_id = p_institute_id and status = 'cancelled'
     and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date;
 
-  select coalesce(jsonb_agg(jsonb_build_object(
-    'id', p.id, 'receipt_no', p.receipt_no,
+  -- Share one bounded cursor across the two detail arrays. Totals always cover the full range.
+  with details as (
+    select r.created_at as ts, r.id, 'first' as kind,
+      jsonb_build_object(
+        'id', r.id, 'refund_no', r.refund_no, 'refund_kind', r.refund_kind,
+    'student_id', r.student_id, 'student_name', s.name, 'student_code', s.student_id,
+    'refunded_on', r.refunded_on, 'amount_paise', r.amount_paise,
+    'advance_discount_clawback_paise', r.advance_discount_clawback_paise,
+    'method', r.method, 'reference', case when v_is_admin then r.reference end, 'parent_label', r.parent_label,
+    'reason', case when v_is_admin then r.reason else null end,
+    'created_at', r.created_at
+      ) as item
+    from public.payment_refunds r
+    join public.students s on s.institute_id=r.institute_id and s.id=r.student_id
+    where r.institute_id=p_institute_id and r.refunded_on between p_from_date and p_to_date
+    union all
+    select p.reversed_at as ts, p.id, 'second' as kind,
+      jsonb_build_object(
+        'id', p.id, 'receipt_no', p.receipt_no,
     'student_id', p.student_id, 'student_name', s.name, 'student_code', s.student_id,
     'paid_on', p.paid_on, 'reversed_at', p.reversed_at,
     'original_amount_paise', p.total_received_paise, 'effective_received_paise', 0,
-    'reversal_reason_code', p.reversal_reason_code,
+    'reversal_reason_code', case when v_is_admin then p.reversal_reason_code end,
     'reversal_parent_label', p.reversal_parent_label,
     'reversal_reason', case when v_is_admin then p.reversal_reason else null end
-  ) order by p.reversed_at desc, p.id desc), '[]'::jsonb)
-  into v_reversals
-  from (
-    select * from public.payments
-    where institute_id = p_institute_id and status = 'cancelled'
-      and (reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date
-    order by reversed_at desc, id desc limit v_lim
-  ) p
-  join public.students s on s.institute_id = p.institute_id and s.id = p.student_id;
+      ) as item
+    from public.payments p
+    join public.students s on s.institute_id=p.institute_id and s.id=p.student_id
+    where p.institute_id=p_institute_id and p.status='cancelled' and (p.reversed_at at time zone 'Asia/Kolkata')::date between p_from_date and p_to_date
+  ), page as (
+    select *, row_number() over (order by ts desc, id desc, kind desc) as rn from details
+    where p_after is null or (ts,id,kind) < (v_cursor_at,v_cursor_id,v_cursor_kind)
+    order by ts desc, id desc, kind desc limit v_lim+1
+  )
+  select coalesce(jsonb_agg(item order by rn) filter(where kind='first' and rn<=v_lim),'[]'),
+         coalesce(jsonb_agg(item order by rn) filter(where kind='second' and rn<=v_lim),'[]'),
+         case when count(*)>v_lim then
+           (select jsonb_build_object('at',ts,'id',id,'kind',kind) from page where rn=v_lim) end
+  into v_refunds, v_reversals, v_next from page;
 
   return jsonb_build_object(
+    'next_cursor', v_next, 'has_more', v_next is not null,
     'from_date', p_from_date,
     'to_date', p_to_date,
     'redacted', not v_is_admin,
@@ -1483,14 +1530,15 @@ begin
          select
            e.*,
            greatest(0::bigint, e.overdue_paise + e.cur_due_paise - e.credit_paise) as payable_now_paise,
-           nullif(btrim(coalesce(case when e.whatsapp_same then e.mobile else e.whatsapp_mobile end, '')), '') as wa_contact
+           fee_private.normalize_phone(case when e.whatsapp_same then e.mobile else e.whatsapp_mobile end) as wa_contact
          from eligible e
          where greatest(0::bigint, e.overdue_paise + e.cur_due_paise - e.credit_paise) > 0
            and (not coalesce(p_overdue_only, false) or e.overdue_paise > 0)
        ),
        paged as (
          select * from filtered
-         where p_after_student_id is null or student_id > p_after_student_id
+         where wa_contact ~ '^[6-9][0-9]{9}$'
+           and (p_after_student_id is null or student_id > p_after_student_id)
          order by student_id asc
          limit v_lim + 1
        ),
@@ -1514,6 +1562,7 @@ begin
         'pending_periods', t.periods,
         'overdue_paise', t.overdue_paise,
         'current_due_paise', t.cur_due_paise,
+        'current_outstanding_paise', t.overdue_paise + t.cur_due_paise,
         'credit_balance_paise', t.credit_paise,
         'payable_now_paise', t.payable_now_paise,
         'upcoming_excluded_paise', t.upcoming_paise
@@ -1540,8 +1589,8 @@ revoke all on function public.get_pending_fees_directory(uuid, date, uuid, uuid,
 revoke all on function public.get_student_statement_report(uuid, uuid, date, date, boolean, date) from public, anon, authenticated, service_role;
 revoke all on function public.get_collection_report(uuid, date, date, text) from public, anon, authenticated, service_role;
 revoke all on function public.get_outstanding_overdue_report(uuid, date, text, text) from public, anon, authenticated, service_role;
-revoke all on function public.get_concessions_report(uuid, date, date, date) from public, anon, authenticated, service_role;
-revoke all on function public.get_refunds_reversals_report(uuid, date, date, integer) from public, anon, authenticated, service_role;
+revoke all on function public.get_concessions_report(uuid, date, date, date, integer, jsonb) from public, anon, authenticated, service_role;
+revoke all on function public.get_refunds_reversals_report(uuid, date, date, integer, jsonb) from public, anon, authenticated, service_role;
 revoke all on function public.get_advance_credit_report(uuid, date, integer, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.get_pending_reminders_batch(uuid, date, uuid, uuid, text, boolean, uuid, integer) from public, anon, authenticated, service_role;
 
@@ -1550,7 +1599,7 @@ grant execute on function public.get_pending_fees_directory(uuid, date, uuid, uu
 grant execute on function public.get_student_statement_report(uuid, uuid, date, date, boolean, date) to authenticated;
 grant execute on function public.get_collection_report(uuid, date, date, text) to authenticated;
 grant execute on function public.get_outstanding_overdue_report(uuid, date, text, text) to authenticated;
-grant execute on function public.get_concessions_report(uuid, date, date, date) to authenticated;
-grant execute on function public.get_refunds_reversals_report(uuid, date, date, integer) to authenticated;
+grant execute on function public.get_concessions_report(uuid, date, date, date, integer, jsonb) to authenticated;
+grant execute on function public.get_refunds_reversals_report(uuid, date, date, integer, jsonb) to authenticated;
 grant execute on function public.get_advance_credit_report(uuid, date, integer, uuid) to authenticated;
 grant execute on function public.get_pending_reminders_batch(uuid, date, uuid, uuid, text, boolean, uuid, integer) to authenticated;
