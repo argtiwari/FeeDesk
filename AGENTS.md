@@ -6,7 +6,7 @@ We are building MyFeeDesk, a professional multi-tenant
 Student Fee Management SaaS for Indian schools, coaching
 centers, sports academies and training institutes.
 
-I am a solo developer using AI-assisted development.
+Anurag is the founder and final decision maker. Antigravity implements approved changes. Codex independently reviews diffs, financial correctness and CI. The human backend collaborator (6+ years of experience) advises on schema design, transactions and migration ordering. Fetch current heads, coordinate file ownership and preserve every contributor's local and remote work. Use isolated worktrees for integration checks.
 The application must remain simple, reliable, maintainable
 and affordable.
 
@@ -28,7 +28,7 @@ and affordable.
 - Accurate financial calculations.
 - Prevent duplicate financial transactions.
 - Free-tier friendly infrastructure.
-- Easy maintenance by a solo developer.
+- Easy maintenance by a small team.
 - Avoid unnecessary engineering complexity.
 
 ## TECHNOLOGY STACK
@@ -218,6 +218,15 @@ Use clean feature branches and pull requests.
 
 Do not merge into main without my approval.
 Do not deploy to production without my approval.
+
+## DOCUMENTATION MAINTENANCE
+
+After every completed phase, merge, or architecture/policy change:
+
+- Update `PROJECT_STATUS.md` and `CHANGELOG.md` with verified commits, PR status and remaining pending tasks.
+- Update affected handover docs under `docs/` (`AI_HANDOVER.md`, `ARCHITECTURE.md`, `DEVELOPMENT_ROADMAP.md`, `FEATURE_STATUS.md`, `SECURITY_AND_PERMISSIONS.md`, `BACKUP_AND_RECOVERY.md`, `DEPLOYMENT_GUIDE.md`, `BUSINESS_RULES.md`, `DEVELOPER_ONBOARDING.md` and relevant RPC contracts).
+- Clearly distinguish verified repo/CI facts, owner-reported hosted checks and planned features.
+- Keep documentation free of credentials, tokens and real personal/student data.
 
 ## Completion report
 

@@ -9,14 +9,14 @@
 
 - Integrated the audited payment ledger at `96db9ef`. The [nine read-only reports](docs/financial-reports-rpc.md) reconcile event gross, reversals and refunds. Operator totals include refunds, mixed credit allocations appear once, and reversal codes stay private.
 - Added detail cursors, scoped reminder contacts, real receipt upgrade fixtures, raw reconciliation checks and scale tests. The disposable concurrency harness observes the competing backend and retains the time-sensitive expiry test.
-- Draft only. Hosted staging, restore evidence and production rollout remain pending.
+- Hosted staging, restore evidence and production rollout remain pending.
 
-## Payment ledger (Phase 06B.2 draft)
+## Payment ledger (Phase 06B.2)
 
 - Added immutable receipt snapshots and transactional collection, credit, reversal and refund RPCs. Restricted private notes and revalidated authorization after lock waits.
 - Corrected advance discount rounding and source-specific clawbacks. Added period reconciliation and tests for late rollback, competing accountants and financial-year transitions.
 
-## Financial database & fee generation engine (Phase 06B.1 draft)
+## Financial database & fee generation engine (Phase 06B.1 — merged PR #18)
 
 - Added `20261229000700_fee_generation_foundation.sql` covering fee categories, billing settings, versioned late-fee policies, effective-dated rules (`student → batch → class`), concessions/scholarships, append-only waivers, permanent fee charges, financial idempotency, and non-PII audit logs.
 - Added set-based preview/execute monthly tuition generation with stale-preview rejection (`40001`), mid-month transfer history resolution, explicit zero vs missing fee handling, pro-rata/leap-year/free-last-N-days rules, and concurrency/upgrade/large-scale (>1,000 students) PostgreSQL tests.
@@ -37,11 +37,11 @@
 - Reconciled payment allocations, advance discounts, credit, refunds, late fees and reversals. Added mobile navigation, duplicate warning, receipt and statement checks.
 - Preserved assessed late fees on payment and added reasoned Admin waivers. Overdue totals include only the unpaid portion. Parent statements omit staff reasons.
 
-## Classes and batches database (draft)
+## Classes and batches database (Phase 05B.1 — merged PR #13)
 
 - Added tenant-scoped hierarchy RPCs, protected enrollment and legacy backfill checks. Updated the staging verifier for RPC-only hierarchy management and added PostgreSQL 17 coverage.
 
-## Student lifecycle database (draft)
+## Student lifecycle database (Phase 04B.1 — merged PR #15)
 
 - Added versioned admissions and transitions, explicit profile clearing, admin history and bounded directory queries. Added actor-scoped retries, usage counts and upgrade and concurrency tests.
 
