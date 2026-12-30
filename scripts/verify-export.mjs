@@ -25,7 +25,12 @@ assert(
 const sitemap = read("sitemap.xml").toString();
 assert(sitemap.includes("<loc>" + url + "</loc>"));
 assert.doesNotMatch(sitemap, /\/demo\//);
-assert.doesNotMatch(sitemap, /\/(login|app|register)\//);
+assert.doesNotMatch(
+  sitemap,
+  /\/(login|app|register|forgot-password|reset-password)\//,
+);
+for (const path of ["reset-password", "forgot-password"])
+  assert.match(read(path + "/index.html").toString(), /noindex/);
 assert.match(read("register/index.html").toString(), /noindex/);
 const shell = read("app/index.html").toString();
 assert.match(shell, /Checking access/);

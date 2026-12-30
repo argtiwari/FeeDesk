@@ -19,6 +19,7 @@ migration_06b2=migrations/20261230000800_payment_ledger.sql
 migration_06b3=migrations/20261231000900_financial_reports.sql
 sql -1 -f tests/bootstrap.sql
 for file in migrations/*.sql; do
+  if [[ $file == migrations/20261224000400_account_settings.sql ]]; then source tests/upgrade_settings.sh; fi
   if [[ $file == "$migration" ]]; then source tests/upgrade.sh; fi
   if [[ $file == "$migration_04b1" ]]; then source tests/upgrade_04b1.sh; fi
   if [[ $file == "$migration_06b1" ]]; then source tests/upgrade_06b1.sh; fi
@@ -201,7 +202,7 @@ race approval "" \
    from institute_applications a join institute_memberships m using(institute_id,user_id)
    join institute_subscriptions s using(institute_id) join subscription_plans p on p.code=s.plan_code
    join audit_logs l using(institute_id) where l.operation='APPROVE' and m.role='admin'
-   and m.status='active' and s.plan_code='free' and p.student_limit=49 and a.approved_at is not null"
+   and m.status='active' and s.plan_code='free' and p.student_limit=49 and a.approved_at is not null and exists(select from profiles where id=a.user_id and mobile='9876543210') and exists(select from institutes where id=a.institute_id and city='Jamui')"
 
 # Phase 06B.1 concurrency checks: generation, idempotency, rule edit, deactivation, waiver cap.
 f1='f1111111-1111-1111-1111-111111111111'

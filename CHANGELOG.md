@@ -1,5 +1,10 @@
 # Changelog
 
+## Combined staging readiness
+
+- Reconciled account settings with the connected Classes and Students workspace and retained both database access suites. Added settings upgrade and rollback coverage.
+- Added read-only ledger checks and bounded CLI workdirs. Replaced the staging direct-write workflow with RPC checks, private logo tests and guarded membership retirement that preserves enrollment history.
+
 ## Phase 06B.3 — Reporting audit
 
 - Integrated the audited payment ledger at `96db9ef`. The [nine read-only reports](docs/financial-reports-rpc.md) reconcile event gross, reversals and refunds. Operator totals include refunds, mixed credit allocations appear once, and reversal codes stay private.
@@ -47,6 +52,12 @@
 ## Student management preview
 
 - Added development-only admissions, directory, CSV and print previews. Reject ambiguous CSV batch assignments.
+
+## Phase 03C — Account security and settings (unreleased)
+
+- Support the default Supabase recovery email with PKCE across tabs and retain optional token hash recovery.
+- Added recovery, reauthenticated password changes, global sign-out and personal settings.
+- Added admin institute details, private logos and authorized subscription usage. Signature images remain deferred.
 
 ## Phase 03B — Institute onboarding
 
