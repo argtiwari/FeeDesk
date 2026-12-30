@@ -7,7 +7,8 @@ export TZ=Asia/Kolkata PGTZ=Asia/Kolkata
 export PGHOST="$dir" PGUSER=postgres PGDATABASE=postgres PGPORT=5432
 unset PGHOSTADDR PGSERVICE PGOPTIONS
 initdb -D "$dir/data" -U postgres -A trust --no-locale -E UTF8 >/dev/null
-pg_ctl -D "$dir/data" -l "$dir/server.log" -o "-k $dir -h ''" -w start
+# Avoid LLVM compilation of one-off fixture plans in the disposable cluster only.
+pg_ctl -D "$dir/data" -l "$dir/server.log" -o "-k $dir -h '' -c jit=off" -w start
 trap 'pg_ctl -D "$dir/data" -m immediate -w stop; rm -rf -- "$dir"' EXIT
 sql() { psql -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 echo "PostgreSQL: $(sql -c 'select version()')"
@@ -15,6 +16,7 @@ migration=migrations/20261226000500_classes_batches_foundation.sql
 migration_04b1=migrations/20261228000600_student_lifecycle.sql
 migration_06b1=migrations/20261229000700_fee_generation_foundation.sql
 migration_06b2=migrations/20261230000800_payment_ledger.sql
+migration_06b3=migrations/20261231000900_financial_reports.sql
 sql -1 -f tests/bootstrap.sql
 for file in migrations/*.sql; do
   if [[ $file == migrations/20261224000400_account_settings.sql ]]; then source tests/upgrade_settings.sh; fi
@@ -22,31 +24,36 @@ for file in migrations/*.sql; do
   if [[ $file == "$migration_04b1" ]]; then source tests/upgrade_04b1.sh; fi
   if [[ $file == "$migration_06b1" ]]; then source tests/upgrade_06b1.sh; fi
   if [[ $file == "$migration_06b2" ]]; then source tests/upgrade_06b2.sh; fi
+  if [[ $file == "$migration_06b3" ]]; then source tests/upgrade_06b3.sh; fi
   sql -1 -f "$file"
 done
-for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql tests/fees.sql tests/payments.sql; do
+for file in tests/access.sql tests/classes.sql tests/defense.sql tests/students.sql tests/fees.sql tests/payments.sql tests/reports.sql; do
   sql -1 -f "$file" >/dev/null
 done
 
 # Verify the competing backend blocks while the first transaction is open.
 race_pair() {
   local label=$1 stmt1=$2 stmt2=$3 expect_err=$4 check=$5
-  sql -c "begin; $stmt1 select pg_sleep(3); commit;" >"$dir/first" &
-  local first=$!
-  for i in {1..100}; do
-    if [[ $(sql -c "select count(*) from pg_stat_activity where wait_event='PgSleep'") == 1 ]]; then break; fi
-    sleep .02
-  done
-  sql -c "$stmt2" >"$dir/second_result" 2>"$dir/second" &
+  # Keep the first transaction open until the second actually queues behind it.
+  # Use psql's own backend PID instead of a cluster-wide sleep observation.
+  coproc holder { sql; }
+  local first=$holder_PID input=${holder[1]} backend
+  printf 'begin;\n\\o /dev/null\n%s\n\\o\nselect pg_backend_pid();\n' "$stmt1" >&"$input"
+  read -r -t 60 backend <&"${holder[0]}"
+  [[ $backend =~ ^[0-9]+$ ]]
+  PGAPPNAME=fee_contender sql -c "$stmt2" >"$dir/second_result" 2>"$dir/second" &
   local second=$!
   local blocked=no
   for i in {1..100}; do
-    if [[ $(sql -c 'select count(*) from pg_stat_activity where cardinality(pg_blocking_pids(pid))>0') == 1 ]]; then
+    if [[ $(sql -c "select count(*) from pg_stat_activity where application_name='fee_contender' and $backend = any(pg_blocking_pids(pid))") == 1 ]]; then
       blocked=yes
       break
     fi
     sleep .02
   done
+  # This case must remain blocked beyond the two-second term.
+  if [[ $label == expiry_during_payment ]]; then sleep 3; fi
+  printf 'commit;\n\\q\n' >&"$input"
   wait "$first"
   if [[ -z $expect_err ]]; then
     wait "$second"

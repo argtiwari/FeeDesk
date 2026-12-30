@@ -5,6 +5,12 @@
 - Reconciled account settings with the connected Classes and Students workspace and retained both database access suites. Added settings upgrade and rollback coverage.
 - Added read-only ledger checks and bounded CLI workdirs. Replaced the staging direct-write workflow with RPC checks, private logo tests and guarded membership retirement that preserves enrollment history.
 
+## Phase 06B.3 — Reporting audit
+
+- Integrated the audited payment ledger at `96db9ef`. The [nine read-only reports](docs/financial-reports-rpc.md) reconcile event gross, reversals and refunds. Operator totals include refunds, mixed credit allocations appear once, and reversal codes stay private.
+- Added detail cursors, scoped reminder contacts, real receipt upgrade fixtures, raw reconciliation checks and scale tests. The disposable concurrency harness observes the competing backend and retains the time-sensitive expiry test.
+- Draft only. Hosted staging, restore evidence and production rollout remain pending.
+
 ## Payment ledger (Phase 06B.2 draft)
 
 - Added immutable receipt snapshots and transactional collection, credit, reversal and refund RPCs. Restricted private notes and revalidated authorization after lock waits.
