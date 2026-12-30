@@ -1,12 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RequestKeyManager,
   createRequestKey,
   fetchFeeConfiguration,
   fetchFeesFoundation,
   fetchPlanUsage,
-  feesEnabled,
   isValidRequestKey,
   mapFeeDbError,
   validateFeeConfiguration,
@@ -101,8 +100,24 @@ function makeClient(
 }
 
 describe("fees-api (Phase 06C.1A read-only foundation)", () => {
-  it("defaults NEXT_PUBLIC_FEES_ENABLED to false when unset", () => {
-    expect(feesEnabled).toBe(false);
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("enables feesEnabled strictly when NEXT_PUBLIC_FEES_ENABLED is 'true'", async () => {
+    for (const [val, expected] of [
+      ["", false],
+      ["false", false],
+      ["TRUE", false],
+      ["1", false],
+      ["true", true],
+    ] as const) {
+      vi.stubEnv("NEXT_PUBLIC_FEES_ENABLED", val);
+      vi.resetModules();
+      const mod = await import("./fees-api");
+      expect(mod.feesEnabled).toBe(expected);
+    }
   });
 
   it("normalizes database and PostgREST errors safely", () => {
