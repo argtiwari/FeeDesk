@@ -16,7 +16,7 @@
 --   - Zero direct INSERT/UPDATE/DELETE for authenticated/anon/service_role on payment tables.
 --   - Subscription limits unchanged: Free 49, Starter 250, Growth 750.
 --   - Lock order (deadlock-free, consistent with 05B.1 / 04B.1 / 06B.1):
---       1. fee_private.lock_tenant_write (institute_subscriptions FOR UPDATE + membership check)
+--       1. fee_private.lock_student_write (institute_subscriptions FOR UPDATE + membership check)
 --       2. public.students FOR UPDATE
 --       3. public.institute_billing_settings FOR SHARE
 --       4. public.fee_charges FOR UPDATE (ordered by id ASC)
@@ -300,7 +300,10 @@ create table public.student_credit_ledger (
   signed_delta_paise bigint not null check (signed_delta_paise <> 0),
   source_payment_id uuid,
   source_refund_id uuid,
-  origin_credit_entry_id bigint references public.student_credit_ledger (id),
+  origin_credit_entry_id bigint,
+  unique (institute_id, student_id, id),
+  foreign key (institute_id, student_id, origin_credit_entry_id)
+    references public.student_credit_ledger (institute_id, student_id, id),
   occurred_on date not null check (isfinite(occurred_on)),
   occurred_at timestamptz not null default clock_timestamp(),
   actor_id uuid not null,
@@ -338,7 +341,7 @@ create table public.payment_refunds (
   foreign key (institute_id, source_payment_id) references public.payments (institute_id, id),
   foreign key (institute_id, source_charge_id) references public.fee_charges (institute_id, id),
   check (
-    (refund_kind = 'credit_refund' and source_charge_id is null)
+    (refund_kind = 'credit_refund' and source_payment_id is null and source_charge_id is null)
     or (refund_kind = 'advance_payment_refund' and source_payment_id is not null and source_charge_id is not null)
   )
 );
@@ -416,7 +419,11 @@ begin
      or new.collected_by is distinct from old.collected_by
      or new.collector_name is distinct from old.collector_name
      or new.replaces_payment_id is distinct from old.replaces_payment_id
-     or (old.status = 'cancelled' and new.status <> 'cancelled')
+     or new.created_at is distinct from old.created_at
+     or (old.status = 'cancelled' and
+         (new.status, new.reversed_at, new.reversed_by, new.reversal_reason_code, new.reversal_reason, new.reversal_parent_label)
+         is distinct from
+         (old.status, old.reversed_at, old.reversed_by, old.reversal_reason_code, old.reversal_reason, old.reversal_parent_label))
      or (old.replaced_by_payment_id is not null and new.replaced_by_payment_id is distinct from old.replaced_by_payment_id) then
     raise exception 'Historical payment facts are immutable' using errcode = '23514';
   end if;
@@ -463,7 +470,14 @@ end $$;
 revoke all on sequence public.student_credit_ledger_id_seq from public, anon, authenticated, service_role;
 
 -- Read grants: active members (Admin & Accountant) read authorized records via RLS; expired terms stay read-only.
-grant select on public.institute_receipt_profiles, public.payments, public.payment_splits,
+-- Keep internal notes out of direct member reads. Admin cancellation details
+-- remain available via get_receipt_snapshot.
+grant select (institute_id, id, receipt_no, financial_year, student_id, paid_on, paid_at,
+  total_received_paise, credit_used_paise, credit_added_paise, advance_discount_paise,
+  advance_discount_policy_snapshot, allocation_mode, collected_by, collector_name, status,
+  replaces_payment_id, replaced_by_payment_id, reversal_parent_label, reversed_by, reversed_at,
+  version, created_at, updated_at) on public.payments to authenticated;
+grant select on public.institute_receipt_profiles, public.payment_splits,
   public.payment_allocations, public.receipt_snapshots, public.student_credit_ledger,
   public.payment_refunds, public.payment_refund_items, public.payment_correction_requests to authenticated;
 
@@ -473,9 +487,9 @@ create policy read_member on public.payment_splits for select to authenticated u
 create policy read_member on public.payment_allocations for select to authenticated using (fee_private.member(institute_id));
 create policy read_member on public.receipt_snapshots for select to authenticated using (fee_private.member(institute_id));
 create policy read_member on public.student_credit_ledger for select to authenticated using (fee_private.member(institute_id));
-create policy read_member on public.payment_refunds for select to authenticated using (fee_private.member(institute_id));
+create policy read_admin on public.payment_refunds for select to authenticated using (fee_private.member(institute_id, true));
 create policy read_member on public.payment_refund_items for select to authenticated using (fee_private.member(institute_id));
-create policy read_member on public.payment_correction_requests for select to authenticated using (fee_private.member(institute_id));
+create policy read_admin on public.payment_correction_requests for select to authenticated using (fee_private.member(institute_id, true));
 
 -- ---------------------------------------------------------------------------
 -- 6. Internal financial calculation & chronology helpers
@@ -506,7 +520,7 @@ begin
     where l.institute_id = p_institute_id
       and l.student_id = p_student_id
       and not (l.source_payment_id is not distinct from p_payment_id and l.movement_type = 'created')
-    order by l.occurred_at asc, l.id asc
+    order by l.id asc
   loop
     v_running := v_running + v_row.signed_delta_paise;
     if v_running < 0 and (-v_running) > v_shortfall then
@@ -877,6 +891,9 @@ begin
       );
       v_lf_bal := greatest(0::bigint, v_lf_gross - v_chg.late_fee_waived_paise - v_chg.paid_late_paise);
       v_tot_bal := v_p_bal + v_lf_bal;
+      if p_include_future is false and v_chg.period_month > v_cur_ym then
+        raise exception 'Future allocations excluded' using errcode = '22023';
+      end if;
       if v_man_amt > v_tot_bal then
         raise exception 'Allocated amount exceeds charge balance (% paise)', v_tot_bal using errcode = '23514';
       end if;
@@ -949,7 +966,7 @@ begin
     v_eff_disc := case when v_adv_qualifies then coalesce((v_adv_map->>(v_item->>'charge_id'))::bigint, 0) else 0::bigint end;
     v_p_bal := greatest(0::bigint, (v_item->>'principal_balance_paise')::bigint - v_eff_disc);
     v_lf_bal := (v_item->>'late_fee_balance_paise')::bigint;
-    v_eff_amt := case when v_eff_disc > 0 then (v_item->>'total_balance_paise')::bigint - v_eff_disc else (v_item->>'offered_paise')::bigint end;
+    v_eff_amt := case when v_adv_map ? (v_item->>'charge_id') then (v_item->>'total_balance_paise')::bigint - v_eff_disc else (v_item->>'offered_paise')::bigint end;
     v_p_alloc := least(v_eff_amt, v_p_bal);
     v_lf_alloc := least(v_eff_amt - v_p_alloc, v_lf_bal);
     v_allocated := v_allocated + v_p_alloc + v_lf_alloc;
@@ -981,6 +998,9 @@ begin
 
   v_credit_used := least(v_allocated, v_avail_credit);
   v_credit_added := v_fresh - (v_allocated - v_credit_used);
+  if v_fresh = 0 and v_credit_used = 0 then
+    raise exception 'No credit can be applied' using errcode = '22023';
+  end if;
   if v_credit_added < 0 then
     raise exception 'Internal allocation imbalance detected' using errcode = '23514';
   end if;
@@ -1023,6 +1043,8 @@ begin
     'as_of', p_as_of_date,
     'settings_ver', v_settings_ver,
     'credit_bal', v_credit_bal,
+    'balances', jsonb_build_array(v_prev_dues_before, v_cur_before, v_fut_before),
+    'include_future', coalesce(p_include_future, true),
     'fresh', v_fresh,
     'apply_credit', coalesce(p_apply_credit, false),
     'mode', p_allocation_mode,
@@ -1089,7 +1111,7 @@ declare
   v_cached jsonb;
   v_row public.institute_receipt_profiles;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
   v_hash := fee_private.financial_payload_hash(jsonb_build_object(
     'ver', p_expected_version, 'name', btrim(coalesce(p_display_name, '')),
     'addr', nullif(btrim(p_address), ''), 'phone', nullif(btrim(p_phone), ''),
@@ -1178,9 +1200,9 @@ create function public.collect_payment(
 ) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
-  v_now timestamptz := clock_timestamp();
-  v_fy text := fee_private.indian_financial_year(v_today);
+  v_today date;
+  v_now timestamptz;
+  v_fy text;
   v_req_hash text;
   v_cached jsonb;
   v_plan jsonb;
@@ -1201,7 +1223,7 @@ declare
   v_snapshot jsonb;
 begin
   -- Step 1: Lock tenant subscription & revalidate membership/active term.
-  perform fee_private.lock_tenant_write(p_institute_id, false);
+  perform fee_private.lock_student_write(p_institute_id, false);
 
   if p_confirm is distinct from true then
     raise exception 'Explicit confirmation is required to record payment' using errcode = '22023';
@@ -1255,6 +1277,15 @@ begin
       raise exception 'Cancelled payment already has a replacement receipt' using errcode = '23514';
     end if;
   end if;
+
+  -- Date the event after lock waits. The term row is already locked, but time can pass.
+  v_now := clock_timestamp();
+  if exists (select 1 from public.institute_subscriptions
+             where institute_id = p_institute_id and expires_at <= v_now) then
+    raise exception 'Access denied' using errcode = '42501';
+  end if;
+  v_today := (v_now at time zone 'Asia/Kolkata')::date;
+  v_fy := fee_private.indian_financial_year(v_today);
 
   -- Recompute authoritative payment plan under lock & verify stale-preview hash.
   v_plan := fee_private.build_payment_plan(
@@ -1457,8 +1488,8 @@ create function fee_private.reverse_payment_core(
 ) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
-  v_now timestamptz := clock_timestamp();
+  v_today date;
+  v_now timestamptz;
   v_pay public.payments;
   v_shortfall bigint;
   v_alloc public.payment_allocations;
@@ -1482,6 +1513,14 @@ begin
   select * into v_pay from public.payments
   where institute_id = p_institute_id and id = p_payment_id
   for update;
+
+  -- Date the event after lock waits. The term row is already locked, but time can pass.
+  v_now := clock_timestamp();
+  if exists (select 1 from public.institute_subscriptions
+             where institute_id = p_institute_id and expires_at <= v_now) then
+    raise exception 'Access denied' using errcode = '42501';
+  end if;
+  v_today := (v_now at time zone 'Asia/Kolkata')::date;
 
   if v_pay.status = 'cancelled' then
     raise exception 'Payment is already cancelled' using errcode = '23514';
@@ -1580,7 +1619,7 @@ declare
   v_pay public.payments;
   v_req public.payment_correction_requests;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, false);
+  perform fee_private.lock_student_write(p_institute_id, false);
   if nullif(btrim(coalesce(p_reason, '')), '') is null or length(btrim(p_reason)) < 2 then
     raise exception 'Correction reason is required' using errcode = '22023';
   end if;
@@ -1627,7 +1666,7 @@ declare
   v_cached jsonb;
   v_res jsonb;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
   if p_confirm is distinct from true then
     raise exception 'Explicit confirmation is required to reverse a payment' using errcode = '22023';
   end if;
@@ -1660,7 +1699,7 @@ declare
   v_req public.payment_correction_requests;
   v_rev jsonb;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
   if p_action is null or p_action not in ('approve_reverse', 'reject') then
     raise exception 'Invalid correction action' using errcode = '22023';
   end if;
@@ -1696,6 +1735,8 @@ begin
       status = 'approved_reversed', resolved_by = auth.uid(), resolved_at = clock_timestamp(),
       resolution_note = btrim(p_resolution_note), version = version + 1
     where institute_id = p_institute_id and id = v_req.id;
+    perform fee_private.log_financial_audit(p_institute_id, 'payment_correction_requests', v_req.id, 'APPROVE_REVERSE',
+      jsonb_build_object('payment_id', v_req.payment_id, 'receipt_no', v_req.receipt_no));
     return fee_private.record_financial_idempotency(p_institute_id, p_request_key, 'resolve_payment_correction', v_hash,
       jsonb_build_object('request_id', v_req.id, 'status', 'approved_reversed', 'reversal', v_rev));
   else
@@ -1732,10 +1773,8 @@ declare
   v_min_months integer := 0;
   v_adv_bps integer := 0;
   v_other record;
-  v_rem_months text[] := array[]::text[];
   v_rem_gross bigint := 0;
   v_old_disc bigint := 0;
-  v_new_disc bigint := 0;
   v_clawback bigint := 0;
   v_reopened_items jsonb := '[]'::jsonb;
   v_reopened_other bigint := 0;
@@ -1752,6 +1791,9 @@ begin
   end if;
 
   if p_refund_kind = 'credit_refund' then
+    if p_source_payment_id is not null or p_source_charge_id is not null then
+      raise exception 'Credit refunds draw from the student balance only' using errcode = '22023';
+    end if;
     v_credit_bal := fee_private.student_credit_balance(p_institute_id, p_student_id);
     if p_amount_paise > v_credit_bal then
       raise exception 'Refund amount exceeds available credit (% paise)', v_credit_bal using errcode = '23514';
@@ -1815,68 +1857,34 @@ begin
 
   -- Only tuition allocations participate in advance-tuition discount recalculation.
   if v_alloc.category_code = 'tuition' then
-  -- Determine remaining fully-funded future tuition charges in this payment AFTER refund.
+  -- Only funds from this receipt can preserve its qualifying months. A later
+  -- top-up on the same charge must not undo an earlier refund.
   for v_other in
-    select a.charge_id, a.period_month,
-           greatest(0::bigint, a.advance_discount_paise - coalesce((
-             select sum(ri.discount_clawback_paise)::bigint
-             from public.payment_refund_items ri
-             join public.payment_refunds rf on rf.institute_id = ri.institute_id and rf.id = ri.refund_id
-             where ri.institute_id = a.institute_id and rf.source_payment_id = a.payment_id and ri.charge_id = a.charge_id
-           ), 0::bigint)) as eff_adv_disc,
-           c.original_paise, c.waiver_paise, c.discount_paise,
-           c.paid_principal_paise, c.version,
-           (c.original_paise - c.waiver_paise - (c.discount_paise - greatest(0::bigint, a.advance_discount_paise - coalesce((
-             select sum(ri.discount_clawback_paise)::bigint
-             from public.payment_refund_items ri
-             join public.payment_refunds rf on rf.institute_id = ri.institute_id and rf.id = ri.refund_id
-             where ri.institute_id = a.institute_id and rf.source_payment_id = a.payment_id and ri.charge_id = a.charge_id
-           ), 0::bigint)))) as base_bal
-    from public.payment_allocations a
-    join public.fee_charges c on c.institute_id = a.institute_id and c.id = a.charge_id
-    where a.institute_id = p_institute_id and a.payment_id = v_pay.id and a.is_future and a.category_code = 'tuition'
-    order by c.due_date asc, a.charge_id asc
+    with lines as (
+      select a.charge_id, a.period_month, c.version, c.due_date,
+             c.original_paise - c.waiver_paise - c.discount_paise as net_due,
+             a.principal_paise - coalesce(r.returned, 0) as source_paid,
+             a.advance_discount_paise - coalesce(r.clawed_back, 0) as eff_adv_disc
+      from public.payment_allocations a
+      join public.fee_charges c on c.institute_id = a.institute_id and c.id = a.charge_id
+      cross join lateral (
+        select sum(ri.refund_principal_paise)::bigint as returned,
+               sum(ri.discount_clawback_paise)::bigint as clawed_back
+        from public.payment_refund_items ri
+        join public.payment_refunds rf on rf.institute_id = ri.institute_id and rf.id = ri.refund_id
+        where ri.institute_id = a.institute_id and rf.source_payment_id = a.payment_id and ri.charge_id = a.charge_id
+      ) r
+      where a.institute_id = p_institute_id and a.payment_id = v_pay.id and a.is_future and a.category_code = 'tuition'
+    ), eligible as (
+      select *, net_due + eff_adv_disc as base_bal,
+             charge_id <> p_source_charge_id and source_paid >= net_due and source_paid > 0 as funded
+      from lines
+    )
+    select *, (select count(distinct period_month) from eligible where funded) as months
+    from eligible order by due_date, charge_id
   loop
     v_old_disc := v_old_disc + v_other.eff_adv_disc;
-    -- Refunded charge (any positive partial or full refund) is no longer fully funded.
-    if v_other.charge_id <> p_source_charge_id and v_other.paid_principal_paise >= v_other.base_bal - v_other.eff_adv_disc then
-      if not (v_other.period_month = any(v_rem_months)) then
-        v_rem_months := array_append(v_rem_months, v_other.period_month);
-      end if;
-      v_rem_gross := v_rem_gross + v_other.base_bal;
-    end if;
-  end loop;
-
-  if v_min_months > 0 and v_adv_bps > 0 and coalesce(array_length(v_rem_months, 1), 0) >= v_min_months then
-    v_new_disc := fee_private.round_half_up_div(v_rem_gross * v_adv_bps::bigint, 10000::bigint);
-  else
-    v_new_disc := 0;
-  end if;
-
-  -- Compute per-charge clawback across affected future tuition lines.
-  v_rem_gross := 0;
-  for v_other in
-    select a.charge_id, a.period_month,
-           greatest(0::bigint, a.advance_discount_paise - coalesce((
-             select sum(ri.discount_clawback_paise)::bigint
-             from public.payment_refund_items ri
-             join public.payment_refunds rf on rf.institute_id = ri.institute_id and rf.id = ri.refund_id
-             where ri.institute_id = a.institute_id and rf.source_payment_id = a.payment_id and ri.charge_id = a.charge_id
-           ), 0::bigint)) as eff_adv_disc,
-           c.original_paise, c.waiver_paise, c.discount_paise,
-           c.paid_principal_paise, c.version,
-           (c.original_paise - c.waiver_paise - (c.discount_paise - greatest(0::bigint, a.advance_discount_paise - coalesce((
-             select sum(ri.discount_clawback_paise)::bigint
-             from public.payment_refund_items ri
-             join public.payment_refunds rf on rf.institute_id = ri.institute_id and rf.id = ri.refund_id
-             where ri.institute_id = a.institute_id and rf.source_payment_id = a.payment_id and ri.charge_id = a.charge_id
-           ), 0::bigint)))) as base_bal
-    from public.payment_allocations a
-    join public.fee_charges c on c.institute_id = a.institute_id and c.id = a.charge_id
-    where a.institute_id = p_institute_id and a.payment_id = v_pay.id and a.is_future and a.category_code = 'tuition'
-    order by c.due_date asc, a.charge_id asc
-  loop
-    if v_new_disc > 0 and v_other.charge_id <> p_source_charge_id and v_other.paid_principal_paise >= v_other.base_bal - v_other.eff_adv_disc then
+    if v_min_months > 0 and v_adv_bps > 0 and v_other.months >= v_min_months and v_other.funded then
       v_rem_gross := v_rem_gross + v_other.base_bal;
       v_line_new := least(
         v_other.eff_adv_disc,
@@ -1933,7 +1941,7 @@ begin
     'source_already_refunded_paise', v_already_refunded,
     'advance_discount_policy_snapshot', v_pay.advance_discount_policy_snapshot,
     'current_advance_discount_paise', v_old_disc,
-    'recalculated_advance_discount_paise', v_new_disc,
+    'recalculated_advance_discount_paise', v_old_disc - v_clawback,
     'advance_discount_clawback_paise', v_clawback,
     'reopened_other_charges_paise', v_reopened_other,
     'affected_charges', v_reopened_items
@@ -1976,8 +1984,8 @@ create function public.approve_payment_refund(
 ) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  v_today date := (statement_timestamp() at time zone 'Asia/Kolkata')::date;
-  v_now timestamptz := clock_timestamp();
+  v_today date;
+  v_now timestamptz;
   v_hash text;
   v_cached jsonb;
   v_plan jsonb;
@@ -1985,7 +1993,7 @@ declare
   v_refund public.payment_refunds;
   v_item jsonb;
 begin
-  perform fee_private.lock_tenant_write(p_institute_id, true);
+  perform fee_private.lock_student_write(p_institute_id, true);
   if p_confirm is distinct from true then
     raise exception 'Explicit confirmation is required to approve refund' using errcode = '22023';
   end if;
@@ -2014,6 +2022,14 @@ begin
   if p_source_payment_id is not null then
     perform 1 from public.payments where institute_id = p_institute_id and id = p_source_payment_id for update;
   end if;
+
+  -- Date the event after lock waits. The term row is already locked, but time can pass.
+  v_now := clock_timestamp();
+  if exists (select 1 from public.institute_subscriptions
+             where institute_id = p_institute_id and expires_at <= v_now) then
+    raise exception 'Access denied' using errcode = '42501';
+  end if;
+  v_today := (v_now at time zone 'Asia/Kolkata')::date;
 
   v_plan := fee_private.build_refund_plan(
     p_institute_id, p_student_id, p_refund_kind, p_amount_paise, p_source_payment_id, p_source_charge_id
@@ -2338,6 +2354,12 @@ language sql stable security definer set search_path = '' as $$
     from public.payments p, bounds b
     where p.institute_id = p_institute_id and p.paid_on between b.d_from and b.d_to
   ),
+  reversals as (
+    select coalesce(sum(p.total_received_paise), 0)::bigint as amount
+    from public.payments p, bounds b
+    where p.institute_id = p_institute_id and p.status = 'cancelled'
+      and (p.reversed_at at time zone 'Asia/Kolkata')::date between b.d_from and b.d_to
+  ),
   ref as (
     select
       coalesce(sum(r.amount_paise) filter (where r.refund_kind = 'credit_refund'), 0)::bigint as credit_refunds,
@@ -2393,7 +2415,9 @@ language sql stable security definer set search_path = '' as $$
     'credit_refunds_paise', ref.credit_refunds,
     'advance_refunds_paise', ref.advance_refunds,
     'total_refunds_paise', ref.total_refunds,
-    'effective_net_collection_paise', pay.gross_completed - ref.total_refunds,
+    'event_gross_paise', pay.gross_completed + pay.cancelled_orig,
+    'reversals_paise', reversals.amount,
+    'effective_net_collection_paise', pay.gross_completed + pay.cancelled_orig - reversals.amount - ref.total_refunds,
     'by_method_paise', methods.by_method,
     'total_charges_original_paise', chg_sum.orig,
     'total_discounts_paise', chg_sum.disc,
@@ -2402,10 +2426,27 @@ language sql stable security definer set search_path = '' as $$
     'is_balanced', (
       chg_sum.chg_paid_p = (alloc_check.alloc_p - adv_ref_sum.adv_ref_p)
       and chg_sum.chg_paid_lf = alloc_check.alloc_lf
-      and cred_sum.net_credit >= 0
+      and not exists (
+        select 1 from public.student_credit_ledger
+        where institute_id = p_institute_id group by student_id having sum(signed_delta_paise) < 0
+      )
+      and not exists (
+        select 1 from public.payments p
+        where p.institute_id = p_institute_id and (
+          p.total_received_paise <> coalesce((select sum(s.amount_paise) from public.payment_splits s
+            where s.institute_id = p.institute_id and s.payment_id = p.id), 0)
+          or p.total_received_paise + p.credit_used_paise - p.credit_added_paise <>
+            coalesce((select sum(a.principal_paise + a.late_fee_paise) from public.payment_allocations a
+              where a.institute_id = p.institute_id and a.payment_id = p.id), 0)
+        )
+      )
+      and chg_sum.chg_paid_p + chg_sum.chg_paid_lf + cred_sum.net_credit =
+        (select coalesce(sum(total_received_paise), 0) from public.payments
+         where institute_id = p_institute_id and status = 'completed')
+        - (select coalesce(sum(amount_paise), 0) from public.payment_refunds where institute_id = p_institute_id)
     )
   ) else null end
-  from pay, ref, methods, alloc_check, adv_ref_sum, chg_sum, cred_sum;
+  from pay, reversals, ref, methods, alloc_check, adv_ref_sum, chg_sum, cred_sum;
 $$;
 
 -- WhatsApp sharing data contracts (NO auto-send, NO public receipt URLs, NO private reasons!).

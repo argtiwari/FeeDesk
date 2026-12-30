@@ -22,14 +22,18 @@ Migration: `supabase/migrations/20261230000800_payment_ledger.sql`
 
 Zero `bytea` columns, zero base64 PDF blobs, and zero permanent receipt files exist in PostgreSQL or Supabase Storage.
 
-## Lock Order (Deadlock-Free)
+## Write lock order
 
-1. `fee_private.lock_tenant_write(p_institute_id, admin_only)` (`institute_subscriptions FOR UPDATE` + membership revalidation)
+1. `fee_private.lock_student_write(p_institute_id, admin_only)` (`institute_subscriptions FOR UPDATE` then active membership `FOR SHARE NOWAIT`)
 2. `public.students FOR UPDATE`
 3. `public.institute_billing_settings FOR SHARE`
 4. `public.fee_charges FOR UPDATE` (`ORDER BY id ASC`)
 5. `public.payments FOR UPDATE` (`ORDER BY id ASC`)
 6. `fee_private.receipt_numbers` / `fee_private.refund_numbers FOR UPDATE`
+
+A correction decision locks the pending request after membership. Collection, refund and reversal check term expiry again after acquiring the student and financial row locks. Credit history uses ledger sequence order within the serialized tenant writes.
+
+Use named RPCs for member reads. Authenticated direct payment reads require an explicit safe column list. Payment notes and reversal reasons are excluded. Only Admins can read refund and correction rows directly. Accountants receive redacted statements and can submit corrections.
 
 ## Exact RPC Signatures (`public.*`)
 
@@ -80,14 +84,21 @@ All mutating RPCs are `SECURITY DEFINER`, `set search_path = ''`, enforce actor-
 
 - `sum(fee_charges.paid_principal_paise) == sum(completed payment_allocations.principal_paise) - sum(advance_payment_refunds.amount_paise)`
 - `sum(fee_charges.paid_late_paise) == sum(completed payment_allocations.late_fee_paise)`
-- `sum(student_credit_ledger.signed_delta_paise) >= 0`
-- `effective_net_collection_paise = gross_collection_paise - total_refunds_paise`
+- Each student's credit is nonnegative. Each receipt reconciles to its splits and allocated principal plus late fees equals fresh funds plus credit used less credit added.
+- All-time completed receipts less refunds equal paid principal plus paid late fees plus outstanding credit.
+
+For a selected IST date range use **event totals**. The formula is `effective_net_collection_paise = event_gross_paise - reversals_paise - total_refunds_paise`. A ₹500 receipt on March 31 cancelled April 1 contributes +₹500 to March and −₹500 to April. Credit-only settlement contributes zero fresh funds.
+
+For compatibility, `gross_collection_paise` and `by_method_paise` in this RPC describe still-completed receipts by payment date. Adding `cancelled_receipts_original_paise` gives event gross. Never subtract reversals from the completed-only figure. Phase 06B.3 collection reports call event gross `gross_collection_paise`. Reconciliation checks and charge and credit totals always cover the full ledger.
+
+For credit refunds omit both source IDs. For advance refunds provide the original payment and charge IDs. Principal paid by another receipt cannot preserve the original receipt's advance discount threshold. A refund after a separate repayment must still use the remaining funds from the source receipt.
 
 ## Error Handling
 
 | SQLSTATE | Meaning                                                                                                                               |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `42501`  | Unauthorized, suspended, expired write, or direct table mutation blocked                                                              |
+| `55P03`  | Membership change in progress. Reload authorization before retrying.                                                                  |
 | `40001`  | Stale `preview_hash` or optimistic `version` — refresh preview/record                                                                 |
 | `22023`  | Missing confirmation, missing excess-credit confirmation, invalid split/method, or conflicting idempotency key                        |
 | `23505`  | Duplicate pending correction request or unique receipt/refund violation                                                               |
