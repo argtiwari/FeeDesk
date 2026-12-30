@@ -5,24 +5,30 @@
 
 ## 1. Completed Milestones (Merged to `main`)
 
-| Phase | PR     | Merge Commit         | Deliverable                                                             |
-| ----- | ------ | -------------------- | ----------------------------------------------------------------------- |
-| 01A   | #1     | `3f56737`            | Static Next.js foundation, CI, tokens                                   |
-| 01B   | #2     | `e13a0b6`            | Mobile-first interactive demo (`/demo/`)                                |
-| 01D.1 | #3     | `1f2ad30`            | Marketing site, folded M brand, SEO, export verification                |
-| 01D.2 | #4     | `724c9fa`            | Homepage register simulation, pricing calculator, WhatsApp enquiry flag |
-| 02A   | #5     | `20bcf80`            | Supabase foundation (`000100`, `000200`), RLS, limits, numbering        |
-| 02C   | #6     | `ec9a5ad`            | Offline staging Auth & Data API security rehearsal                      |
-| 03A   | #7     | `9482a45`            | Email/password sign-in & protected static workspace                     |
-| 03B   | #8, #9 | `650dfdf`, `6aaedb0` | Registration, PKCE email confirmation, manual approval (`000300`)       |
-| 04A   | #11    | `308eab0`            | Student Management & Smart Admission UI prototype (dev-only)            |
-| 05A   | #12    | `61c62ac`            | Classes & Batches UI prototype (dev-only, single-batch rule)            |
-| 05B.1 | #13    | `a9b8e08`            | Sessions, Classes & Batches DB foundation (`000500`)                    |
-| 06A   | #14    | `c657679`            | Fee Management, Collection, Receipts & Ledger UI prototype (dev-only)   |
-| 04B.1 | #15    | `b5648f4`            | Student Lifecycle DB, enrollment history, idempotent RPCs (`000600`)    |
-| 05B.2 | #16    | `6337dc7`            | Real Classes & Batches frontend integration (flag-gated)                |
-| 04B.2 | #17    | `30e10b1`            | Real Student Management frontend integration (flag-gated)               |
-| 06B.1 | #18    | `8796458`            | Financial DB schema & monthly fee generation engine (`000700`)          |
+| Phase  | PR     | Merge Commit         | Deliverable                                                             |
+| ------ | ------ | -------------------- | ----------------------------------------------------------------------- |
+| 01A    | #1     | `3f56737`            | Static Next.js foundation, CI, tokens                                   |
+| 01B    | #2     | `e13a0b6`            | Mobile-first interactive demo (`/demo/`)                                |
+| 01D.1  | #3     | `1f2ad30`            | Marketing site, folded M brand, SEO, export verification                |
+| 01D.2  | #4     | `724c9fa`            | Homepage register simulation, pricing calculator, WhatsApp enquiry flag |
+| 02A    | #5     | `20bcf80`            | Supabase foundation (`000100`, `000200`), RLS, limits, numbering        |
+| 02C    | #6     | `ec9a5ad`            | Offline staging Auth & Data API security rehearsal                      |
+| 03A    | #7     | `9482a45`            | Email/password sign-in & protected static workspace                     |
+| 03B    | #8, #9 | `650dfdf`, `6aaedb0` | Registration, PKCE email confirmation, manual approval (`000300`)       |
+| 04A    | #11    | `308eab0`            | Student Management & Smart Admission UI prototype (dev-only)            |
+| 05A    | #12    | `61c62ac`            | Classes & Batches UI prototype (dev-only, single-batch rule)            |
+| 05B.1  | #13    | `a9b8e08`            | Sessions, Classes & Batches DB foundation (`000500`)                    |
+| 06A    | #14    | `c657679`            | Fee Management, Collection, Receipts & Ledger UI prototype (dev-only)   |
+| 04B.1  | #15    | `b5648f4`            | Student Lifecycle DB, enrollment history, idempotent RPCs (`000600`)    |
+| 05B.2  | #16    | `6337dc7`            | Real Classes & Batches frontend integration (flag-gated)                |
+| 04B.2  | #17    | `30e10b1`            | Real Student Management frontend integration (flag-gated)               |
+| 06B.1  | #18    | `8796458`            | Financial DB schema & monthly fee generation engine (`000700`)          |
+| CI     | #22    | `fbeb63b`            | CI reliability timeouts and bounded install retries                     |
+| 03C    | #10    | `b3edb08`            | Account security, PKCE recovery, institute settings & logo (`000400`)   |
+| 06B.2  | #19    | `e9d2edf`            | Payment ledger, receipts, credits, refunds & reversals (`000800`)       |
+| 06B.3  | #20    | `c8284ff`            | Financial dashboard, reports, pending fees & statements (`000900`)      |
+| Docs   | #21    | `63bea97`            | Handover documentation and architecture baseline                        |
+| 06C.1A | #23    | disabled merge       | Read-only Fees foundation behind `NEXT_PUBLIC_FEES_ENABLED=false`       |
 
 ---
 
@@ -42,7 +48,7 @@ Build on `main` (behind default-disabled build flags, e.g. `NEXT_PUBLIC_FEES_ENA
 
 1. **Fee Configuration UI:** Connect categories, billing settings (`manual` default), late-fee policy (default OFF), effective-dated fee rules (`student → batch → class`), concessions/scholarships, and selected-month waivers to `000700` RPCs.
 2. **Monthly Fee Generation UI:** Paginated preview with stale-`preview_hash` handling, missing-config warnings, explicit Admin confirmation.
-3. **Phase 06C.1A (draft PR #23):** Read-only `Fees` foundation behind default-disabled `NEXT_PUBLIC_FEES_ENABLED` (`get_fee_configuration` + `plan_usage`). Target display labels (**L2**) deferred to **Phase 06C.1C**; write-safe idempotency lifecycle hardening (**M4**) required before **Phase 06C.1B**; backend `fee_rules.note` confidentiality policy (**H1**) requires separate owner approval and migration.
+3. **Phase 06C.1A (PR #23, disabled merge):** Read-only `Fees` foundation behind default-disabled `NEXT_PUBLIC_FEES_ENABLED` (`get_fee_configuration` + `plan_usage`). Target display labels (**L2**) deferred to **Phase 06C.1C**; write-safe idempotency lifecycle hardening (**M4**) required before **Phase 06C.1B**; Admin-only `fee_rules.note` policy is **already approved**, with **H1** remaining unresolved until the **human backend engineer** lands the backend migration. **H2** plain HTTP 401/403 handling remains a frontend activation blocker, and **M2**/**M3** residual limits remain server-authoritative / deferred.
 4. **Fast Fee Collection UI (future Phase 06C):** Mobile-first student select → payment form, preview-hash confirmation, split/partial/advance payments, explicit excess-credit toggle, 10-minute duplicate payment warning (**View existing receipt** primary), hardened idempotent retry key handling (`p_request_key`).
 5. **On-Demand Receipt Rendering:** Fetch `get_receipt_snapshot` and generate printable/saveable PDFs client-side (A4, A4-dual Parent/Institute copy, A5 default, 80mm thermal) with cancelled watermark, replacement link, and **zero** persistent PDF uploads.
 6. **Financial Dashboard, Pending Fees, Statements & Reports:** Wire directly to `000900` RPCs with cursor pagination (`next_cursor`), transaction-event metrics, and separated overdue/current/upcoming/credit totals.
