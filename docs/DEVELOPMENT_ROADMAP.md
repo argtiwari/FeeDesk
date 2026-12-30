@@ -42,11 +42,12 @@ Build on `main` (behind default-disabled build flags, e.g. `NEXT_PUBLIC_FEES_ENA
 
 1. **Fee Configuration UI:** Connect categories, billing settings (`manual` default), late-fee policy (default OFF), effective-dated fee rules (`student → batch → class`), concessions/scholarships, and selected-month waivers to `000700` RPCs.
 2. **Monthly Fee Generation UI:** Paginated preview with stale-`preview_hash` handling, missing-config warnings, explicit Admin confirmation.
-3. **Fast Fee Collection UI:** Mobile-first student select → payment form, preview-hash confirmation, split/partial/advance payments, explicit excess-credit toggle, 10-minute duplicate payment warning (**View existing receipt** primary), idempotent retry key handling (`p_request_key`).
-4. **On-Demand Receipt Rendering:** Fetch `get_receipt_snapshot` and generate printable/saveable PDFs client-side (A4, A4-dual Parent/Institute copy, A5 default, 80mm thermal) with cancelled watermark, replacement link, and **zero** persistent PDF uploads.
-5. **Financial Dashboard, Pending Fees, Statements & Reports:** Wire directly to `000900` RPCs with cursor pagination (`next_cursor`), transaction-event metrics, and separated overdue/current/upcoming/credit totals.
-6. **Manual WhatsApp Prefill UI:** Use `get_receipt_share_payload` and `get_pending_reminder_payload` with mandatory preview, missing-contact fallback, and delivery disclaimer.
-7. **Correction Requests & Admin Reversals/Refunds:** Accountant submits correction request; Admin approves/rejects reversals and preview-hashed credit/advance refunds.
+3. **Phase 06C.1A (draft PR #23):** Read-only `Fees` foundation behind default-disabled `NEXT_PUBLIC_FEES_ENABLED` (`get_fee_configuration` + `plan_usage`). Target display labels (**L2**) deferred to **Phase 06C.1C**; write-safe idempotency lifecycle hardening (**M4**) required before **Phase 06C.1B**; backend `fee_rules.note` confidentiality policy (**H1**) requires separate owner approval and migration.
+4. **Fast Fee Collection UI (future Phase 06C):** Mobile-first student select → payment form, preview-hash confirmation, split/partial/advance payments, explicit excess-credit toggle, 10-minute duplicate payment warning (**View existing receipt** primary), hardened idempotent retry key handling (`p_request_key`).
+5. **On-Demand Receipt Rendering:** Fetch `get_receipt_snapshot` and generate printable/saveable PDFs client-side (A4, A4-dual Parent/Institute copy, A5 default, 80mm thermal) with cancelled watermark, replacement link, and **zero** persistent PDF uploads.
+6. **Financial Dashboard, Pending Fees, Statements & Reports:** Wire directly to `000900` RPCs with cursor pagination (`next_cursor`), transaction-event metrics, and separated overdue/current/upcoming/credit totals.
+7. **Manual WhatsApp Prefill UI:** Use `get_receipt_share_payload` and `get_pending_reminder_payload` with mandatory preview, missing-contact fallback, and delivery disclaimer.
+8. **Correction Requests & Admin Reversals/Refunds:** Accountant submits correction request; Admin approves/rejects reversals and preview-hashed credit/advance refunds.
 
 ### Priority 3 — Staging Verification & Private Beta Readiness
 

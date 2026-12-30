@@ -1,5 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { parsePaiseValue, parsePgBigInt } from "./money";
+import {
+  isValidCalendarDate,
+  isValidTimestamp,
+  parsePaiseValue,
+  parsePgBigInt,
+} from "./money";
 
 // Build-time feature flag. Must stay OFF by default in production until staging
 // verifies migration 20261229000700 and owner approves activation.
@@ -11,6 +16,7 @@ export const feesEnabled = process.env.NEXT_PUBLIC_FEES_ENABLED === "true";
 
 export type FeeErrorKind =
   | "missing_migration"
+  | "auth_invalid"
   | "permission_denied"
   | "stale_preview"
   | "conflict"
@@ -42,6 +48,7 @@ export function mapFeeDbError(err: unknown): FeeError {
   }
   const e = err as PgLikeError;
   const code = typeof e.code === "string" ? e.code : undefined;
+  const status = typeof e.status === "number" ? e.status : undefined;
   const raw = typeof e.message === "string" ? e.message : "";
   const lower = raw.toLowerCase();
 
@@ -62,12 +69,28 @@ export function mapFeeDbError(err: unknown): FeeError {
     };
   }
 
-  if (code === "42501" || code === "PGRST301" || code === "PGRST303") {
+  // Invalid / expired JWT or unauthenticated gateway response.
+  if (
+    code === "PGRST301" ||
+    code === "PGRST303" ||
+    status === 401 ||
+    lower.includes("jwt expired") ||
+    lower.includes("invalid jwt")
+  ) {
+    return {
+      kind: "auth_invalid",
+      code,
+      message:
+        "Your session could not be verified. Re-verify access or sign in again.",
+    };
+  }
+
+  if (code === "42501" || status === 403) {
     return {
       kind: "permission_denied",
       code,
       message:
-        "You don’t have access to this institute’s fee configuration. Check your membership and sign in again.",
+        "You don’t have access to this institute’s fee configuration. Re-verify your membership or sign in again.",
     };
   }
 
@@ -127,7 +150,17 @@ export function mapFeeDbError(err: unknown): FeeError {
 }
 
 // ---------------------------------------------------------------------------
-// Safe request-key lifecycle (prepared for future mutating phases; zero writes in 06C.1A)
+// Experimental request-key helper (NOT USED IN PHASE 06C.1A — NOT WRITE-READY)
+//
+// Known limitations that MUST be resolved before Phase 06C.1B mutations:
+// 1. In-memory only: keys are lost on reload, tab close or crash.
+// 2. Single-slot: only tracks one pending intent at a time; a second intent
+//    overwrites the previous key.
+// 3. No actor binding: does not store authenticated userId (caller MUST clear
+//    on logout and account switching).
+// 4. Caller-supplied fingerprint: does not canonically serialize or hash
+//    request payloads internally.
+// 5. Do NOT wire this helper into financial writes as-is.
 // ---------------------------------------------------------------------------
 
 const REQUEST_KEY_RE = /^\S{8,128}$/;
@@ -156,9 +189,9 @@ type PendingIntent = {
 };
 
 /**
- * In-memory idempotency request-key manager scoped strictly to
- * (instituteId, operation, payloadFingerprint). Reuses a key only when
- * retrying the identical intent; never persists keys or personal data.
+ * Minimal in-memory prototype helper for request-key scoping experiments.
+ * NOT wired into any financial write and NOT production-ready for mutations.
+ * See module comment above for mandatory Phase 06C.1B hardening requirements.
  */
 export class RequestKeyManager {
   private pending: PendingIntent | null = null;
@@ -191,10 +224,9 @@ export class RequestKeyManager {
 }
 
 // ---------------------------------------------------------------------------
-// Strict runtime contracts (verified against 000400 plan_usage & 000700 get_fee_configuration)
+// Strict runtime contracts (verified against 000200, 000400 plan_usage & 000700 get_fee_configuration)
 // ---------------------------------------------------------------------------
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -313,8 +345,13 @@ function asNullableString(value: unknown): string | null | undefined {
   return undefined;
 }
 
+function asNullableTimestamp(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return isValidTimestamp(value) ? value : undefined;
+}
+
 function asIsoDate(value: unknown): string | null {
-  return typeof value === "string" && ISO_DATE_RE.test(value) ? value : null;
+  return isValidCalendarDate(value) ? value : null;
 }
 
 function asUuid(value: unknown): string | null {
@@ -343,7 +380,7 @@ export function validatePlanUsage(raw: unknown): ValidationResult<PlanUsage> {
       error: {
         kind: "permission_denied",
         message:
-          "Subscription usage isn’t available for the selected institute.",
+          "Subscription access couldn’t be verified for the selected institute. Re-verify your membership or sign in again.",
       },
     };
   }
@@ -358,7 +395,7 @@ export function validatePlanUsage(raw: unknown): ValidationResult<PlanUsage> {
     "scheduled",
     "suspended",
   ] as const);
-  const expires = asNullableString(raw.expires);
+  const expires = asNullableTimestamp(raw.expires);
   const students = parsePgBigInt(raw.students, { min: 0 });
   const admins = parsePgBigInt(raw.admins, { min: 0 });
   const accountants = parsePgBigInt(raw.accountants, { min: 0 });
@@ -379,6 +416,23 @@ export function validatePlanUsage(raw: unknown): ValidationResult<PlanUsage> {
     accountant_limit === null
   ) {
     return malformed("Subscription usage response failed validation.");
+  }
+
+  // Cross-field consistency matching public.institute_subscriptions consistent_term (000200).
+  const freeConsistent =
+    plan === "free" &&
+    interval === "free" &&
+    expires === null &&
+    status !== "expired";
+  const paidConsistent =
+    plan !== "free" &&
+    (interval === "monthly" || interval === "yearly") &&
+    expires !== null;
+
+  if (!freeConsistent && !paidConsistent) {
+    return malformed(
+      "Subscription usage response contains inconsistent plan terms.",
+    );
   }
 
   return {
@@ -408,7 +462,7 @@ export function validateFeeConfiguration(
       error: {
         kind: "permission_denied",
         message:
-          "Fee configuration isn’t available for the selected institute.",
+          "Fee configuration isn’t available for the selected institute. Re-verify your membership or sign in again.",
       },
     };
   }
@@ -437,14 +491,20 @@ export function validateFeeConfiguration(
       "occasional",
     ] as const);
     const status = asEnum(item.status, ["active", "archived"] as const);
-    const archived_at = asNullableString(item.archived_at);
+    const archived_at = asNullableTimestamp(item.archived_at);
+    const archiveConsistent =
+      status !== null &&
+      archived_at !== undefined &&
+      (status === "archived") === (archived_at !== null);
+
     if (
       !code ||
       !name ||
       !frequency ||
       typeof item.is_custom !== "boolean" ||
       !status ||
-      archived_at === undefined
+      archived_at === undefined ||
+      !archiveConsistent
     ) {
       return malformed("Fee category record failed validation.");
     }
@@ -619,6 +679,15 @@ export function validateFeeConfiguration(
         class_id === null &&
         batch_id === null);
 
+    // Match 000700 public.fee_rules CHECK: (status = 'retired') = (retired_on is not null)
+    // and retired_on >= effective_from.
+    const retirementConsistent =
+      status !== null &&
+      retired_on !== undefined &&
+      effective_from !== null &&
+      (status === "retired") === (retired_on !== null) &&
+      (retired_on === null || retired_on >= effective_from);
+
     if (
       !id ||
       !category_code ||
@@ -632,6 +701,7 @@ export function validateFeeConfiguration(
       note === undefined ||
       !status ||
       retired_on === undefined ||
+      !retirementConsistent ||
       version === null
     ) {
       return malformed("Fee rule record failed validation.");
@@ -709,8 +779,8 @@ export type FeesFoundationData = {
 
 /**
  * Loads read-only fee configuration and subscription usage in parallel.
- * Requires get_fee_configuration to succeed and pass validation; reports
- * plan_usage failures gracefully without masking fee configuration errors.
+ * Fails closed on any authorization error (401/403/42501/PGRST301/PGRST303)
+ * from EITHER RPC so restricted financial data is never retained.
  */
 export async function fetchFeesFoundation(
   db: SupabaseClient,
@@ -724,6 +794,16 @@ export async function fetchFeesFoundation(
 
   if (!configRes.ok) {
     return { ok: false, error: configRes.error };
+  }
+
+  // If plan_usage explicitly signals an invalid session or permission denial,
+  // fail closed rather than rendering cached/unverified access.
+  if (
+    !usageRes.ok &&
+    (usageRes.error.kind === "auth_invalid" ||
+      usageRes.error.kind === "permission_denied")
+  ) {
+    return { ok: false, error: usageRes.error };
   }
 
   return {

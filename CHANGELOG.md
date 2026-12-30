@@ -1,10 +1,12 @@
 # Changelog
 
-## Phase 06C.1A — Financial integration foundation (draft)
+## Phase 06C.1A — Financial integration foundation (draft PR #23)
 
-- Added default-disabled `NEXT_PUBLIC_FEES_ENABLED` flag and dynamic read-only `Fees` workspace tab in `/app/` (zero financial RPC requests when disabled).
-- Added pure integer-paise parsing/formatting utilities (`src/lib/money.ts`) and strict tenant-scoped read-only API infrastructure (`src/lib/fees-api.ts`) with runtime contract validation, safe `bigint` checking, normalized error mapping, and `RequestKeyManager` lifecycle ready for later phases.
-- Integrated `get_fee_configuration` and `plan_usage` in read-only mode with loading, empty, expired, malformed, tenant-mismatch, permission-denied, Accountant confidentiality (hides internal rule notes), and tenant-switching coverage.
+- Added default-disabled `NEXT_PUBLIC_FEES_ENABLED` flag and dynamic read-only `Fees` workspace tab in `/app/` with scrollable mobile nav (`minmax(64px, 1fr)` + focus scroll-into-view) and dedicated flag-OFF CI check verifying zero financial RPC requests when disabled.
+- Added pure integer-paise parsing/formatting utilities (`src/lib/money.ts`) with strict Indian comma-grouping validation before stripping separators, real calendar-date/timestamp validation, and `Asia/Kolkata` date helpers.
+- Added strict tenant-scoped read-only API infrastructure (`src/lib/fees-api.ts`) matching `000200` `consistent_term`, `000400` `plan_usage`, and `000700` `get_fee_configuration` contracts — fails closed on `401`/`403`/`42501`/`PGRST301`/`PGRST303` and ambiguous `null` usage, clears restricted state, revalidates session/membership via `Protected`, and rejects cross-tenant or inconsistent payloads.
+- Updated Fees UI to display exact 5-step database fee resolution order (`student_rule → batch_rule → batch_default → class_rule → class_default`) and distinguish latest saved, scheduled, and applicable dates in `Asia/Kolkata`.
+- Documented open backend dependency **H1** (`fee_rules.note` Accountant direct-SELECT policy), `RequestKeyManager` non-production limitations (**M4**), and target UUID display deferral to Phase 06C.1C (**L2**).
 
 ## Combined staging readiness
 

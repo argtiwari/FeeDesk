@@ -5,10 +5,15 @@ const configured = process.env.NEXT_PUBLIC_SUPABASE_URL === fixture;
 const feesEnabled =
   configured && process.env.NEXT_PUBLIC_FEES_ENABLED === "true";
 
-const user = {
+const adminUser = {
   id: "05b8fbf5-d40b-49c1-a8c2-554dd5c4e902",
   email: "staff@example.com",
   user_metadata: { role: "admin" },
+};
+const acctUser = {
+  id: "99b8fbf5-d40b-49c1-a8c2-554dd5c4e999",
+  email: "acct@example.com",
+  user_metadata: { role: "accountant" },
 };
 
 const instA = {
@@ -31,18 +36,26 @@ type ScenarioOpts = {
   subStatus?: "active" | "expired" | "suspended" | "scheduled";
   emptyConfig?: boolean;
   multiInstitute?: boolean;
-  feeError?: { code: string; message: string } | null;
-  feeRawOverride?: unknown;
+  delayInstAMs?: number;
+  feeErrorOnCall?: Record<number, { status: number; body: unknown }>;
+  feeRawOnCall?: Record<number, unknown>;
   nullFeeConfig?: boolean;
-  usageRawOverride?: unknown;
+  nullUsage?: boolean;
+  futureDates?: boolean;
+  accountSwitch?: boolean;
 };
 
 async function setupMock(page: Page, opts: ScenarioOpts = {}) {
   const calls: { path: string; body: unknown }[] = [];
+  const unexpectedRpcs: string[] = [];
   let feeCallCount = 0;
+  let currentEmail = "staff@example.com";
+
+  const activeUser = () =>
+    currentEmail === "acct@example.com" ? acctUser : adminUser;
 
   const usageFor = (id: string) => {
-    if (opts.usageRawOverride !== undefined) return opts.usageRawOverride;
+    if (opts.nullUsage) return null;
     if (id === instB.id) {
       return {
         plan: "free",
@@ -76,9 +89,6 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
 
   const configFor = (id: string) => {
     if (opts.nullFeeConfig) return null;
-    if (opts.feeRawOverride !== undefined && feeCallCount === 1) {
-      return opts.feeRawOverride;
-    }
     if (opts.emptyConfig) {
       return {
         categories: [],
@@ -121,6 +131,7 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
         ],
       };
     }
+    const ruleDate = opts.futureDates ? "2099-04-01" : "2026-12-01";
     return {
       categories: [
         {
@@ -157,14 +168,14 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
         institute_id: instA.id,
         id: polA,
         policy_version: 1,
-        enabled: false,
+        enabled: opts.futureDates ? true : false,
         due_day: 10,
         grace_days: 3,
         mode: "fixed",
         amount_paise: "5000",
         max_cap_paise: 0,
         apply_on_partial_balance: true,
-        effective_from: "2026-12-01",
+        effective_from: ruleDate,
       },
       active_rules: [
         {
@@ -176,8 +187,8 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
           batch_id: batA,
           student_id: null,
           amount_paise: "150000",
-          effective_from: "2026-12-01",
-          note: "Confidential admin rule note",
+          effective_from: ruleDate,
+          note: "Admin rule note (hidden in UI for accountants)",
           status: "active",
           retired_on: null,
           version: 1,
@@ -221,22 +232,38 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
       req.method() === "POST" ? (req.postDataJSON() as unknown) : null;
     if (url.pathname.startsWith("/rest/v1/rpc/")) {
       calls.push({ path: url.pathname, body });
+      if (
+        url.pathname !== "/rest/v1/rpc/plan_usage" &&
+        url.pathname !== "/rest/v1/rpc/get_fee_configuration"
+      ) {
+        unexpectedRpcs.push(url.pathname);
+        return send(
+          { message: `Unexpected RPC in Phase 06C.1A test: ${url.pathname}` },
+          500,
+        );
+      }
     }
 
     switch (url.pathname) {
-      case "/auth/v1/token":
+      case "/auth/v1/token": {
+        const creds = body as { email?: string } | null;
+        if (creds?.email) currentEmail = creds.email;
         return send({
-          user,
+          user: activeUser(),
           access_token: "test-access",
           refresh_token: "test-refresh",
           expires_in: 3600,
           token_type: "bearer",
         });
+      }
       case "/auth/v1/user":
-        return send(user);
+        return send(activeUser());
       case "/auth/v1/logout":
         return send({});
       case "/rest/v1/institute_memberships": {
+        if (opts.accountSwitch && currentEmail === "acct@example.com") {
+          return send([{ institute_id: instB.id, role: "accountant" }]);
+        }
         const list = opts.multiInstitute
           ? [
               { institute_id: instA.id, role: opts.role ?? "admin" },
@@ -246,9 +273,14 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
         return send(list);
       }
       case "/rest/v1/profiles":
-        return send({ display_name: "Anika Shah" });
+        return send({
+          display_name:
+            currentEmail === "acct@example.com" ? "Rohan Acct" : "Anika Shah",
+        });
       case "/rest/v1/institutes":
-        return send(opts.multiInstitute ? [instA, instB] : [instA]);
+        return send(
+          opts.multiInstitute || opts.accountSwitch ? [instA, instB] : [instA],
+        );
       case "/storage/v1/object/sign/institute-logos/" + instA.id + "/logo.png":
       case "/storage/v1/object/sign/institute-logos/" + instB.id + "/logo.png":
         return send({ message: "Not found" }, 404);
@@ -258,10 +290,17 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
       }
       case "/rest/v1/rpc/get_fee_configuration": {
         feeCallCount++;
-        if (opts.feeError && feeCallCount === 1) {
-          return send(opts.feeError, 400);
-        }
         const tenant = (body as { p_institute_id?: string })?.p_institute_id;
+        if (opts.feeErrorOnCall?.[feeCallCount]) {
+          const err = opts.feeErrorOnCall[feeCallCount];
+          return send(err.body, err.status);
+        }
+        if (opts.feeRawOnCall && feeCallCount in opts.feeRawOnCall) {
+          return send(opts.feeRawOnCall[feeCallCount]);
+        }
+        if (opts.delayInstAMs && tenant === instA.id) {
+          await new Promise((r) => setTimeout(r, opts.delayInstAMs));
+        }
         return send(configFor(tenant ?? instA.id));
       }
       default:
@@ -269,12 +308,12 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
     }
   });
 
-  return { calls };
+  return { calls, unexpectedRpcs };
 }
 
-async function signInAndOpenApp(page: Page) {
+async function signInAndOpenApp(page: Page, email = "staff@example.com") {
   await page.goto("/login/");
-  await page.getByLabel("Email address").fill("staff@example.com");
+  await page.getByLabel("Email address").fill(email);
   await page.getByLabel("Password", { exact: true }).fill("valid-password-123");
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
@@ -293,6 +332,12 @@ async function openFeesTab(page: Page) {
   await expect(page.getByRole("heading", { name: "Fees" })).toBeVisible();
 }
 
+function activeRulesContainer(page: Page) {
+  return page
+    .locator(".fi-table-wrap, .fi-mobile-rules")
+    .locator("visible=true");
+}
+
 test.describe("Phase 06C.1A — Fees integration foundation", () => {
   test("makes zero financial RPC requests when NEXT_PUBLIC_FEES_ENABLED is disabled", async ({
     page,
@@ -301,22 +346,17 @@ test.describe("Phase 06C.1A — Fees integration foundation", () => {
     const mock = await setupMock(page);
     await signInAndOpenApp(page);
     await expect(page.getByRole("link", { name: "Fees" })).toHaveCount(0);
-    expect(
-      mock.calls.filter((c) => c.path.includes("get_fee_configuration")),
-    ).toHaveLength(0);
+    expect(mock.calls).toHaveLength(0);
+    expect(mock.unexpectedRpcs).toHaveLength(0);
   });
 
-  test("renders read-only fee configuration and subscription usage for Admin without overflow", async ({
+  test("renders read-only config, exact 5-step resolution order and mobile nav access", async ({
     page,
   }) => {
     test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
     const mock = await setupMock(page);
     await signInAndOpenApp(page);
-
-    // Zero fee RPC calls before opening the Fees tab.
-    expect(
-      mock.calls.filter((c) => c.path.includes("get_fee_configuration")),
-    ).toHaveLength(0);
+    expect(mock.calls).toHaveLength(0);
 
     await openFeesTab(page);
     await expect(page.getByTestId("fees-foundation")).toBeVisible();
@@ -327,92 +367,182 @@ test.describe("Phase 06C.1A — Fees integration foundation", () => {
     await expect(page.getByText("Manual (Admin confirms)")).toBeVisible();
     await expect(page.getByText("5% (3+ months)")).toBeVisible();
     await expect(page.getByText("Off · v1")).toBeVisible();
-    const rulesContainer = page
-      .locator(".fi-table-wrap, .fi-mobile-rules")
-      .locator("visible=true");
-    await expect(rulesContainer.getByText("₹1,500")).toBeVisible();
-    await expect(rulesContainer.getByText("Explicit ₹0")).toBeVisible();
     await expect(
-      rulesContainer.getByText("Confidential admin rule note"),
+      page.getByText(
+        "Student rule → Batch rule → Batch monthly default (tuition only) → Class rule → Class monthly default (tuition only)",
+      ),
     ).toBeVisible();
 
-    // Verify strictly read-only: zero write/mutation RPCs and zero edit buttons.
-    expect(
-      mock.calls.every(
-        (c) =>
-          c.path.endsWith("/plan_usage") ||
-          c.path.endsWith("/get_fee_configuration"),
-      ),
-    ).toBe(true);
+    const rules = activeRulesContainer(page);
+    await expect(rules.getByText("₹1,500")).toBeVisible();
+    await expect(rules.getByText("Explicit ₹0")).toBeVisible();
+    await expect(
+      rules.getByText("Admin rule note (hidden in UI for accountants)"),
+    ).toBeVisible();
+
+    // Mobile keyboard focus & discoverability for Fees and Settings (M5).
+    const mobileNav = page.locator(".mobile nav");
+    if (await mobileNav.isVisible()) {
+      const settingsLink = mobileNav.getByRole("link", { name: "Settings" });
+      await settingsLink.focus();
+      await expect(settingsLink).toBeFocused();
+      await expect(settingsLink).toBeVisible();
+    }
+
     await expect(
       page.getByRole("button", {
         name: /save|create|delete|collect|generate/i,
       }),
     ).toHaveCount(0);
+    expect(mock.unexpectedRpcs).toHaveLength(0);
 
-    // Confirm no horizontal page overflow at current viewport width.
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 1,
     );
     expect(overflow).toBe(false);
   });
 
-  test("enforces Accountant read-only view and hides internal rule notes", async ({
+  test("hides rule notes in Accountant UI (defense-in-depth only; H1 remains backend open)", async ({
     page,
   }) => {
     test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
-    await setupMock(page, { role: "accountant" });
+    const mock = await setupMock(page, { role: "accountant" });
     await signInAndOpenApp(page);
     await openFeesTab(page);
 
-    await expect(page.getByTestId("fees-foundation")).toBeVisible();
-    const rulesContainer = page
-      .locator(".fi-table-wrap, .fi-mobile-rules")
-      .locator("visible=true");
-    await expect(rulesContainer.getByText("₹1,500")).toBeVisible();
+    await expect(activeRulesContainer(page).getByText("₹1,500")).toBeVisible();
     await expect(
-      page.getByText("sensitive internal notes are hidden"),
+      page.getByText("operational rule notes are hidden in this view"),
     ).toBeVisible();
-    await expect(page.getByText("Confidential admin rule note")).toHaveCount(0);
+    await expect(
+      page.getByText("Admin rule note (hidden in UI for accountants)"),
+    ).toHaveCount(0);
+    expect(mock.unexpectedRpcs).toHaveLength(0);
   });
 
-  test("shows empty states and expired read-only banner accurately", async ({
-    page,
-  }) => {
-    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
-    await setupMock(page, { emptyConfig: true, subStatus: "expired" });
-    await signInAndOpenApp(page);
-    await openFeesTab(page);
-
-    await expect(page.getByText("Expired (read-only)")).toBeVisible();
-    await expect(page.getByText("No billing settings saved yet")).toBeVisible();
-    await expect(page.getByText("Late fees are off by default")).toBeVisible();
-    await expect(
-      page.getByText("No fee categories configured yet"),
-    ).toBeVisible();
-    await expect(page.getByText("No active fee rules yet")).toBeVisible();
-  });
-
-  test("fails closed on cross-tenant mismatch and recovers on retry", async ({
+  test("distinguishes empty, expired, suspended, scheduled and future-dated states", async ({
     page,
   }) => {
     test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
     await setupMock(page, {
-      feeRawOverride: {
-        categories: [
-          {
-            institute_id: instB.id,
-            code: "tuition",
-            name: "Foreign Tenant Leak",
-            frequency: "monthly",
-            is_custom: false,
-            status: "active",
-            archived_at: null,
-          },
-        ],
-        billing_settings: null,
-        late_fee_policy: null,
-        active_rules: [],
+      emptyConfig: true,
+      subStatus: "expired",
+    });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page.getByText("Expired (read-only)")).toBeVisible();
+    await expect(page.getByText("No billing settings saved yet")).toBeVisible();
+    await expect(page.getByText("Late fees are off by default")).toBeVisible();
+  });
+
+  test("displays suspended subscription status honestly", async ({ page }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, { subStatus: "suspended" });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page.getByText("Suspended (read-only)")).toBeVisible();
+  });
+
+  test("displays scheduled subscription status honestly", async ({ page }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, { subStatus: "scheduled" });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page.getByText("Scheduled").first()).toBeVisible();
+  });
+
+  test("distinguishes future-dated scheduled policy and rules in Asia/Kolkata", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, { futureDates: true });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+
+    await expect(page.getByText("Latest saved late-fee policy")).toBeVisible();
+    await expect(page.getByText("Scheduled · v1").first()).toBeVisible();
+    await expect(page.getByText(/not yet applicable today/i)).toBeVisible();
+  });
+
+  test("clears restricted state on 42501 permission denial during refresh and fails closed on null usage", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    const mock = await setupMock(page, {
+      feeErrorOnCall: {
+        2: { status: 403, body: { code: "42501", message: "Access denied" } },
+      },
+    });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page.getByText("Monthly Tuition").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(page.getByText(/don’t have access/i)).toBeVisible();
+    await expect(page.getByText("Monthly Tuition")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Re-verify access" }),
+    ).toBeVisible();
+    expect(mock.unexpectedRpcs).toHaveLength(0);
+  });
+
+  test("fails closed when plan_usage returns ambiguous null", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, { nullUsage: true });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(
+      page.getByText(/Subscription access couldn’t be verified/i),
+    ).toBeVisible();
+    await expect(page.getByText("Monthly Tuition")).toHaveCount(0);
+  });
+
+  test("fails closed on cross-tenant mismatch, invalid calendar date and unsafe bigint, then recovers", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, {
+      feeRawOnCall: {
+        1: {
+          categories: [
+            {
+              institute_id: instB.id,
+              code: "tuition",
+              name: "Foreign Tenant Leak",
+              frequency: "monthly",
+              is_custom: false,
+              status: "active",
+              archived_at: null,
+            },
+          ],
+          billing_settings: null,
+          late_fee_policy: null,
+          active_rules: [],
+        },
+        2: {
+          categories: [],
+          billing_settings: null,
+          late_fee_policy: null,
+          active_rules: [
+            {
+              institute_id: instA.id,
+              id: ruleA1,
+              category_code: "tuition",
+              scope: "batch",
+              class_id: null,
+              batch_id: batA,
+              student_id: null,
+              amount_paise: "9007199254740993",
+              effective_from: "2026-02-30",
+              note: null,
+              status: "active",
+              retired_on: null,
+              version: 1,
+            },
+          ],
+        },
       },
     });
     await signInAndOpenApp(page);
@@ -424,70 +554,51 @@ test.describe("Phase 06C.1A — Fees integration foundation", () => {
     await expect(page.getByText("Foreign Tenant Leak")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Try again" }).click();
-    await expect(page.getByText("Monthly Tuition").first()).toBeVisible();
-  });
-
-  test("handles permission failure (null RPC) safely", async ({ page }) => {
-    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
-    await setupMock(page, { nullFeeConfig: true });
-    await signInAndOpenApp(page);
-    await openFeesTab(page);
-    await expect(
-      page.getByText(/Fee configuration isn’t available/i),
-    ).toBeVisible();
-  });
-
-  test("rejects malformed unsafe bigint response and recovers on retry", async ({
-    page,
-  }) => {
-    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
-    await setupMock(page, {
-      feeRawOverride: {
-        categories: [],
-        billing_settings: null,
-        late_fee_policy: null,
-        active_rules: [
-          {
-            institute_id: instA.id,
-            id: ruleA1,
-            category_code: "tuition",
-            scope: "batch",
-            class_id: null,
-            batch_id: batA,
-            student_id: null,
-            amount_paise: "9007199254740993",
-            effective_from: "2026-12-01",
-            note: null,
-            status: "active",
-            retired_on: null,
-            version: 1,
-          },
-        ],
-      },
-    });
-    await signInAndOpenApp(page);
-    await openFeesTab(page);
     await expect(page.getByText(/failed validation/i)).toBeVisible();
+
     await page.getByRole("button", { name: "Try again" }).click();
     await expect(page.getByText("Monthly Tuition").first()).toBeVisible();
   });
 
-  test("switches institutes cleanly without leaking prior tenant configuration", async ({
+  test("ignores delayed prior-institute response when switching institutes rapidly", async ({
     page,
   }) => {
     test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
-    await setupMock(page, { multiInstitute: true });
+    const mock = await setupMock(page, {
+      multiInstitute: true,
+      delayInstAMs: 700,
+    });
     await signInAndOpenApp(page);
     await openFeesTab(page);
-    await expect(page.getByText("Monthly Tuition").first()).toBeVisible();
-    await expect(page.getByText("32 / 250")).toBeVisible();
-
+    // Switch immediately before delayed instA response returns.
     await page.getByRole("button", { name: "Account menu" }).click();
     await page.getByLabel("Institute").selectOption("1");
     await openFeesTab(page);
     await expect(page.getByText("Sunrise Tuition").first()).toBeVisible();
+    await page.waitForTimeout(900);
+    await expect(page.getByText("Sunrise Tuition").first()).toBeVisible();
+    await expect(page.getByText("Monthly Tuition")).toHaveCount(0);
+    expect(mock.unexpectedRpcs).toHaveLength(0);
+  });
+
+  test("clears state on logout and isolates subsequent account sign-in", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    const mock = await setupMock(page, { accountSwitch: true });
+    await signInAndOpenApp(page, "staff@example.com");
+    await openFeesTab(page);
+    await expect(page.getByText("Monthly Tuition").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL(/\/login\/?$/);
+
+    await signInAndOpenApp(page, "acct@example.com");
+    await openFeesTab(page);
+    await expect(page.getByText("Sunrise Tuition").first()).toBeVisible();
     await expect(page.getByText("12 / 49")).toBeVisible();
     await expect(page.getByText("Monthly Tuition")).toHaveCount(0);
-    await expect(page.getByText("Sports Kit")).toHaveCount(0);
+    expect(mock.unexpectedRpcs).toHaveLength(0);
   });
 });

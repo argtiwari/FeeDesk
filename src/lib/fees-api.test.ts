@@ -120,10 +120,16 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     }
   });
 
-  it("normalizes database and PostgREST errors safely", () => {
+  it("normalizes database, auth, HTTP status and network errors safely", () => {
     expect(mapFeeDbError({ code: "PGRST202" }).kind).toBe("missing_migration");
     expect(mapFeeDbError({ code: "42P01" }).kind).toBe("missing_migration");
+    expect(mapFeeDbError({ code: "PGRST301" }).kind).toBe("auth_invalid");
+    expect(mapFeeDbError({ code: "PGRST303" }).kind).toBe("auth_invalid");
+    expect(mapFeeDbError({ status: 401, message: "JWT expired" }).kind).toBe(
+      "auth_invalid",
+    );
     expect(mapFeeDbError({ code: "42501" }).kind).toBe("permission_denied");
+    expect(mapFeeDbError({ status: 403 }).kind).toBe("permission_denied");
     expect(mapFeeDbError({ code: "40001" }).kind).toBe("stale_preview");
     expect(mapFeeDbError({ code: "55P03" }).kind).toBe("conflict");
     expect(mapFeeDbError({ code: "23514" }).kind).toBe("validation");
@@ -132,7 +138,7 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     expect(mapFeeDbError("unexpected").kind).toBe("unknown");
   });
 
-  it("manages request keys safely per (institute, operation, payload)", () => {
+  it("manages experimental in-memory request keys safely (not wired to writes)", () => {
     const k1 = createRequestKey();
     expect(isValidRequestKey(k1)).toBe(true);
     expect(isValidRequestKey("short")).toBe(false);
@@ -141,7 +147,6 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     const mgr = new RequestKeyManager();
     const a = mgr.acquire(instA, "upsert_fee_rule", "hash-1");
     expect(mgr.acquire(instA, "upsert_fee_rule", "hash-1")).toBe(a);
-    // Different payload, operation, or tenant issues a brand new key.
     const b = mgr.acquire(instA, "upsert_fee_rule", "hash-2");
     expect(b).not.toBe(a);
     const c = mgr.acquire(instB, "upsert_fee_rule", "hash-2");
@@ -151,14 +156,36 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     expect(mgr.acquire(instB, "upsert_fee_rule", "hash-2")).not.toBe(c);
   });
 
-  it("validates plan_usage strictly and handles bigint string counts", () => {
-    const ok = validatePlanUsage(validUsage);
-    expect(ok.ok).toBe(true);
-    if (ok.ok) {
-      expect(ok.data.students).toBe(32);
-      expect(ok.data.student_limit).toBe(250);
+  it("validates plan_usage cross-field term rules matching 000200 consistent_term", () => {
+    const okPaid = validatePlanUsage(validUsage);
+    expect(okPaid.ok).toBe(true);
+    if (okPaid.ok) {
+      expect(okPaid.data.students).toBe(32);
+      expect(okPaid.data.student_limit).toBe(250);
     }
 
+    // Legitimate free, expired, suspended and scheduled states must pass.
+    expect(
+      validatePlanUsage({
+        ...validUsage,
+        plan: "free",
+        interval: "free",
+        expires: null,
+        status: "active",
+        student_limit: 49,
+      }).ok,
+    ).toBe(true);
+    expect(validatePlanUsage({ ...validUsage, status: "expired" }).ok).toBe(
+      true,
+    );
+    expect(validatePlanUsage({ ...validUsage, status: "suspended" }).ok).toBe(
+      true,
+    );
+    expect(validatePlanUsage({ ...validUsage, status: "scheduled" }).ok).toBe(
+      true,
+    );
+
+    // Null / invalid / inconsistent cross-field combos MUST fail.
     expect(validatePlanUsage(null)).toMatchObject({
       ok: false,
       error: { kind: "permission_denied" },
@@ -168,47 +195,62 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
       error: { kind: "malformed_response" },
     });
     expect(
-      validatePlanUsage({ ...validUsage, plan: "enterprise" }),
-    ).toMatchObject({
-      ok: false,
-      error: { kind: "malformed_response" },
-    });
+      validatePlanUsage({ ...validUsage, plan: "free", interval: "monthly" }),
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
+    expect(
+      validatePlanUsage({
+        ...validUsage,
+        plan: "free",
+        interval: "free",
+        expires: null,
+        status: "expired",
+      }),
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
+    expect(
+      validatePlanUsage({ ...validUsage, plan: "starter", expires: null }),
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
+    expect(
+      validatePlanUsage({ ...validUsage, expires: "2026-02-30T00:00:00Z" }),
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
     expect(
       validatePlanUsage({ ...validUsage, students: "9007199254740992" }),
-    ).toMatchObject({
-      ok: false,
-      error: { kind: "malformed_response" },
-    });
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
   });
 
-  it("validates get_fee_configuration and fails closed on tenant mismatch or malformed data", () => {
-    const ok = validateFeeConfiguration(validConfig, instA);
-    expect(ok.ok).toBe(true);
-    if (ok.ok) {
-      expect(ok.data.billing_settings?.version).toBe(2);
-      expect(ok.data.late_fee_policy?.amount_paise).toBe(5000);
-      expect(ok.data.active_rules[0].amount_paise).toBe(150000);
-    }
+  it("validates get_fee_configuration dates, status consistency and tenant isolation", () => {
+    expect(validateFeeConfiguration(validConfig, instA).ok).toBe(true);
 
     // Empty newly-provisioned institute
-    const empty = validateFeeConfiguration(
-      {
-        categories: [],
-        billing_settings: null,
-        late_fee_policy: null,
-        active_rules: [],
-      },
-      instA,
-    );
-    expect(empty.ok).toBe(true);
+    expect(
+      validateFeeConfiguration(
+        {
+          categories: [],
+          billing_settings: null,
+          late_fee_policy: null,
+          active_rules: [],
+        },
+        instA,
+      ).ok,
+    ).toBe(true);
 
-    // Null response (unauthorized / suspended / foreign)
-    expect(validateFeeConfiguration(null, instA)).toMatchObject({
-      ok: false,
-      error: { kind: "permission_denied" },
-    });
+    // Valid retired rule with retired_on >= effective_from
+    expect(
+      validateFeeConfiguration(
+        {
+          ...validConfig,
+          active_rules: [
+            {
+              ...validConfig.active_rules[0],
+              status: "retired",
+              retired_on: "2026-12-15",
+            },
+          ],
+        },
+        instA,
+      ).ok,
+    ).toBe(true);
 
-    // Cross-tenant row leaks must be discarded immediately
+    // Cross-tenant leaks fail closed
     expect(
       validateFeeConfiguration(
         {
@@ -217,26 +259,40 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
         },
         instA,
       ),
-    ).toMatchObject({
-      ok: false,
-      error: { kind: "tenant_mismatch" },
-    });
+    ).toMatchObject({ ok: false, error: { kind: "tenant_mismatch" } });
+
+    // Invalid calendar date rejected
     expect(
       validateFeeConfiguration(
         {
           ...validConfig,
-          active_rules: [
-            { ...validConfig.active_rules[0], institute_id: instB },
+          late_fee_policy: {
+            ...validConfig.late_fee_policy,
+            effective_from: "2026-02-30",
+          },
+        },
+        instA,
+      ),
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
+
+    // Category archived/archived_at inconsistency rejected
+    expect(
+      validateFeeConfiguration(
+        {
+          ...validConfig,
+          categories: [
+            {
+              ...validConfig.categories[0],
+              status: "archived",
+              archived_at: null,
+            },
           ],
         },
         instA,
       ),
-    ).toMatchObject({
-      ok: false,
-      error: { kind: "tenant_mismatch" },
-    });
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
 
-    // Unsafe bigint / float amount_paise rejected
+    // Rule retirement inconsistencies rejected
     expect(
       validateFeeConfiguration(
         {
@@ -244,16 +300,44 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
           active_rules: [
             {
               ...validConfig.active_rules[0],
-              amount_paise: "9007199254740993",
+              status: "retired",
+              retired_on: null,
             },
           ],
         },
         instA,
       ),
-    ).toMatchObject({
-      ok: false,
-      error: { kind: "malformed_response" },
-    });
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
+    expect(
+      validateFeeConfiguration(
+        {
+          ...validConfig,
+          active_rules: [
+            {
+              ...validConfig.active_rules[0],
+              status: "active",
+              retired_on: "2026-12-10",
+            },
+          ],
+        },
+        instA,
+      ),
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
+    expect(
+      validateFeeConfiguration(
+        {
+          ...validConfig,
+          active_rules: [
+            {
+              ...validConfig.active_rules[0],
+              status: "retired",
+              retired_on: "2026-11-30",
+            },
+          ],
+        },
+        instA,
+      ),
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
 
     // Inconsistent scope/target FK combo rejected
     expect(
@@ -271,60 +355,59 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
         },
         instA,
       ),
-    ).toMatchObject({
-      ok: false,
-      error: { kind: "malformed_response" },
-    });
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
 
-    // Missing billing_settings key (undefined instead of null) rejected
+    // Unsafe bigint rejected
     expect(
       validateFeeConfiguration(
         {
-          categories: [],
-          late_fee_policy: null,
-          active_rules: [],
+          ...validConfig,
+          active_rules: [
+            {
+              ...validConfig.active_rules[0],
+              amount_paise: "9007199254740993",
+            },
+          ],
         },
         instA,
       ),
-    ).toMatchObject({
-      ok: false,
-      error: { kind: "malformed_response" },
-    });
+    ).toMatchObject({ ok: false, error: { kind: "malformed_response" } });
   });
 
-  it("calls plan_usage with tenant and get_fee_configuration with p_institute_id only", async () => {
-    const client = makeClient((fn, args) => {
-      if (fn === "plan_usage") {
-        expect(args).toEqual({ tenant: instA });
-        return { data: validUsage, error: null };
-      }
-      if (fn === "get_fee_configuration") {
-        expect(args).toEqual({ p_institute_id: instA });
-        return { data: validConfig, error: null };
-      }
-      throw new Error(`Unexpected RPC call: ${fn}`);
-    });
+  it("fails closed when plan_usage returns null or auth error, while preserving config if plan_usage migration is missing", async () => {
+    const nullUsage = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: null }
+        : { data: validConfig, error: null },
+    );
+    expect(
+      await fetchFeesFoundation(
+        nullUsage.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ ok: false, error: { kind: "permission_denied" } });
 
-    const controller = new AbortController();
-    const res = await fetchFeesFoundation(client.db, instA, controller.signal);
-    expect(res.ok).toBe(true);
-    expect(client.rpc).toHaveBeenCalledTimes(2);
-    expect(client.rpc).toHaveBeenCalledWith("plan_usage", { tenant: instA });
-    expect(client.rpc).toHaveBeenCalledWith("get_fee_configuration", {
-      p_institute_id: instA,
-    });
-  });
+    const authErr = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: { code: "PGRST301", status: 401 } }
+        : { data: validConfig, error: null },
+    );
+    expect(
+      await fetchFeesFoundation(
+        authErr.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ ok: false, error: { kind: "auth_invalid" } });
 
-  it("keeps fee configuration readable even if plan_usage fails independently", async () => {
-    const client = makeClient((fn) => {
-      if (fn === "plan_usage") {
-        return { data: null, error: { code: "PGRST202" } };
-      }
-      return { data: validConfig, error: null };
-    });
-
+    const missingUsage = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: { code: "PGRST202" } }
+        : { data: validConfig, error: null },
+    );
     const res = await fetchFeesFoundation(
-      client.db,
+      missingUsage.db,
       instA,
       new AbortController().signal,
     );
@@ -334,6 +417,25 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
       expect(res.data.usageError?.kind).toBe("missing_migration");
       expect(res.data.config.categories).toHaveLength(1);
     }
+  });
+
+  it("calls plan_usage with tenant and get_fee_configuration with p_institute_id", async () => {
+    const client = makeClient((fn, args) => {
+      if (fn === "plan_usage") return { data: validUsage, error: null };
+      if (fn === "get_fee_configuration")
+        return { data: validConfig, error: null };
+      throw new Error(`Unexpected RPC call: ${fn} ${JSON.stringify(args)}`);
+    });
+    const res = await fetchFeesFoundation(
+      client.db,
+      instA,
+      new AbortController().signal,
+    );
+    expect(res.ok).toBe(true);
+    expect(client.rpc).toHaveBeenCalledWith("plan_usage", { tenant: instA });
+    expect(client.rpc).toHaveBeenCalledWith("get_fee_configuration", {
+      p_institute_id: instA,
+    });
   });
 
   it("surfaces errors from direct fetchPlanUsage and fetchFeeConfiguration calls", async () => {

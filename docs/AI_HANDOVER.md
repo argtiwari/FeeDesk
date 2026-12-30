@@ -109,11 +109,9 @@ Cloudflare Pages preview is a separate external check.
 
 1. **Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
 
-2. **Phase 06C — Real Financial Frontend Integration** — Connect authenticated `/app/` workspace behind default-disabled flag(s) to `000700`–`000900` RPCs:
-   - Fee structure & rules management, billing settings, late-fee policy (default OFF), concessions & waivers.
-   - Mobile-first fee collection (preview hash confirmation, duplicate 10-min warning with **View existing receipt** primary, split/partial/advance, excess credit confirmation).
-   - Client-side on-demand receipt printing (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`.
-   - Dashboard, pending fees directory (cursor pagination), student statement report, reports, and manual WhatsApp reminder/share previews.
+2. **Phase 06C — Real Financial Frontend Integration**
+   - **Phase 06C.1A (draft PR #23, `feat/fee-integration-foundation`):** Read-only financial foundation behind default-disabled `NEXT_PUBLIC_FEES_ENABLED` (`src/lib/money.ts`, `src/lib/fees-api.ts`, `src/components/account/fees-integration.tsx`). **Open backend dependency H1:** `fee_rules.note` remains readable by Accountants via direct PostgREST `SELECT` under `000700` RLS — UI hiding is defense in depth only until a separately approved backend migration restricts it. **`RequestKeyManager` (M4)** is experimental/in-memory/single-slot/non-actor-bound and must be hardened before Phase 06C.1B mutations. Target display-name lookup (**L2**) is deferred to Phase 06C.1C.
+   - **Remaining Phase 06C work:** Fee structure & rules writes (06C.1B), target display labels (06C.1C), billing settings, late-fee policy (default OFF), concessions & waivers, monthly generation, mobile-first fee collection, client-side on-demand PDF receipts (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`, dashboard/reports/pending fees, and manual WhatsApp reminder/share previews.
 3. **Staging E2E & Private Beta Readiness** — Full migration ledger check (`000100` → `000900`), encrypted off-site backups covering `fee_private`, custom SMTP with SPF/DKIM/DMARC, real two-institute staging verification for Admin & Accountant, gradual flag rollout.
 
 ---

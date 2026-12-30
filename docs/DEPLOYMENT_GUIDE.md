@@ -19,7 +19,8 @@ All `NEXT_PUBLIC_*` variables are **inlined into static JavaScript at build time
 | `NEXT_PUBLIC_WHATSAPP_NUMBER`          | Country code + digits (`8..15` digits, optional leading `+`) | unset     | Malformed values hide links                           | Optional public sales enquiry link on marketing homepage                                          |
 
 > **Flag independence:** Students, Classes, and Fees flags are independent build-time switches. **Keep `NEXT_PUBLIC_REGISTRATION_ENABLED`, `NEXT_PUBLIC_STUDENTS_ENABLED`, `NEXT_PUBLIC_CLASSES_ENABLED`, and `NEXT_PUBLIC_FEES_ENABLED` unset or `false` in production** until staging verification passes and the owner approves rollout.
-> **CI note:** `.github/workflows/validate.yml` builds with **synthetic** URL/key (`https://myfeedeskfixtureonly.supabase.co`, `sb_publishable_offline_test_fixture`) and all four flags set to `"true"` while Playwright intercepts every network request.
+> **CI note:** `.github/workflows/validate.yml` builds with **synthetic** URL/key (`https://myfeedeskfixtureonly.supabase.co`, `sb_publishable_offline_test_fixture`) and all four flags set to `"true"` while Playwright intercepts every network request. A separate flag-OFF step in the `prototype` job rebuilds with `NEXT_PUBLIC_FEES_ENABLED="false"` and verifies zero financial RPC requests in Chromium (`320px` and `1440px`).
+> **Open backend dependency (H1):** `public.fee_rules.note` remains directly selectable by active Accountants under `000700` RLS. Do not activate `NEXT_PUBLIC_FEES_ENABLED` in production until owner approves the permission policy and any required backend migration is verified.
 
 ---
 

@@ -25,12 +25,14 @@ import {
   formatIstDate,
   formatIstTimestamp,
   formatPaiseToINR,
+  todayInKolkata,
 } from "@/lib/money";
 import "./fees-integration.css";
 
 type Props = {
   institute: { id: string; name: string; admin: boolean };
   onBackToDashboard?: () => void;
+  onRevalidate?: () => void;
 };
 
 type LoadState =
@@ -96,10 +98,13 @@ function shortRef(id: string | null): string {
 export default function FeesFoundation({
   institute,
   onBackToDashboard,
+  onRevalidate,
 }: Props) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [refreshTick, setRefreshTick] = useState(0);
   const requestSeq = useRef(0);
+  const autoRevalidated = useRef(false);
+  const todayIst = todayInKolkata();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -127,8 +132,18 @@ export default function FeesFoundation({
         if (controller.signal.aborted || seq !== requestSeq.current) return;
         if (!res.ok) {
           setState({ status: "error", error: res.error });
+          // Automatically re-verify session/membership once on invalid auth.
+          if (
+            res.error.kind === "auth_invalid" &&
+            !autoRevalidated.current &&
+            onRevalidate
+          ) {
+            autoRevalidated.current = true;
+            onRevalidate();
+          }
           return;
         }
+        autoRevalidated.current = false;
         setState({ status: "ready", data: res.data });
       },
     );
@@ -136,7 +151,7 @@ export default function FeesFoundation({
     return () => {
       controller.abort();
     };
-  }, [institute.id, refreshTick]);
+  }, [institute.id, refreshTick, onRevalidate]);
 
   function reload() {
     setState({ status: "loading" });
@@ -200,10 +215,19 @@ export default function FeesFoundation({
             <span>{state.error.message}</span>
           </div>
           <div className="fi-head-actions">
-            <button type="button" className="fi-btn" onClick={reload}>
-              <RefreshCw size={15} aria-hidden="true" />
-              Try again
-            </button>
+            {(state.error.kind === "permission_denied" ||
+              state.error.kind === "auth_invalid") &&
+            onRevalidate ? (
+              <button type="button" className="fi-btn" onClick={onRevalidate}>
+                <ShieldCheck size={15} aria-hidden="true" />
+                Re-verify access
+              </button>
+            ) : (
+              <button type="button" className="fi-btn" onClick={reload}>
+                <RefreshCw size={15} aria-hidden="true" />
+                Try again
+              </button>
+            )}
             {onBackToDashboard && (
               <button
                 type="button"
@@ -302,7 +326,7 @@ export default function FeesFoundation({
             {!institute.admin && (
               <p className="fi-note">
                 You are signed in as an Accountant. Fee configuration is
-                read-only and sensitive internal notes are hidden.
+                read-only; operational rule notes are hidden in this view.
               </p>
             )}
           </section>
@@ -404,15 +428,24 @@ export default function FeesFoundation({
               <div className="fi-card-head">
                 <h2 id="fi-late-heading">
                   <Clock size={18} aria-hidden="true" />
-                  Late-fee policy
+                  Latest saved late-fee policy
                 </h2>
                 {state.data.config.late_fee_policy ? (
                   <span
-                    className={`fi-badge ${state.data.config.late_fee_policy.enabled ? "fi-badge--warn" : "fi-badge--muted"}`}
+                    className={`fi-badge ${
+                      state.data.config.late_fee_policy.effective_from >
+                      todayIst
+                        ? "fi-badge--info"
+                        : state.data.config.late_fee_policy.enabled
+                          ? "fi-badge--warn"
+                          : "fi-badge--muted"
+                    }`}
                   >
-                    {state.data.config.late_fee_policy.enabled
-                      ? `Enabled · v${state.data.config.late_fee_policy.policy_version}`
-                      : `Off · v${state.data.config.late_fee_policy.policy_version}`}
+                    {state.data.config.late_fee_policy.effective_from > todayIst
+                      ? `Scheduled · v${state.data.config.late_fee_policy.policy_version}`
+                      : state.data.config.late_fee_policy.enabled
+                        ? `Applicable · v${state.data.config.late_fee_policy.policy_version}`
+                        : `Off · v${state.data.config.late_fee_policy.policy_version}`}
                   </span>
                 ) : (
                   <span className="fi-badge fi-badge--muted">
@@ -422,69 +455,83 @@ export default function FeesFoundation({
               </div>
 
               {state.data.config.late_fee_policy ? (
-                <dl className="fi-meta-grid">
-                  <div className="fi-meta-item">
-                    <dt>Status</dt>
-                    <dd>
-                      {state.data.config.late_fee_policy.enabled
-                        ? "Enabled"
-                        : "Disabled"}
-                    </dd>
-                  </div>
-                  <div className="fi-meta-item">
-                    <dt>Mode</dt>
-                    <dd>
-                      {state.data.config.late_fee_policy.mode === "fixed"
-                        ? "Fixed fee"
-                        : "Daily fee"}
-                    </dd>
-                  </div>
-                  <div className="fi-meta-item">
-                    <dt>Amount</dt>
-                    <dd>
-                      {formatPaiseToINR(
-                        state.data.config.late_fee_policy.amount_paise,
-                      )}
-                      {state.data.config.late_fee_policy.mode === "daily"
-                        ? " / day"
-                        : ""}
-                    </dd>
-                  </div>
-                  <div className="fi-meta-item">
-                    <dt>Max cap</dt>
-                    <dd>
-                      {state.data.config.late_fee_policy.max_cap_paise === 0
-                        ? "No cap"
-                        : formatPaiseToINR(
-                            state.data.config.late_fee_policy.max_cap_paise,
-                          )}
-                    </dd>
-                  </div>
-                  <div className="fi-meta-item">
-                    <dt>Due day &amp; grace</dt>
-                    <dd>
-                      Day {state.data.config.late_fee_policy.due_day} ·{" "}
-                      {state.data.config.late_fee_policy.grace_days}d grace
-                    </dd>
-                  </div>
-                  <div className="fi-meta-item">
-                    <dt>Partial balance</dt>
-                    <dd>
-                      {state.data.config.late_fee_policy
-                        .apply_on_partial_balance
-                        ? "Applies"
-                        : "Skipped"}
-                    </dd>
-                  </div>
-                  <div className="fi-meta-item">
-                    <dt>Effective from</dt>
-                    <dd>
-                      {formatIstDate(
-                        state.data.config.late_fee_policy.effective_from,
-                      )}
-                    </dd>
-                  </div>
-                </dl>
+                <>
+                  {state.data.config.late_fee_policy.effective_from >
+                    todayIst && (
+                    <p className="fi-note">
+                      Latest saved policy is scheduled for{" "}
+                      <strong>
+                        {formatIstDate(
+                          state.data.config.late_fee_policy.effective_from,
+                        )}
+                      </strong>{" "}
+                      (IST) and is not yet applicable today.
+                    </p>
+                  )}
+                  <dl className="fi-meta-grid">
+                    <div className="fi-meta-item">
+                      <dt>Status</dt>
+                      <dd>
+                        {state.data.config.late_fee_policy.enabled
+                          ? "Enabled"
+                          : "Disabled"}
+                      </dd>
+                    </div>
+                    <div className="fi-meta-item">
+                      <dt>Mode</dt>
+                      <dd>
+                        {state.data.config.late_fee_policy.mode === "fixed"
+                          ? "Fixed fee"
+                          : "Daily fee"}
+                      </dd>
+                    </div>
+                    <div className="fi-meta-item">
+                      <dt>Amount</dt>
+                      <dd>
+                        {formatPaiseToINR(
+                          state.data.config.late_fee_policy.amount_paise,
+                        )}
+                        {state.data.config.late_fee_policy.mode === "daily"
+                          ? " / day"
+                          : ""}
+                      </dd>
+                    </div>
+                    <div className="fi-meta-item">
+                      <dt>Max cap</dt>
+                      <dd>
+                        {state.data.config.late_fee_policy.max_cap_paise === 0
+                          ? "No cap"
+                          : formatPaiseToINR(
+                              state.data.config.late_fee_policy.max_cap_paise,
+                            )}
+                      </dd>
+                    </div>
+                    <div className="fi-meta-item">
+                      <dt>Due day &amp; grace</dt>
+                      <dd>
+                        Day {state.data.config.late_fee_policy.due_day} ·{" "}
+                        {state.data.config.late_fee_policy.grace_days}d grace
+                      </dd>
+                    </div>
+                    <div className="fi-meta-item">
+                      <dt>Partial balance</dt>
+                      <dd>
+                        {state.data.config.late_fee_policy
+                          .apply_on_partial_balance
+                          ? "Applies"
+                          : "Skipped"}
+                      </dd>
+                    </div>
+                    <div className="fi-meta-item">
+                      <dt>Effective from (IST)</dt>
+                      <dd>
+                        {formatIstDate(
+                          state.data.config.late_fee_policy.effective_from,
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                </>
               ) : (
                 <div className="fi-empty">
                   <strong>Late fees are off by default</strong>
@@ -554,8 +601,11 @@ export default function FeesFoundation({
             </div>
 
             <p className="fi-note">
-              Priority order: Student agreement → Batch override → Class
-              default. Explicit ₹0 rules differ from missing fee configuration.
+              Resolution order: Student rule → Batch rule → Batch monthly
+              default (tuition only) → Class rule → Class monthly default
+              (tuition only). Explicit ₹0 rules differ from missing fee
+              configuration. Dates use Asia/Kolkata; target display names are
+              planned for Phase 06C.1C.
             </p>
 
             {state.data.config.active_rules.length > 0 ? (
@@ -614,11 +664,19 @@ export default function FeesFoundation({
                             </td>
                             <td>
                               <span
-                                className={`fi-badge ${rule.status === "active" ? "fi-badge--ok" : "fi-badge--muted"}`}
+                                className={`fi-badge ${
+                                  rule.status === "retired"
+                                    ? "fi-badge--muted"
+                                    : rule.effective_from > todayIst
+                                      ? "fi-badge--info"
+                                      : "fi-badge--ok"
+                                }`}
                               >
-                                {rule.status === "active"
-                                  ? `Active · v${rule.version}`
-                                  : `Retired · v${rule.version}`}
+                                {rule.status === "retired"
+                                  ? `Retired · v${rule.version}`
+                                  : rule.effective_from > todayIst
+                                    ? `Scheduled · v${rule.version}`
+                                    : `Applicable · v${rule.version}`}
                               </span>
                             </td>
                             {institute.admin && <td>{rule.note ?? "—"}</td>}
@@ -645,8 +703,12 @@ export default function FeesFoundation({
                             {targetId ? ` · Ref: ${shortRef(targetId)}` : ""}
                           </span>
                           <span>
-                            Effective {formatIstDate(rule.effective_from)} · v
-                            {rule.version}
+                            {rule.status === "retired"
+                              ? `Retired${rule.retired_on ? ` ${formatIstDate(rule.retired_on)}` : ""}`
+                              : rule.effective_from > todayIst
+                                ? `Scheduled ${formatIstDate(rule.effective_from)}`
+                                : `Effective ${formatIstDate(rule.effective_from)}`}{" "}
+                            · v{rule.version}
                           </span>
                           {institute.admin && rule.note && (
                             <span>Note: {rule.note}</span>

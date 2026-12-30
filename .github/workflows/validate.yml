@@ -102,6 +102,14 @@ jobs:
           exit "${status}"
       - name: Run Playwright E2E (${{ matrix.browser }})
         run: npm run test:e2e -- --project="${{ matrix.browser }}-*"
+      - name: Verify zero financial RPCs with NEXT_PUBLIC_FEES_ENABLED=false
+        if: matrix.browser == 'chromium'
+        env:
+          NEXT_PUBLIC_FEES_ENABLED: "false"
+        run: |
+          npm run build
+          npm run verify:export
+          npm run test:e2e -- tests/fees-integration.spec.ts --project="chromium-320" --project="chromium-1440"
 
   database:
     runs-on: ubuntu-latest

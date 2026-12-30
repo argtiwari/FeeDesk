@@ -58,9 +58,11 @@ const Fees = dynamic(() => import("./fees-integration"), {
 export default function WorkspaceView({
   workspace,
   logout,
+  onRevalidate,
 }: {
   workspace: Workspace;
   logout: () => void;
+  onRevalidate?: () => void;
 }) {
   const [choice, choose] = useState(0);
   const [page, go] = useState(0);
@@ -97,6 +99,9 @@ export default function WorkspaceView({
       key={title}
       href="#workspace"
       aria-current={page === index ? "page" : undefined}
+      onFocus={(e) => {
+        e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest" });
+      }}
       onClick={(e) => {
         e.preventDefault();
         if (index === page || !leave()) return;
@@ -119,6 +124,12 @@ export default function WorkspaceView({
         </div>
         <nav aria-label="Workspace">{links}</nav>
         <Link
+          onFocus={(e) => {
+            e.currentTarget.scrollIntoView({
+              inline: "nearest",
+              block: "nearest",
+            });
+          }}
           onClick={(e) => {
             if (!leave()) e.preventDefault();
           }}
@@ -149,6 +160,12 @@ export default function WorkspaceView({
               ref={trigger}
               aria-expanded={menu}
               aria-label="Account menu"
+              onFocus={(e) => {
+                e.currentTarget.scrollIntoView({
+                  inline: "nearest",
+                  block: "nearest",
+                });
+              }}
               onClick={(e) => {
                 e.currentTarget.focus();
                 open(!menu);
@@ -188,6 +205,12 @@ export default function WorkspaceView({
                   </label>
                 )}
                 <Link
+                  onFocus={(e) => {
+                    e.currentTarget.scrollIntoView({
+                      inline: "nearest",
+                      block: "nearest",
+                    });
+                  }}
                   onClick={(e) => {
                     if (!leave()) e.preventDefault();
                   }}
@@ -235,6 +258,7 @@ export default function WorkspaceView({
               key={office.id + String(office.admin)}
               institute={office}
               onBackToDashboard={() => go(0)}
+              onRevalidate={onRevalidate}
             />
           ) : page === 0 ? (
             <>
@@ -288,7 +312,7 @@ export default function WorkspaceView({
           )}
         </main>
       </div>
-      <div className="mobile">
+      <div className={links.length > 5 ? "mobile mobile-scrollable" : "mobile"}>
         <nav
           aria-label="Workspace"
           style={{
