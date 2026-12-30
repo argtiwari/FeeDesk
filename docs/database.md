@@ -7,8 +7,8 @@ The website and demo continue to use static data. Only the SQL migrations in `su
 | Table                   | Relationship and policy                                                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | institute_applications  | One per confirmed applicant. Own status only. See [manual provisioning](onboarding.md).                                                       |
-| profiles                | One per Auth user, keyed by auth.users.id. Authenticated users can read only themselves.                                                      |
-| institutes              | Root of each tenant. Only active members can read their institute.                                                                            |
+| profiles                | One per Auth user, keyed by auth.users.id. Users can read their own profile and edit only their name and mobile.                              |
+| institutes              | Root of each tenant. Active members can read. Active admins with a current term can update settings.                                          |
 | institute_memberships   | One role per institute and profile. Admins see the roster. Accountants see their own active membership.                                       |
 | subscription_plans      | Shared read-only catalog for authenticated users. Change through reviewed migrations.                                                         |
 | institute_subscriptions | One current plan per institute. Active members can read it.                                                                                   |
@@ -16,7 +16,7 @@ The website and demo continue to use static data. Only the SQL migrations in `su
 | classes                 | One parent institute and session. Optional monthly default in integer paise.                                                                  |
 | batches                 | Belongs to a class in the same institute and session.                                                                                         |
 | students                | Each belongs to a batch in the same institute. The UUID and case-insensitive institute student code stay fixed. Deactivate to retain history. |
-| audit_logs              | Admins read their institute's events. Only triggers append records.                                                                           |
+| audit_logs              | Admins read their institute's events. Triggers and the privileged logo audit function append records.                                         |
 
 Active admins manage the hierarchy through RPCs and can admit and edit students through RPCs. Active accountants can read the hierarchy and roster and admit active students. They cannot edit or deactivate students, manage sessions or batches, or change memberships or subscriptions. Neither can delete records or change tenant keys. The private membership helper uses auth.uid() and the live membership row. Suspension removes tenant access on subsequent requests. The catalog and the caller's own profile remain independent of membership.
 
@@ -61,7 +61,7 @@ order by id limit 50;
 
 - Use the public create, update and set-status functions for each of session, class and batch. Direct hierarchy mutations are denied. Bind every edit argument, including explicit nulls to clear optional defaults. A class can have zero or one active default batch. Check for conflicts when restoring. An archived ancestor closes admissions without rewriting descendant statuses. Explicitly archived children stay archived on parent restore.
 - New active enrollments, transfers and reactivations require an open destination. Dated sessions include both endpoints in Asia/Kolkata. Ongoing sessions have no bounds. Ending a term never deactivates students. Admission dates may predate the current session but cannot be newly set in the future.
-- Existing student column grants still support imported codes. Each student has one current batch. The audit trail is not an enrollment ledger. Before wiring the preview to real transfers, provide atomic history and restrict direct writes accordingly. Never recompute historical charges from editable defaults.
+- At 00500, student column grants still support imported codes. From 00600 use the admission RPC for admin imports and the transfer RPC for atomic batch changes and history. Direct roster writes are revoked. Never recompute historical charges from editable defaults.
 - At the default READ COMMITTED isolation level, hierarchy and enrollment writes lock the subscription, then recheck authority and term validity. Inserts take that lock before numbering. UPDATE already holds a student row before row triggers run. Keep hierarchy operations free of roster row locks. Use one tenant and deterministic row order per transaction. Retry the whole transaction on serialization failure or deadlock.
 - Before release reconcile the ledger with the earlier 20261224000400 settings migration (PR #10). Run the [read-only preflight](../supabase/verification/preflight_05b1.sql) before 00500, review closed terms, resolve invalid names, duplicate groups and nonfinite dates with the owner, and inspect actual grants and function owners. Verify a restorable backup, rehearse on staging and apply the migration transactionally only with approval. Each session with batches gets one General class. Only a sole legacy batch becomes default. Compare keys, counts and counters after upgrade. Allow a maintenance window for table locks and index creation.
 
@@ -97,23 +97,9 @@ bash supabase/tests/run.sh
 
 The script creates a new socket-only cluster in a private temporary directory, applies migrations in order, runs role and concurrent tests, and discards only that cluster. The bootstrap emulates Auth IDs and JWT subjects. Never run the test SQL against a linked database. Use a new timestamped migration for each change. Never edit an applied migration. Review generated SQL for grants, RLS and data preservation.
 
-## Connect a hosted project later
+## Hosted migration boundary
 
-No connection is required now. After approval, use a separate empty Supabase staging project first.
-
-1. In Supabase create the project, record its region and PostgreSQL version, and save the database password in a password manager. Copy the project reference from Project Settings → General.
-2. On a trusted workstation with Node 24, Docker and the repository checked out, run the following commands from the repository root. Replace PROJECT_REF with the verified reference. Authenticate in the browser and enter the database password only at the CLI prompt.
-
-```sh
-npx supabase@2 login
-npx supabase@2 projects list
-npx supabase@2 link --project-ref PROJECT_REF
-npx supabase@2 migration list --linked
-npx supabase@2 db push --linked --dry-run
-```
-
-3. Stop for unexpected migrations, schema conflicts or an existing project with data. Verify the target, backup and pending SQL. Only after separate migration approval run `npx supabase@2 db push --linked`, then `npx supabase@2 migration list --linked`.
-4. Verify RLS and grants in staging, test two fictional institutes using real Auth tokens and confirm the private schema is unexposed. Repeat the review for production separately. No Cloudflare variables, website changes or service keys are required. Never run a linked reset.
+Follow the [private beta staging procedure](../supabase/verification/README.md) from the combined checkout. Use only a reviewed, version-bounded workdir with a verified staging reference. A repository-root push would include later work. Production needs separate review and authorization.
 
 ## Backup and recovery
 
@@ -134,4 +120,6 @@ Record the deployed migration commit and table counts alongside the export. Priv
 
 ## Hosted access checks
 
-Use the [Phase 02C staging procedure](../supabase/verification/README.md) after separate approval. The existing local database tests remain responsible for concurrency and expiry regression coverage.
+Use the [combined staging procedure](../supabase/verification/README.md) after separate approval. The existing local database tests remain responsible for concurrency and expiry regression coverage.
+
+See [account settings](account-settings.md) for profile backfill, private Storage, logo audit and aggregate subscription access.

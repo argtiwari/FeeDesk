@@ -486,3 +486,70 @@
   max-width: 300px;
   margin-top: 8px;
 }
+.forgot {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  width: fit-content;
+  color: #124fd4;
+  font-weight: 600;
+  font-size: 14px;
+}
+.forgot ~ .sign-submit {
+  margin-top: 8px;
+}
+.recovery-icon {
+  background: #eaf2ff;
+  color: #155eef;
+  padding: 10px;
+  border-radius: 14px;
+  margin: 0 auto 18px;
+}
+@media (min-width: 900px) {
+  .recovery-icon {
+    margin-left: 0;
+  }
+  .recovery h1 {
+    font-size: clamp(32px, 3vw, 42px);
+  }
+}
+.password-box {
+  position: relative;
+}
+.password-box input {
+  padding-right: 48px;
+}
+.password-box button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 100%;
+  color: #435371;
+}
+.primary-action {
+  padding: 11px 20px;
+  background: #155eef;
+  color: white;
+  border-radius: 9px;
+  font-weight: 650;
+}
+.primary-action:disabled {
+  background: #536786;
+}
+.security-form label {
+  display: block;
+  margin: 15px 0 6px;
+}
+.security-form .primary-action {
+  margin-top: 20px;
+}
+.security-form [role="alert"] {
+  margin-top: 12px;
+  color: #ae2519;
+}
+.recovery .primary-action {
+  width: 100%;
+}
