@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, useRef, type FormEvent } from "react";
 import { browserClient } from "@/lib/supabase";
+import { invalidateFinancialSession } from "@/lib/request-keys";
 
 export default function Login() {
   const [state, setState] = useState<
@@ -35,8 +36,10 @@ export default function Login() {
       if (session) {
         setEntering(true);
         window.location.replace("/app/");
-      } else if (event === "INITIAL_SESSION" || event === "SIGNED_OUT")
+      } else if (event === "INITIAL_SESSION" || event === "SIGNED_OUT") {
+        if (event === "SIGNED_OUT") invalidateFinancialSession();
         setState("ready");
+      }
     });
     return () => subscription.unsubscribe();
   }, []);

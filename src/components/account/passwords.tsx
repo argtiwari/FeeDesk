@@ -1,6 +1,7 @@
 import { Eye, EyeOff } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { browserClient, temporaryAuth } from "@/lib/supabase";
+import { invalidateFinancialSession } from "@/lib/request-keys";
 
 function Secret({ name, label }: { name: string; label: string }) {
   const [show, toggle] = useState(false);
@@ -71,6 +72,7 @@ export default function Passwords(props: Mode) {
       );
       if (result.error) throw result.error;
       saved = true;
+      invalidateFinancialSession();
       form.reset();
       if (!reset) props.changed(false);
       const { error } = await auth.signOut({ scope: "global" });

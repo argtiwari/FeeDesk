@@ -65,6 +65,7 @@ export default function Protected() {
           } = await db.auth.getSession();
           if (signal.aborted) return;
           if (!session) {
+            invalidateFinancialSession();
             window.location.replace("/login/");
             return;
           }
@@ -84,6 +85,7 @@ export default function Protected() {
               await logout();
               return;
             }
+            invalidateFinancialSession();
             setState("error");
             return;
           }
@@ -95,6 +97,9 @@ export default function Protected() {
             user.email_confirmed_at ? (user.email ?? "") : "",
           );
           if (signal.aborted) return;
+          if (!workspace) {
+            invalidateFinancialSession();
+          }
           retain(workspace);
           if (!workspace && registrationEnabled) {
             const { data } = await db
@@ -116,7 +121,12 @@ export default function Protected() {
     }
     const {
       data: { subscription },
-    } = db.auth.onAuthStateChange(refresh);
+    } = db.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT" || !session) {
+        invalidateFinancialSession();
+      }
+      refresh();
+    });
     revalidateRef.current = refresh;
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pageshow", refresh);

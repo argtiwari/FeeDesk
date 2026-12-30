@@ -11,6 +11,7 @@ import {
   LogOut,
 } from "lucide-react";
 import { browserClient, type Workspace } from "@/lib/supabase";
+import { invalidateFinancialSession } from "@/lib/request-keys";
 import { regions, instituteTypes } from "@/lib/institute-options";
 import Branding, { type useLogo } from "./branding";
 import Passwords from "./passwords";
@@ -348,6 +349,7 @@ function Security({ info }: { info: Props }) {
         scope: "global",
       });
       if (error) throw error;
+      invalidateFinancialSession();
       info.mark(false);
       window.location.replace("/login/");
     } catch {

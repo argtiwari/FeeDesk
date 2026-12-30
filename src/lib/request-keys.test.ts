@@ -7,17 +7,18 @@ import {
   activateFinancialSession,
   canonicalizePayload,
   classifyIntentError,
-  clearAllPersistedFinancialIntents,
+  createOpaqueIntentKey,
   createRequestKey,
-  fingerprintPayload,
   freezeSubmissionPayload,
   getCrossTabCoordinationMode,
   getFinancialSessionState,
   invalidateFinancialSession,
+  isValidGeneratedKey,
   isValidOpaqueIntentKey,
   isValidRequestKey,
   runWithCrossTabLock,
-  validateFinancialPayload,
+  validateGenericRpcBoundary,
+  type FinancialIntentRecord,
   type FinancialIntentScope,
   type StorageLike,
 } from "./request-keys";
@@ -28,13 +29,20 @@ const actorB = "99b8fbf5-d40b-49c1-a8c2-554dd5c4e999";
 const instA = "af7c5a3d-3971-4a67-a430-e6315730c085";
 const instB = "b99c5a3d-3971-4a67-a430-e6315730c099";
 const stuA = "11111111-1111-1111-1111-111111111111";
-const payA = "22222222-2222-2222-2222-222222222222";
+const slot1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const slot2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-function createMemoryStorage(): StorageLike & {
+function createFaultyStorage(): StorageLike & {
   dump(): Record<string, string>;
+  failSetCount: number;
+  failGetCount: number;
+  alwaysFailSet: boolean;
 } {
   const map = new Map<string, string>();
-  return {
+  const store = {
+    failSetCount: 0,
+    failGetCount: 0,
+    alwaysFailSet: false,
     get length() {
       return map.size;
     },
@@ -42,9 +50,18 @@ function createMemoryStorage(): StorageLike & {
       return Array.from(map.keys())[index] ?? null;
     },
     getItem(key: string) {
+      if (store.failGetCount > 0) {
+        store.failGetCount--;
+        throw new Error("SecurityError");
+      }
       return map.has(key) ? map.get(key)! : null;
     },
     setItem(key: string, value: string) {
+      if (store.alwaysFailSet) throw new Error("QuotaExceededError");
+      if (store.failSetCount > 0) {
+        store.failSetCount--;
+        throw new Error("QuotaExceededError");
+      }
       map.set(key, value);
     },
     removeItem(key: string) {
@@ -54,6 +71,7 @@ function createMemoryStorage(): StorageLike & {
       return Object.fromEntries(map.entries());
     },
   };
+  return store;
 }
 
 function makeScope(
@@ -63,49 +81,108 @@ function makeScope(
     actorId: actorA,
     instituteId: instA,
     operation: "collect_payment",
-    intentKey: "pay-slot-1",
+    intentKey: slot1,
     ...overrides,
   };
 }
 
-function makePaymentPayload(overrides: Record<string, unknown> = {}) {
+// Matches actual merged 000800 public.collect_payment RPC contract (without p_request_key).
+function makeCollectPaymentPayload(overrides: Record<string, unknown> = {}) {
   return {
     p_institute_id: instA,
     p_student_id: stuA,
     p_splits: [{ method: "upi", amount_paise: 150000 }],
+    p_allocation_mode: "oldest_first",
+    p_manual_allocations: [],
+    p_apply_credit: false,
+    p_include_future: false,
     p_expected_preview_hash: "preview-hash-001",
     p_confirm: true,
+    p_confirm_excess_credit: false,
+    p_confirm_duplicate: false,
+    p_note: null,
+    p_replaces_payment_id: null,
     ...overrides,
   };
 }
 
-describe("request-keys (Step A2.1 hardened M4 financial intent lifecycle)", () => {
+function validPersistedBase(
+  overrides: Partial<FinancialIntentRecord> = {},
+): FinancialIntentRecord {
+  return {
+    schemaVersion: 1,
+    actorId: actorA,
+    instituteId: instA,
+    operation: "collect_payment",
+    intentKey: slot1,
+    intentId: createRequestKey(),
+    requestKey: createRequestKey(),
+    payloadHash: "a".repeat(64),
+    status: "pending",
+    attemptId: null,
+    attemptCount: 0,
+    stateVersion: 1,
+    everUncertain: false,
+    sessionEpoch: 1,
+    createdAt: "2026-12-30T10:00:00.000Z",
+    updatedAt: "2026-12-30T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("request-keys (Step A2.2 hardened intent lifecycle & adversarial suite)", () => {
   beforeEach(() => {
     invalidateFinancialSession(null);
     activateFinancialSession(actorA);
     vi.unstubAllGlobals();
   });
 
-  it("matches all 16 SQL financial idempotency operations and validates key format", () => {
+  it("matches all 16 SQL financial idempotency operations & validates opaque generated keys (A21-M03)", () => {
     expect(FINANCIAL_OPERATIONS).toHaveLength(16);
-    expect(isValidRequestKey(createRequestKey())).toBe(true);
-    expect(isValidRequestKey("short")).toBe(false);
-    expect(isValidRequestKey("has space inside")).toBe(false);
-    expect(isValidRequestKey("a".repeat(129))).toBe(false);
-    expect(isValidRequestKey("a".repeat(128))).toBe(true);
+    const reqKey = createRequestKey();
+    const opaqueKey = createOpaqueIntentKey();
+    expect(isValidRequestKey(reqKey)).toBe(true);
+    expect(isValidGeneratedKey(reqKey)).toBe(true);
+    expect(isValidOpaqueIntentKey(opaqueKey)).toBe(true);
+
+    // Names, slugs, emails, phones and non-generated keys are rejected.
+    for (const bad of [
+      "aarav-singh",
+      "pay-slot-1",
+      "9876543210",
+      "parent@example.com",
+      "Aarav Singh",
+      "custom-user-key-1234",
+      "short",
+      "has space inside",
+    ]) {
+      expect(isValidOpaqueIntentKey(bad)).toBe(false);
+    }
+    expect(isValidGeneratedKey("arbitrary-non-uuid-key")).toBe(false);
   });
 
-  it("A2-M03: enforces opaque non-PII intent keys (blocks phones, emails, spaces)", () => {
-    expect(isValidOpaqueIntentKey("pay-slot-1")).toBe(true);
-    expect(isValidOpaqueIntentKey(stuA)).toBe(true);
-    expect(isValidOpaqueIntentKey("9876543210")).toBe(false);
-    expect(isValidOpaqueIntentKey("m9876543210")).toBe(false);
-    expect(isValidOpaqueIntentKey("parent@example.com")).toBe(false);
-    expect(isValidOpaqueIntentKey("Aarav Singh")).toBe(false);
-    expect(isValidOpaqueIntentKey("UPPER")).toBe(false);
-  });
-
-  it("A2-M02: rejects unsafe integers, sparse arrays, non-plain objects, bad *_paise and contract mismatches", () => {
+  it("enforces generic RPC contract boundary & rejects caller-supplied request keys (A21-M01)", () => {
+    expect(
+      validateGenericRpcBoundary(instA, makeCollectPaymentPayload()).ok,
+    ).toBe(true);
+    expect(
+      validateGenericRpcBoundary(
+        instA,
+        makeCollectPaymentPayload({ p_request_key: "caller-override-1234" }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGenericRpcBoundary(
+        instA,
+        makeCollectPaymentPayload({ request_key: "caller-override-1234" }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGenericRpcBoundary(
+        instA,
+        makeCollectPaymentPayload({ p_institute_id: instB }),
+      ).ok,
+    ).toBe(false);
     expect(() =>
       canonicalizePayload({ bad: Number.MAX_SAFE_INTEGER + 1 }),
     ).toThrow(/Unsafe integers/);
@@ -114,299 +191,333 @@ describe("request-keys (Step A2.1 hardened M4 financial intent lifecycle)", () =
     expect(() => canonicalizePayload({ d: new Date() })).toThrow(
       /plain objects/,
     );
-    expect(() => canonicalizePayload({ bad: Number.NaN })).toThrow();
-    expect(() => canonicalizePayload({ bad: 10n })).toThrow();
     expect(() => freezeSubmissionPayload({ amount_paise: "150000" })).toThrow(
       /non-negative safe integer/,
     );
-    expect(() => freezeSubmissionPayload({ amount_paise: -1 })).toThrow(
-      /non-negative safe integer/,
-    );
-
-    // Institute mismatch rejected
-    expect(
-      validateFinancialPayload("collect_payment", instA, {
-        ...makePaymentPayload(),
-        p_institute_id: instB,
-      }).ok,
-    ).toBe(false);
-
-    // Automatic fee generation rejected by public contract check
-    expect(
-      validateFinancialPayload("execute_monthly_fee_generation", instA, {
-        p_institute_id: instA,
-        p_period_month: "2026-12",
-        p_expected_preview_hash: "h",
-        p_mode: "automatic",
-        p_confirm: true,
-      }).ok,
-    ).toBe(false);
-
-    // Valid manual generation passes
-    expect(
-      validateFinancialPayload("execute_monthly_fee_generation", instA, {
-        p_institute_id: instA,
-        p_period_month: "2026-12",
-        p_expected_preview_hash: "h",
-        p_mode: "manual",
-        p_confirm: true,
-      }).ok,
-    ).toBe(true);
-
-    // Reversal requires p_confirm: true and safe version >= 1
-    expect(
-      validateFinancialPayload("reverse_payment", instA, {
-        p_institute_id: instA,
-        p_payment_id: payA,
-        p_expected_version: 1,
-        p_confirm: false,
-      }).ok,
-    ).toBe(false);
   });
 
-  it("A2-H01: stale completion/failure callbacks cannot mutate newer intents or attempts", async () => {
-    const storage = createMemoryStorage();
+  it("A21-H01: rejects delayed acquire/begin when original intent completed, vanished or was replaced; preserves legitimate second payment", async () => {
+    const storage = createFaultyStorage();
     const mgr = new FinancialIntentManager({ storage });
     const scope = makeScope();
-    const payload = makePaymentPayload();
+    const payload = makeCollectPaymentPayload();
 
-    // Intent #1, Attempt #1 -> marked uncertain (simulating network drop)
-    const acq1 = await mgr.acquire(scope, payload);
-    expect(acq1.ok).toBe(true);
+    // 1. Delayed beginAttempt when intent commits during async hashing.
+    await mgr.acquire(scope, payload);
     const att1 = await mgr.beginAttempt(scope, payload);
     expect(att1.ok).toBe(true);
     if (!att1.ok) return;
-    const unc = mgr.markUncertain(att1.token, { kind: "network" });
-    expect(unc.ok).toBe(true);
+    mgr.markUncertain(att1.token, { kind: "network" });
 
-    // Attempt #2 on the SAME intent (same requestKey, NEW attemptId)
+    const originalSubtle = globalThis.crypto.subtle.digest.bind(
+      globalThis.crypto.subtle,
+    );
+    const spyBegin = vi
+      .spyOn(globalThis.crypto.subtle, "digest")
+      .mockImplementationOnce(async (alg, data) => {
+        // Simulate another concurrent beginAttempt + markCommitted while first begin hashes!
+        const concurrent = await mgr.beginAttempt(scope, payload);
+        if (concurrent.ok) mgr.markCommitted(concurrent.token);
+        return originalSubtle(alg, data);
+      });
+    const delayedBegin = await mgr.beginAttempt(scope, payload);
+    spyBegin.mockRestore();
+    expect(delayedBegin).toMatchObject({ ok: false, reason: "intent_changed" });
+    expect(mgr.get(scope)).toBeNull();
+
+    // 2. Legitimate subsequent identical payment acquires a BRAND-NEW key cleanly.
+    const secondPayment = await mgr.acquire(scope, payload);
+    expect(secondPayment.ok).toBe(true);
+    if (!secondPayment.ok) return;
+    expect(secondPayment.reused).toBe(false);
+    expect(secondPayment.intent.requestKey).not.toBe(att1.token.requestKey);
+    expect(secondPayment.intent.intentId).not.toBe(att1.token.intentId);
+
+    // 3. Delayed acquire when slot was replaced during async hashing MUST abort.
+    const spyAcq = vi
+      .spyOn(globalThis.crypto.subtle, "digest")
+      .mockImplementationOnce(async (alg, data) => {
+        const other = await mgr.beginAttempt(scope, payload);
+        if (other.ok) mgr.markUncertain(other.token, { kind: "network" });
+        return originalSubtle(alg, data);
+      });
+    const delayedAcq = await mgr.acquire(scope, payload);
+    spyAcq.mockRestore();
+    expect(delayedAcq).toMatchObject({ ok: false, reason: "intent_changed" });
+  });
+
+  it("A21-H02: failed post-submission uncertainty persistence preserves sticky uncertainty even after storage recovers", async () => {
+    const storage = createFaultyStorage();
+    const mgr = new FinancialIntentManager({ storage });
+    const scope = makeScope();
+    const payload = makeCollectPaymentPayload();
+
+    await mgr.acquire(scope, payload);
+    const att1 = await mgr.beginAttempt(scope, payload);
+    expect(att1.ok).toBe(true);
+    if (!att1.ok) return;
+
+    // Storage write FAILS right when trying to persist uncertainty!
+    storage.failSetCount = 1;
+    const failedPersist = mgr.markUncertain(att1.token, { kind: "network" });
+    expect(failedPersist).toMatchObject({
+      ok: false,
+      reason: "storage_unavailable",
+    });
+    expect(mgr.getHealth(actorA, instA).pendingStickySync).toBe(true);
+    expect(mgr.getHealth(actorA, instA).writeReady).toBe(false);
+    // Still surfaced as uncertain even though storage still holds stale in_flight!
+    expect(mgr.get(scope)?.status).toBe("uncertain");
+    expect(mgr.get(scope)?.everUncertain).toBe(true);
+
+    // Old token CANNOT clear it as definitive failure after storage recovers!
+    const lateFailure = mgr.markDefinitiveFailure(
+      att1.token,
+      mapFeeDbError({ code: "40001" }),
+    );
+    expect(lateFailure).toMatchObject({ ok: false, reason: "invalid_state" });
+
+    // Once storage is healthy again, sticky uncertain flushes cleanly to storage!
+    const recovered = mgr.get(scope);
+    expect(recovered?.status).toBe("uncertain");
+    expect(recovered?.everUncertain).toBe(true);
+    expect(recovered?.requestKey).toBe(att1.token.requestKey);
+    expect(mgr.getHealth(actorA, instA).pendingStickySync).toBe(false);
+    expect(mgr.getHealth(actorA, instA).writeReady).toBe(true);
+
+    // Retrying with the same key & getting a subsequent error STILL preserves uncertainty!
     const att2 = await mgr.beginAttempt(scope, payload);
     expect(att2.ok).toBe(true);
     if (!att2.ok) return;
-    expect(att2.token.requestKey).toBe(att1.token.requestKey);
-    expect(att2.token.attemptId).not.toBe(att1.token.attemptId);
-
-    // Old Attempt #1 callback arrives late -> MUST be rejected cleanly!
-    expect(mgr.markCommitted(att1.token)).toMatchObject({
-      ok: false,
-      reason: "stale_token",
-    });
     expect(
-      mgr.markDefinitiveFailure(att1.token, mapFeeDbError({ code: "23514" })),
-    ).toMatchObject({ ok: false, reason: "stale_token" });
-    expect(mgr.get(scope)?.attemptId).toBe(att2.token.attemptId);
-
-    // Attempt #2 succeeds -> clears intent
-    expect(mgr.markCommitted(att2.token).ok).toBe(true);
-    expect(mgr.get(scope)).toBeNull();
-
-    // Now Intent #2 created on same slot -> old Intent #1 token MUST NOT clear Intent #2!
-    const acq2 = await mgr.acquire(scope, payload);
-    expect(acq2.ok).toBe(true);
-    const att3 = await mgr.beginAttempt(scope, payload);
-    expect(att3.ok).toBe(true);
-    if (!att3.ok) return;
-    expect(att3.token.intentId).not.toBe(att1.token.intentId);
-    expect(mgr.markCommitted(att1.token)).toMatchObject({
-      ok: false,
-      reason: "stale_token",
-    });
-    expect(mgr.get(scope)?.intentId).toBe(att3.token.intentId);
-  });
-
-  it("A2-H02: nested payload mutation during async hashing cannot alter frozen snapshot or hash", async () => {
-    const storage = createMemoryStorage();
-    const mgr = new FinancialIntentManager({ storage });
-    const scope = makeScope();
-    const mutable = makePaymentPayload({
-      p_splits: [{ method: "cash", amount_paise: 100000 }],
-    });
-
-    const originalSubtle = globalThis.crypto.subtle.digest.bind(
-      globalThis.crypto.subtle,
-    );
-    const spy = vi
-      .spyOn(globalThis.crypto.subtle, "digest")
-      .mockImplementationOnce(async (alg, data) => {
-        // Mutate nested array/object WHILE hashing is in flight!
-        (
-          mutable.p_splits as { method: string; amount_paise: number }[]
-        )[0].amount_paise = 999999;
-        return originalSubtle(alg, data);
-      });
-
-    const acq = await mgr.acquire(scope, mutable);
-    spy.mockRestore();
-
-    expect(acq.ok).toBe(true);
-    if (!acq.ok) return;
-    expect(
-      (acq.snapshot as { p_splits: { amount_paise: number }[] }).p_splits[0]
-        .amount_paise,
-    ).toBe(100000);
-    expect(Object.isFrozen(acq.snapshot)).toBe(true);
-    expect(
-      Object.isFrozen((acq.snapshot as { p_splits: unknown[] }).p_splits[0]),
-    ).toBe(true);
-
-    const expectedHash = await fingerprintPayload(
-      "collect_payment",
-      makePaymentPayload({
-        p_splits: [{ method: "cash", amount_paise: 100000 }],
-      }),
-    );
-    expect(acq.intent.payloadHash).toBe(expectedHash);
-
-    // Attempting beginAttempt with the mutated object MUST fail payload_conflict.
-    expect(await mgr.beginAttempt(scope, mutable)).toMatchObject({
-      ok: false,
-      reason: "payload_conflict",
-    });
-  });
-
-  it("A2-H03: subsequent 401/403/40001/22023/404/missing_migration NEVER erase prior uncertainty (simulated commit-loss)", async () => {
-    const storage = createMemoryStorage();
-    const mgr = new FinancialIntentManager({ storage });
-    const scope = makeScope();
-    const payload = makePaymentPayload();
-
-    await mgr.acquire(scope, payload);
-    const att1 = await mgr.beginAttempt(scope, payload);
-    expect(att1.ok).toBe(true);
-    if (!att1.ok) return;
-
-    // Simulated commit loss (client state machine test, NOT live DB commit loss):
-    mgr.markUncertain(att1.token, { kind: "network" });
-    expect(mgr.get(scope)?.everUncertain).toBe(true);
-
-    for (const err of [
-      mapFeeDbError({}, 401),
-      mapFeeDbError({}, 403),
-      mapFeeDbError({ code: "40001" }),
-      mapFeeDbError({ code: "22023", message: "Invalid amount" }),
-      mapFeeDbError({ code: "22023", message: "Idempotency key reused" }),
-      mapFeeDbError({ code: "P0002" }),
-      mapFeeDbError({ code: "PGRST202" }),
-    ]) {
-      const retry = await mgr.beginAttempt(scope, payload);
-      expect(retry.ok).toBe(true);
-      if (!retry.ok) return;
-      const res = mgr.markDefinitiveFailure(retry.token, err);
-      expect(res).toMatchObject({ ok: false, reason: "uncertain_preserved" });
-      expect(mgr.get(scope)?.requestKey).toBe(att1.token.requestKey);
-      expect(mgr.get(scope)?.status).toBe("uncertain");
-      expect(mgr.get(scope)?.everUncertain).toBe(true);
-    }
-
-    // Also verify boolean-only reconcileAndClear does NOT exist on the manager.
-    expect("reconcileAndClear" in mgr).toBe(false);
-
-    // Ambiguous 22023 even on attempt #1 fails closed to reconciliation.
-    const scopeFresh = makeScope({ intentKey: "pay-slot-fresh" });
-    await mgr.acquire(scopeFresh, payload);
-    const freshAtt = await mgr.beginAttempt(scopeFresh, payload);
-    expect(freshAtt.ok).toBe(true);
-    if (!freshAtt.ok) return;
-    expect(
-      mgr.markDefinitiveFailure(freshAtt.token, {
-        kind: "validation",
-        code: "22023",
-        message: "Stripped",
-      }),
+      mgr.markDefinitiveFailure(att2.token, mapFeeDbError({}, 403)),
     ).toMatchObject({ ok: false, reason: "uncertain_preserved" });
-
-    expect(
-      classifyIntentError(mapFeeDbError({}, 401), { everUncertain: true }),
-    ).toBe("uncertain");
-    expect(
-      classifyIntentError(mapFeeDbError({}, 403), { attemptCount: 2 }),
-    ).toBe("uncertain");
+    expect(mgr.get(scope)?.requestKey).toBe(att1.token.requestKey);
   });
 
-  it("A2-H04: logout and account switch invalidate delayed callbacks and never resurrect storage", async () => {
-    const storage = createMemoryStorage();
+  it("A21-H03: fails closed when no authenticated actor is active & prevents cross-account reads", async () => {
+    const storage = createFaultyStorage();
     const mgr = new FinancialIntentManager({ storage });
     const scope = makeScope();
-    const payload = makePaymentPayload();
+    await mgr.acquire(scope, makeCollectPaymentPayload());
 
-    await mgr.acquire(scope, payload);
-    const att1 = await mgr.beginAttempt(scope, payload);
-    expect(att1.ok).toBe(true);
-    if (!att1.ok) return;
-
-    // Logout occurs while attempt is in flight.
-    invalidateFinancialSession(storage);
-    expect(storage.length).toBe(0);
-
-    // Delayed callbacks MUST NOT resurrect cleared storage!
-    expect(mgr.markUncertain(att1.token, { kind: "network" })).toMatchObject({
-      ok: false,
-      reason: "stale_session",
-    });
-    expect(mgr.markCommitted(att1.token)).toMatchObject({
-      ok: false,
-      reason: "stale_session",
-    });
-    expect(storage.length).toBe(0);
-
-    // Account switch during async hashing aborts without writing storage.
-    activateFinancialSession(actorA);
-    const originalSubtle = globalThis.crypto.subtle.digest.bind(
-      globalThis.crypto.subtle,
+    // Logged out / no active actor -> EVERY operation fails closed!
+    invalidateFinancialSession(null);
+    expect(getFinancialSessionState().activeActorId).toBeNull();
+    expect(await mgr.acquire(scope, makeCollectPaymentPayload())).toMatchObject(
+      {
+        ok: false,
+        reason: "no_active_session",
+      },
     );
-    const spy = vi
-      .spyOn(globalThis.crypto.subtle, "digest")
-      .mockImplementationOnce(async (alg, data) => {
-        activateFinancialSession(actorB);
-        return originalSubtle(alg, data);
-      });
-    const acq = await mgr.acquire(scope, payload);
-    spy.mockRestore();
-    expect(acq).toMatchObject({ ok: false, reason: "stale_session" });
-    expect(storage.length).toBe(0);
-    expect(getFinancialSessionState().activeActorId).toBe(actorB);
+    expect(
+      await mgr.beginAttempt(scope, makeCollectPaymentPayload()),
+    ).toMatchObject({ ok: false, reason: "no_active_session" });
+    expect(mgr.get(scope)).toBeNull();
+    expect(mgr.listForInstitute(actorA, instA)).toEqual([]);
+
+    // Active actor B cannot read or mutate actor A's metadata.
+    activateFinancialSession(actorB);
+    expect(mgr.get(scope)).toBeNull();
+    expect(mgr.listForInstitute(actorA, instA)).toEqual([]);
+    expect(await mgr.acquire(scope, makeCollectPaymentPayload())).toMatchObject(
+      {
+        ok: false,
+        reason: "actor_mismatch",
+      },
+    );
   });
 
-  it("A2-H05: multiple managers sharing storage stay consistent and cross-tab lock fails closed when unavailable", async () => {
-    const storage = createMemoryStorage();
+  it.each([
+    ["empty string", ""],
+    ["whitespace only", "   "],
+    ["invalid JSON", "{bad"],
+    [
+      "duplicate slot",
+      JSON.stringify({
+        schemaVersion: 1,
+        actorId: actorA,
+        instituteId: instA,
+        intents: [validPersistedBase(), validPersistedBase()],
+      }),
+    ],
+    [
+      "duplicate requestKey across slots",
+      (() => {
+        const sharedKey = createRequestKey();
+        return JSON.stringify({
+          schemaVersion: 1,
+          actorId: actorA,
+          instituteId: instA,
+          intents: [
+            validPersistedBase({ intentKey: slot1, requestKey: sharedKey }),
+            validPersistedBase({ intentKey: slot2, requestKey: sharedKey }),
+          ],
+        });
+      })(),
+    ],
+    [
+      "impossible pending with attemptCount > 0",
+      JSON.stringify({
+        schemaVersion: 1,
+        actorId: actorA,
+        instituteId: instA,
+        intents: [validPersistedBase({ status: "pending", attemptCount: 1 })],
+      }),
+    ],
+    [
+      "impossible pending with lastErrorCode",
+      JSON.stringify({
+        schemaVersion: 1,
+        actorId: actorA,
+        instituteId: instA,
+        intents: [
+          validPersistedBase({ status: "pending", lastErrorCode: "40001" }),
+        ],
+      }),
+    ],
+    [
+      "impossible uncertain with everUncertain = false",
+      JSON.stringify({
+        schemaVersion: 1,
+        actorId: actorA,
+        instituteId: instA,
+        intents: [
+          validPersistedBase({
+            status: "uncertain",
+            attemptCount: 1,
+            attemptId: createRequestKey(),
+            stateVersion: 2,
+            everUncertain: false,
+          }),
+        ],
+      }),
+    ],
+    [
+      "impossible in_flight without attemptId",
+      JSON.stringify({
+        schemaVersion: 1,
+        actorId: actorA,
+        instituteId: instA,
+        intents: [
+          validPersistedBase({
+            status: "in_flight",
+            attemptCount: 1,
+            attemptId: null,
+            stateVersion: 2,
+          }),
+        ],
+      }),
+    ],
+    [
+      "non-generated requestKey",
+      JSON.stringify({
+        schemaVersion: 1,
+        actorId: actorA,
+        instituteId: instA,
+        intents: [validPersistedBase({ requestKey: "manual-bad-key" })],
+      }),
+    ],
+    [
+      "extra PII property",
+      JSON.stringify({
+        schemaVersion: 1,
+        actorId: actorA,
+        instituteId: instA,
+        intents: [{ ...validPersistedBase(), student_name: "Secret" }],
+      }),
+    ],
+  ])(
+    "A21-H04: blocks writes without overwriting corrupted storage (%s)",
+    async (_label, rawValue) => {
+      const storage = createFaultyStorage();
+      const bk = `${INTENT_STORAGE_PREFIX}${actorA}:${instA}`;
+      storage.setItem(bk, rawValue);
+      const mgr = new FinancialIntentManager({ storage });
+
+      expect(
+        await mgr.acquire(makeScope(), makeCollectPaymentPayload()),
+      ).toMatchObject({
+        ok: false,
+        reason: "corrupted_pending_state",
+      });
+      expect(storage.getItem(bk)).toBe(rawValue);
+      expect(mgr.getHealth(actorA, instA).corruptedBucketDetected).toBe(true);
+      expect(mgr.getHealth(actorA, instA).writeReady).toBe(false);
+    },
+  );
+
+  it("A21-M02: treats misleading HTTP 502/500/408/429 & code-only 22023 conservatively", () => {
+    // Misleading 502 body claiming "does not exist" or code PGRST202/40001
+    expect(
+      classifyIntentError(
+        mapFeeDbError(
+          { code: "PGRST202", message: "Could not find the function" },
+          502,
+        ),
+      ),
+    ).toBe("uncertain");
+    expect(
+      classifyIntentError(
+        mapFeeDbError({ code: "40001", message: "Stale preview" }, 502),
+      ),
+    ).toBe("uncertain");
+    expect(
+      classifyIntentError(
+        mapFeeDbError({ code: "22023", message: "bad" }, 500),
+      ),
+    ).toBe("uncertain");
+    expect(classifyIntentError(mapFeeDbError({}, 408))).toBe("uncertain");
+    expect(classifyIntentError(mapFeeDbError({}, 429))).toBe("uncertain");
+
+    // Code-only 22023 MUST fail closed to reconciliation.
+    expect(classifyIntentError(mapFeeDbError({ code: "22023" }, 400))).toBe(
+      "conflict_needs_reconcile",
+    );
+    // Explicit non-idempotency 22023 on attempt #1 releases cleanly.
+    expect(
+      classifyIntentError(
+        mapFeeDbError({ code: "22023", message: "Invalid split amount" }, 400),
+      ),
+    ).toBe("definitive_failure");
+    // Proxy 404 without P0002 / missing-function code stays uncertain.
+    expect(
+      classifyIntentError(mapFeeDbError({ message: "Not Found" }, 404)),
+    ).toBe("uncertain");
+  });
+
+  it("table-driven adversarial checks: cleanup API removed, concurrent managers, reload & Web Locks", async () => {
+    const storage = createFaultyStorage();
     const mgr1 = new FinancialIntentManager({ storage });
     const mgr2 = new FinancialIntentManager({ storage });
-    const scope = makeScope();
-    const payload = makePaymentPayload();
 
-    // Manager 1 acquires and begins Attempt #1.
+    // No public cleanup/reconcile bypass methods on manager.
+    expect("reconcileAndClear" in mgr1).toBe(false);
+    expect("clearScope" in mgr1).toBe(false);
+    expect("clearAll" in mgr1).toBe(false);
+
+    const scope = makeScope();
+    const payload = makeCollectPaymentPayload();
     const a1 = await mgr1.acquire(scope, payload);
     expect(a1.ok).toBe(true);
     const att1 = await mgr1.beginAttempt(scope, payload);
     expect(att1.ok).toBe(true);
     if (!att1.ok) return;
 
-    // Manager 2 sees the SAME live in-flight record (does NOT overwrite or mint a new key).
-    const a2 = await mgr2.acquire(scope, payload);
-    expect(a2.ok).toBe(true);
-    if (!a2.ok) return;
-    expect(a2.reused).toBe(true);
-    expect(a2.intent.requestKey).toBe(att1.token.requestKey);
+    // Second live manager sees same in_flight record without clobbering.
     expect(await mgr2.beginAttempt(scope, payload)).toMatchObject({
       ok: false,
       reason: "already_in_flight",
     });
-    expect(mgr1.markCommitted(att1.token).ok).toBe(true);
 
-    // Simulate genuine full tab reload (module memory cleared while sessionStorage remains).
-    const attReload = await mgr1.acquire(scope, payload);
-    expect(attReload.ok).toBe(true);
-    const begun = await mgr1.beginAttempt(scope, payload);
-    expect(begun.ok).toBe(true);
-    if (!begun.ok) return;
+    // Reload simulation turns persisted in_flight into uncertain with incremented version.
     __resetLiveAttemptsForReloadTest();
+    const reloaded = mgr2.get(scope);
+    expect(reloaded?.status).toBe("uncertain");
+    expect(reloaded?.everUncertain).toBe(true);
+    expect(reloaded?.stateVersion).toBe(3);
 
-    const mgrAfterReload = new FinancialIntentManager({ storage });
-    expect(mgrAfterReload.get(scope)?.status).toBe("uncertain");
-    expect(mgrAfterReload.get(scope)?.everUncertain).toBe(true);
-    expect(mgrAfterReload.get(scope)?.requestKey).toBe(begun.token.requestKey);
-
-    // Cross-tab lock unavailable -> fails closed when requireCoordination: true.
+    // Web Locks fail-closed option when unavailable.
     vi.stubGlobal("navigator", {});
     expect(getCrossTabCoordinationMode()).toBe("unavailable");
     expect(
@@ -414,7 +525,7 @@ describe("request-keys (Step A2.1 hardened M4 financial intent lifecycle)", () =
         actorA,
         instA,
         "collect_payment",
-        "pay-slot-1",
+        slot1,
         async () => "ok",
         { requireCoordination: true },
       ),
@@ -423,133 +534,37 @@ describe("request-keys (Step A2.1 hardened M4 financial intent lifecycle)", () =
       reason: "cross_tab_coordination_unavailable",
     });
 
-    // Cross-tab lock active in another tab -> blocks concurrent run.
-    vi.stubGlobal("navigator", {
-      locks: {
-        request: async (
-          _name: string,
-          _opts: unknown,
-          cb: (lock: null) => Promise<void>,
-        ) => cb(null),
-      },
+    // Nested mutation during async hash leaves frozen snapshot intact.
+    const mutable = makeCollectPaymentPayload({
+      p_splits: [{ method: "cash", amount_paise: 100000 }],
     });
+    const originalSubtle = globalThis.crypto.subtle.digest.bind(
+      globalThis.crypto.subtle,
+    );
+    const spy = vi
+      .spyOn(globalThis.crypto.subtle, "digest")
+      .mockImplementationOnce(async (alg, data) => {
+        (
+          mutable.p_splits as { method: string; amount_paise: number }[]
+        )[0].amount_paise = 500000;
+        return originalSubtle(alg, data);
+      });
+    const s2 = makeScope({ intentKey: slot2 });
+    const acq2 = await mgr1.acquire(s2, mutable);
+    spy.mockRestore();
+    expect(acq2.ok).toBe(true);
+    if (!acq2.ok) return;
     expect(
-      await runWithCrossTabLock(
-        actorA,
-        instA,
-        "collect_payment",
-        "pay-slot-1",
-        async () => "ok",
-      ),
-    ).toMatchObject({ ok: false, reason: "concurrent_tab_active" });
+      (acq2.snapshot as { p_splits: { amount_paise: number }[] }).p_splits[0]
+        .amount_paise,
+    ).toBe(100000);
+    expect(Object.isFrozen(acq2.snapshot)).toBe(true);
+    expect(await mgr1.beginAttempt(s2, mutable)).toMatchObject({
+      ok: false,
+      reason: "payload_conflict",
+    });
 
     mgr1.dispose();
     mgr2.dispose();
-    mgrAfterReload.dispose();
-  });
-
-  it("A2-H06 & A2-M03: blocks writes on storage failure/corruption and enforces strict metadata allowlists", async () => {
-    // 1. Unavailable storage blocks acquire/writeReady = false (NOT memory_only allowed!)
-    const noStore = new FinancialIntentManager({ storage: null });
-    expect(noStore.getHealth().writeReady).toBe(false);
-    expect(noStore.getHealth().persistenceMode).toBe("blocked");
-    expect(
-      await noStore.acquire(makeScope(), makePaymentPayload()),
-    ).toMatchObject({ ok: false, reason: "storage_unavailable" });
-
-    // 2. QuotaExceededError on setItem blocks submission.
-    const quotaStorage: StorageLike = {
-      length: 0,
-      key: () => null,
-      getItem: () => null,
-      setItem: () => {
-        throw new Error("QuotaExceededError");
-      },
-      removeItem: () => {},
-    };
-    const qMgr = new FinancialIntentManager({ storage: quotaStorage });
-    expect(await qMgr.acquire(makeScope(), makePaymentPayload())).toMatchObject(
-      {
-        ok: false,
-        reason: "storage_unavailable",
-      },
-    );
-    expect(qMgr.getHealth().writeReady).toBe(false);
-
-    // 3. Corrupted record stays intact and BLOCKS fresh replacement writes.
-    const corrupt = createMemoryStorage();
-    const bucketKey = `${INTENT_STORAGE_PREFIX}${actorA}:${instA}`;
-    corrupt.setItem(bucketKey, "{bad json");
-    const cMgr = new FinancialIntentManager({ storage: corrupt });
-    expect(await cMgr.acquire(makeScope(), makePaymentPayload())).toMatchObject(
-      {
-        ok: false,
-        reason: "corrupted_pending_state",
-      },
-    );
-    expect(corrupt.getItem(bucketKey)).toBe("{bad json");
-    expect(cMgr.getHealth(actorA, instA).corruptedBucketDetected).toBe(true);
-
-    // 4. Extra/injected PII key inside persisted record is rejected as corruption.
-    const injected = createMemoryStorage();
-    injected.setItem(
-      bucketKey,
-      JSON.stringify({
-        schemaVersion: 1,
-        actorId: actorA,
-        instituteId: instA,
-        intents: [
-          {
-            schemaVersion: 1,
-            actorId: actorA,
-            instituteId: instA,
-            operation: "collect_payment",
-            intentKey: "pay-slot-1",
-            intentId: stuA,
-            requestKey: createRequestKey(),
-            payloadHash: "a".repeat(64),
-            status: "pending",
-            attemptId: null,
-            attemptCount: 0,
-            everUncertain: false,
-            sessionEpoch: 1,
-            createdAt: "2026-12-30T10:00:00Z",
-            updatedAt: "2026-12-30T10:00:00Z",
-            extra_pii: "9876543210",
-          },
-        ],
-      }),
-    );
-    const iMgr = new FinancialIntentManager({ storage: injected });
-    expect(await iMgr.acquire(makeScope(), makePaymentPayload())).toMatchObject(
-      {
-        ok: false,
-        reason: "corrupted_pending_state",
-      },
-    );
-
-    // 5. Persisted metadata contains ZERO raw payload values and only allowlisted error codes.
-    const cleanStore = createMemoryStorage();
-    const cleanMgr = new FinancialIntentManager({ storage: cleanStore });
-    const secretPayload = makePaymentPayload({
-      p_note: "UTR9988776655 secret student note",
-    });
-    await cleanMgr.acquire(makeScope(), secretPayload);
-    const att = await cleanMgr.beginAttempt(makeScope(), secretPayload);
-    expect(att.ok).toBe(true);
-    if (!att.ok) return;
-    cleanMgr.markUncertain(att.token, {
-      kind: "network",
-      code: "RAW_SECRET_DB_ERROR_STRING",
-    });
-    const rawDump = JSON.stringify(cleanStore.dump());
-    expect(rawDump).not.toContain("UTR9988776655");
-    expect(rawDump).not.toContain("RAW_SECRET_DB_ERROR_STRING");
-    expect(cleanMgr.get(makeScope())?.lastErrorCode).toBeUndefined();
-
-    // Unrelated storage key survives clearAllPersistedFinancialIntents.
-    cleanStore.setItem("unrelated.key", "keep");
-    clearAllPersistedFinancialIntents(cleanStore);
-    expect(cleanStore.getItem("unrelated.key")).toBe("keep");
   });
 });

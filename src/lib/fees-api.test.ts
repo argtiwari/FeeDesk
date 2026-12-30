@@ -145,18 +145,23 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     expect(isValidRequestKey("short")).toBe(false);
     expect(isValidRequestKey("has space inside")).toBe(false);
 
-    // Without persistent storage, acquire fails closed (A2-H06).
+    // Without persistent storage or active session, acquire fails closed (A21-H03 / A2-H06).
     const mgr = new FinancialIntentManager({ storage: null });
     const acq = await mgr.acquire(
       {
         actorId: "05b8fbf5-d40b-49c1-a8c2-554dd5c4e902",
         instituteId: instA,
         operation: "upsert_fee_rule",
-        intentKey: "rule-slot-1",
+        intentKey: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       },
       { p_institute_id: instA, amount_paise: 100000 },
     );
-    expect(acq).toMatchObject({ ok: false, reason: "storage_unavailable" });
+    expect(acq.ok).toBe(false);
+    if (!acq.ok) {
+      expect(["no_active_session", "storage_unavailable"]).toContain(
+        acq.reason,
+      );
+    }
   });
 
   it("prioritizes auth_invalid > permission_denied > other errors across parallel RPCs (A2-M01)", async () => {
@@ -280,17 +285,28 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
       expect(expRes.data.usage?.status).toBe("expired");
     }
 
-    // 22023 flags idempotency conflicts separately from ordinary validation errors.
+    // 22023 flags idempotency conflicts separately from explicit non-idempotency errors.
     expect(
       mapFeeDbError({
         code: "22023",
         message: "Idempotency key reused with conflicting payload",
       }).idempotencyConflict,
     ).toBe(true);
+    // Code-only 22023 leaves idempotencyConflict undefined so callers fail closed.
     expect(
-      mapFeeDbError({ code: "22023", message: "Invalid amount" })
+      mapFeeDbError({ code: "22023" }, 400).idempotencyConflict,
+    ).toBeUndefined();
+    expect(
+      mapFeeDbError({ code: "22023", message: "Invalid amount" }, 400)
         .idempotencyConflict,
     ).toBe(false);
+    // Misleading HTTP 502 body never maps to missing_migration or stale_preview.
+    expect(
+      mapFeeDbError(
+        { code: "PGRST202", message: "Could not find the function" },
+        502,
+      ),
+    ).toMatchObject({ kind: "network", httpStatus: 502 });
   });
 
   it("validates plan_usage cross-field term rules matching 000200 consistent_term", () => {
