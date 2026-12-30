@@ -120,3 +120,8 @@ The Students and Classes flags are independent. Keep both off in production. CI 
 - Draft PR adds `20261229000700_fee_generation_foundation.sql` with tenant-scoped integer-paise financial tables, fee categories, billing settings, versioned late-fee policies, effective-dated fee rules, concessions, waivers, permanent fee charges, financial idempotency, and audit history. See [docs/fee-rpc.md](docs/fee-rpc.md).
 - Supports manual (default) and automatic monthly tuition generation (no hosted scheduler), preview hash revalidation, mid-month transfer history lookup, explicit zero vs missing fee configuration, and duplicate-charge prevention.
 - Payment collection, receipt issuance (`RCP-YYYY-YY-00001`), advance discount awarding, refunds, and reversals remain Phase 06B.2.
+
+## Phase 06B.2 — Payment ledger review
+
+- PR #19 adds transactional receipts, credit movements, refunds, corrections and reconciliation. See [payment RPCs](docs/payment-rpc.md) for member access and period reporting.
+- Hosted migration and frontend activation remain pending. Rehearse backup and restore, reconcile the migration sequence and verify access on staging first.
