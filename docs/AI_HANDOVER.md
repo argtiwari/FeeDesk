@@ -3,7 +3,13 @@
 > **Purpose:** Enable any future AI coding agent or human developer to safely resume MyFeeDesk development **without access to prior chat conversations**.  
 > **Baseline verified:** `origin/main` at `8796458a5f0cadc10028e54abbf65b0a194ec361` (2026-12-29).
 
----
+## Collaboration and evidence
+
+Anurag is the founder and final decision maker. Antigravity implements approved changes. Codex independently reviews diffs, financial correctness and CI. The human backend collaborator (6+ years of experience) advises on schema design, transactions and migration ordering. Fetch current heads, coordinate file ownership and preserve every contributor's local and remote work. Use isolated worktrees for integration checks.
+
+See [completed independent audits](../PROJECT_STATUS.md#completed-independent-audits) for historical evidence. Review changes or new evidence without repeating unchanged audits. Phase 06C is the next development phase after integration approval.
+
+PR #22 (`c0c8919`, draft) passed Validate [52677076977](https://github.com/argtiwari/FeeDesk/actions/runs/52677076977). It raises WebKit to 25 minutes and database to 10 minutes, keeps Chromium at 15 minutes and allows two attempts per install step. Tests run once. The workflow has read-only contents access and no deploy step.
 
 ## 1. First Steps Before Any Task
 
@@ -32,8 +38,8 @@
 - **Do NOT modify previously applied migration files** (`supabase/migrations/*.sql`). Always add a new timestamped migration.
 - **Do NOT disturb unrelated branches or PRs**, especially:
   - PR #10 (`feat/account-institute-settings`, `6958c6b`)
-  - PR #19 (`feat/payment-ledger-database`, `96db9ef`) — Codex audit fixes landed; **do not edit unprompted**
-  - PR #20 (`feat/financial-reports-database`, `9c00d38`) — stacked on PR #19 (`7bd341e`); under Codex review
+  - PR #19 (`feat/payment-ledger-database`, `96db9ef`) — Independent audit complete; **do not edit unprompted**
+  - PR #20 (`feat/financial-reports-database`, `9f77f64`) includes audited #19.
 - **Do NOT commit secrets, credentials, `.env.local`, service-role keys, screenshots, PDFs, or real personal/student data.**
 - **Do NOT add student photo storage**, permanent receipt PDF storage, payment gateways, automated WhatsApp APIs, subscription billing, or Vercel-specific dependencies.
 - **Do NOT alter approved student capacities:** **Free 49, Starter 250, Growth 750.** (The earlier proposed Starter 199 change was **cancelled**.)
@@ -45,14 +51,14 @@
 
 Repository: `argtiwari/FeeDesk` (customer-facing brand: **MyFeeDesk**; keep repo and Cloudflare Pages project names unchanged).
 
-| Branch / PR                                | Worktree (owner machine)                   | Commit      | State                  | Notes                                                                                                                       |
-| ------------------------------------------ | ------------------------------------------ | ----------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `main`                                     | —                                          | `8796458`   | Merged                 | Through Phase 06B.1 (PR #18)                                                                                                |
-| PR #10 (`feat/account-institute-settings`) | Detached at `7538f98` (`D:/MyFeeDesk-03C`) | `6958c6b`   | OPEN (ready)           | Phase 03C, migration `000400`, Edge Function `institute-logo`; already merged `8796458`                                     |
-| PR #19 (`feat/payment-ledger-database`)    | `D:/MyFeeDesk-payment-db`                  | `96db9ef`   | DRAFT                  | Phase 06B.2 (`000800`); Codex audit fixes landed (`52571298179` green)                                                      |
-| PR #20 (`feat/financial-reports-database`) | `D:/MyFeeDesk-reports-db`                  | `9c00d38`   | DRAFT (stacked on #19) | Phase 06B.3 (`000900`); **still based on `7bd341e` — pending Codex review & restack**                                       |
-| `docs/project-handover-documentation`      | `D:/MyFeeDesk-docs`                        | _(this PR)_ | DRAFT                  | Documentation-only handover PR                                                                                              |
-| `D:/MyFeeDesk-Antigravity`                 | Old branch `feat/classes-batches-database` | `7d3cff9`   | Dirty (local)          | Contains unrelated unstaged edits (`AGENTS.md`, `supabase/tests/run.sh`, untracked `upgrade_06b2.sh`) — **leave untouched** |
+| Branch / PR                                | Worktree (owner machine)                   | Commit      | State         | Notes                                                                                                                       |
+| ------------------------------------------ | ------------------------------------------ | ----------- | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `main`                                     | —                                          | `8796458`   | Merged        | Through Phase 06B.1 (PR #18)                                                                                                |
+| PR #10 (`feat/account-institute-settings`) | Detached at `7538f98` (`D:/MyFeeDesk-03C`) | `6958c6b`   | OPEN (ready)  | Phase 03C, migration `000400`, Edge Function `institute-logo`; includes main `8796458`                                      |
+| PR #19 (`feat/payment-ledger-database`)    | `D:/MyFeeDesk-payment-db`                  | `96db9ef`   | DRAFT         | Phase 06B.2 (`000800`); Independent audit complete (`52571298179` green)                                                    |
+| PR #20 (`feat/financial-reports-database`) | `D:/MyFeeDesk-reports-db`                  | `9f77f64`   | Draft on #19  | Independent audit complete, Validate `52677346869` passed.                                                                  |
+| `docs/project-handover-documentation`      | `D:/MyFeeDesk-docs`                        | _(this PR)_ | DRAFT         | Documentation-only handover PR                                                                                              |
+| `D:/MyFeeDesk-Antigravity`                 | Old branch `feat/classes-batches-database` | `7d3cff9`   | Dirty (local) | Contains unrelated unstaged edits (`AGENTS.md`, `supabase/tests/run.sh`, untracked `upgrade_06b2.sh`) — **leave untouched** |
 
 > Historical merged worktrees (`D:/MyFeeDesk-fee-db`, `D:/MyFeeDesk-fee-ui`, `D:/MyFeeDesk-classes-int`, `D:/MyFeeDesk-student-db`) correspond to merged PRs #14–#18. Verify before removing anything.
 
@@ -61,7 +67,7 @@ Repository: `argtiwari/FeeDesk` (customer-facing brand: **MyFeeDesk**; keep repo
 ## 4. Critical Gotchas for Future Agents
 
 1. **Migration timestamp gap (`000400`):** `main` has `000100`, `000200`, `000300`, `000500`, `000600`, `000700`. **`20261224000400_account_settings.sql` lives on open PR #10.** Always reconcile the actual hosted migration ledger before applying any migration or picking new timestamps.
-2. **Stacked PR #20:** PR #20 (`9c00d38`) targets `feat/payment-ledger-database` (PR #19) but is still based on `7bd341e` (before Codex audit commit `96db9ef`). After PR #19 merges to `main`, retarget PR #20 to `main`, reconcile any review edits, note `event_gross_paise` (`000800`) vs `gross_collection_paise` (`000900`), and rerun full CI before merging.
+2. **Reporting dependency** — #20 includes #19 at `96db9ef`. Match reconciliation `event_gross_paise` to collection report `gross_collection_paise`. After #19 lands, verify the base and retarget #20 to `main` if needed. Check the diff contains only reporting changes and rerun CI before owner approval.
 3. **Production export excludes `*.dev.tsx`:** Development prototypes under `src/app/prototype/` use `page.dev.tsx` and are stripped from production builds by `next.config.ts`. `scripts/verify-export.mjs` fails the build if prototype paths, fictional IDs, or demo data leak into `out/`.
 4. **Feature flags are default-off in production:** `NEXT_PUBLIC_REGISTRATION_ENABLED`, `NEXT_PUBLIC_STUDENTS_ENABLED`, and `NEXT_PUBLIC_CLASSES_ENABLED` must stay `false`/unset in production until staging approval. CI sets them to `"true"` with **synthetic** Supabase URL/key and intercepts all requests in Playwright.
 5. **No floating-point money, ever:** Store and compute INR exclusively as integer paise (`bigint`/`integer` in SQL, integer `number`/`bigint` in TS) with deterministic half-up rounding (`fee_private.round_half_up_div`, `roundHalfUpDiv` in `src/lib/fee-math.ts`).
@@ -106,15 +112,16 @@ CI (`.github/workflows/validate.yml`) runs automatically on every PR and push to
 - `prototype` (Chromium + format/typecheck/lint/unit/build/verify:export/E2E)
 - `webkit` (WebKit + build/verify:export/E2E)
 - `database` (host PostgreSQL 18 + isolated `postgres:17-bookworm` container with `--network none`)
-- `Cloudflare Pages` preview build (external check)
+
+Cloudflare Pages preview is a separate external check.
 
 ---
 
 ## 6. Exact Next Tasks (In Priority Order)
 
 1. **PR #10 (`000400`) staging gate & merge** — Complete owner-side staging verification (real PKCE recovery email, link reuse/expiry rejection, password change, two-device logout, private logo replace/remove, partial-failure audit reconciliation) before owner authorizes merge.
-2. **PR #19 (`000800`) Codex review & merge** — Resolve any review findings without weakening assertions or historical policy immutability; rerun PG 17 & 18 CI.
-3. **PR #20 (`000900`) restack & merge** — After PR #19 merges, retarget PR #20 to `main`, verify zero conflicts with PR #19's final state, confirm CI passes.
+2. **#19** — Independent audit complete. Preserve the audited SQL and await owner approval.
+3. **#20** — After #19 lands, verify the base and retarget #20 to `main` if needed. Check the diff contains only reporting changes and rerun CI before owner approval.
 4. **Phase 06C — Real Financial Frontend Integration** — Connect authenticated `/app/` workspace behind default-disabled flag(s) to `000700`–`000900` RPCs:
    - Fee structure & rules management, billing settings, late-fee policy (default OFF), concessions & waivers.
    - Mobile-first fee collection (preview hash confirmation, duplicate 10-min warning with **View existing receipt** primary, split/partial/advance, excess credit confirmation).

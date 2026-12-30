@@ -6,7 +6,7 @@ We are building MyFeeDesk, a professional multi-tenant
 Student Fee Management SaaS for Indian schools, coaching
 centers, sports academies and training institutes.
 
-I am a solo developer using AI-assisted development.
+Anurag is the founder and final decision maker. Antigravity implements approved changes. Codex independently reviews diffs, financial correctness and CI. The human backend collaborator (6+ years of experience) advises on schema design, transactions and migration ordering. Fetch current heads, coordinate file ownership and preserve every contributor's local and remote work. Use isolated worktrees for integration checks.
 The application must remain simple, reliable, maintainable
 and affordable.
 
@@ -28,7 +28,7 @@ and affordable.
 - Accurate financial calculations.
 - Prevent duplicate financial transactions.
 - Free-tier friendly infrastructure.
-- Easy maintenance by a solo developer.
+- Easy maintenance by a small team.
 - Avoid unnecessary engineering complexity.
 
 ## TECHNOLOGY STACK

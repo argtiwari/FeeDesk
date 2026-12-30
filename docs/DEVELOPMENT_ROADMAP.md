@@ -32,10 +32,11 @@
 flowchart TD
   Main["main (8796458 — through 06B.1 / PR #18)"]
   PR10["PR #10: Phase 03C Account Settings\n(000400 + Edge Function)\nOPEN — ready, awaiting staging gate"]
-  PR19["PR #19: Phase 06B.2 Payment Ledger\n(000800, 96db9ef — Codex audit fixes landed)\nDRAFT — CI green"]
-  PR20["PR #20: Phase 06B.3 Financial Reports\n(000900, 9c00d38 — stacked on 7bd341e)\nDRAFT — pending Codex review & restack"]
+  PR19["PR #19: Phase 06B.2 Payment Ledger\n(000800, 96db9ef — Independent audit complete)\nDRAFT — CI green"]
+  PR20["PR #20: Phase 06B.3 Financial Reports\n(000900, 9f77f64 — stacked on 96db9ef)\nDRAFT — audit complete, CI green"]
   DocsPR["PR #21: Project Handover Docs\n(documentation only)\nDRAFT"]
-  CIPR["Planned: chore/ci-reliability\n(WebKit & DB timeout/reliability)\nDRAFT"]
+  CIPR["PR #22: CI reliability (c0c8919) — DRAFT, green"]
+  Main --> CIPR
   P06C["Planned: Phase 06C\nReal Fee, Collection, Receipts & Reports UI\n(default-disabled feature flags)"]
   Beta["Planned: Staging E2E & Private Beta Gate\n(000100..000900, backups, SMTP, flags)"]
 
@@ -60,12 +61,12 @@ flowchart TD
    - Confirm `000400` migration ordering against `000500`–`000900`.
    - Merge only after owner approval.
 2. **PR #19 (`000800`, `96db9ef`) — Payment collection, receipts, credits, refunds & ledger:**
-   - Codex audit hardening commit `96db9ef` landed; all 4 CI checks pass (`52571298179`).
+   - Codex audit hardening commit `96db9ef` landed; Validate passed (`52571298179`).
    - Ready for final owner approval & merge.
-3. **PR #20 (`000900`, `9c00d38`) — Financial dashboard, reports, pending fees & statements:**
-   - Pending independent Codex review.
-   - Currently stacked on PR #19's older commit `7bd341e` — restack onto `96db9ef` (or `main` after PR #19 merges), verify `event_gross_paise` vs `gross_collection_paise` clarity, rerun full CI, and merge only after owner approval.
-4. **CI Reliability (`chore/ci-reliability`)** — Separate draft PR improving WebKit timeout headroom, DB timeout headroom (`4m55s` vs `5m`), and transient install reliability.
+3. **PR #20 (`000900`, `9f77f64`) — Financial dashboard, reports, pending fees & statements:**
+   - Independent audit complete. Validate `52677346869` passed on the audited head.
+   - After #19 lands, verify the base and retarget #20 to `main` if needed. Check the diff contains only reporting changes and rerun CI before owner approval.
+4. PR #22 (`c0c8919`, draft) passed Validate [52677076977](https://github.com/argtiwari/FeeDesk/actions/runs/52677076977). It raises WebKit to 25 minutes and database to 10 minutes, keeps Chromium at 15 minutes and allows two attempts per install step. Tests run once. The workflow has read-only contents access and no deploy step.
 
 ### Priority 2 — Phase 06C Real Financial Frontend Integration
 
