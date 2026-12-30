@@ -14,8 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { check: prototype, browser: chromium }
-          - { check: webkit, browser: webkit }
+          - { check: prototype, browser: chromium, timeout: 15 }
+          - { check: webkit, browser: webkit, timeout: 25 }
     # Synthetic build inputs. Playwright intercepts all Auth and Data API requests.
     env:
       NEXT_PUBLIC_SUPABASE_URL: https://myfeedeskfixtureonly.supabase.co
@@ -24,14 +24,30 @@ jobs:
       NEXT_PUBLIC_STUDENTS_ENABLED: "true"
       NEXT_PUBLIC_CLASSES_ENABLED: "true"
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - name: Install npm dependencies (bounded retry)
+        run: |
+          status=0
+          for attempt in 1 2; do
+            start_ts=$(date +%s)
+            status=0
+            npm ci || status=$?
+            if [ "${status}" -eq 0 ]; then
+              echo "npm ci succeeded on attempt ${attempt} in $(( $(date +%s) - start_ts ))s"
+              exit 0
+            fi
+            echo "::warning::npm ci failed on attempt ${attempt} (exit ${status}) after $(( $(date +%s) - start_ts ))s"
+            if [ "${attempt}" -lt 2 ]; then
+              sleep 15
+            fi
+          done
+          exit "${status}"
       - if: matrix.browser == 'chromium'
         run: npm run format:check
       - if: matrix.browser == 'chromium'
@@ -42,20 +58,65 @@ jobs:
         run: npm test
       - run: npm run build
       - run: npm run verify:export
-      - run: npx playwright install --with-deps ${{ matrix.browser }}
-      - run: npm run test:e2e -- --project="${{ matrix.browser }}-*"
+      - name: Configure apt timeouts and retries for runner OS deps
+        run: |
+          sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null <<'EOF'
+          Acquire::Retries "3";
+          Acquire::http::Timeout "30";
+          Acquire::https::Timeout "30";
+          EOF
+      - name: Install Playwright OS dependencies (${{ matrix.browser }})
+        run: |
+          status=0
+          for attempt in 1 2; do
+            start_ts=$(date +%s)
+            status=0
+            npx playwright install-deps "${{ matrix.browser }}" || status=$?
+            if [ "${status}" -eq 0 ]; then
+              echo "playwright install-deps (${{ matrix.browser }}) succeeded on attempt ${attempt} in $(( $(date +%s) - start_ts ))s"
+              exit 0
+            fi
+            echo "::warning::playwright install-deps (${{ matrix.browser }}) failed on attempt ${attempt} (exit ${status}) after $(( $(date +%s) - start_ts ))s"
+            if [ "${attempt}" -lt 2 ]; then
+              sleep 15
+            fi
+          done
+          exit "${status}"
+      - name: Install Playwright browser binary (${{ matrix.browser }})
+        run: |
+          status=0
+          for attempt in 1 2; do
+            start_ts=$(date +%s)
+            status=0
+            npx playwright install "${{ matrix.browser }}" || status=$?
+            if [ "${status}" -eq 0 ]; then
+              echo "playwright install (${{ matrix.browser }}) succeeded on attempt ${attempt} in $(( $(date +%s) - start_ts ))s"
+              exit 0
+            fi
+            echo "::warning::playwright install (${{ matrix.browser }}) failed on attempt ${attempt} (exit ${status}) after $(( $(date +%s) - start_ts ))s"
+            if [ "${attempt}" -lt 2 ]; then
+              sleep 15
+            fi
+          done
+          exit "${status}"
+      - name: Run Playwright E2E (${{ matrix.browser }})
+        run: npm run test:e2e -- --project="${{ matrix.browser }}-*"
 
   database:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - name: Test migrations, tenant isolation and concurrent limits
         run: |
+          start_ts=$(date +%s)
           export PATH="$(pg_config --bindir):$PATH"
           bash supabase/tests/run.sh
+          echo "Host PostgreSQL suite completed in $(( $(date +%s) - start_ts ))s"
       - name: Verify Supabase target PostgreSQL 17 in an isolated container
         run: |
+          start_ts=$(date +%s)
           docker run --rm --network none --user postgres \
             --mount type=bind,source="$PWD/supabase",target=/suite,readonly \
             postgres:17-bookworm bash /suite/tests/run.sh
+          echo "PostgreSQL 17 container suite completed in $(( $(date +%s) - start_ts ))s"
