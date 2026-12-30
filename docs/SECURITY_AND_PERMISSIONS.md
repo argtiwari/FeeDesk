@@ -1,6 +1,6 @@
 # MyFeeDesk — Security, Tenant Isolation & Permissions
 
-> **Scope:** Documents implemented and pending security controls verified in `main` (`8796458`) and open PRs #10, #19, and #20. Contains zero credentials or personal data.
+> **Scope:** Documents implemented and pending security controls verified in `main` including PRs #10, #19, and #20. Contains zero credentials or personal data.
 
 ---
 

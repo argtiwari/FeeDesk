@@ -1,7 +1,7 @@
 # MyFeeDesk — AI Developer Handover Guide
 
 > **Purpose:** Enable any future AI coding agent or human developer to safely resume MyFeeDesk development **without access to prior chat conversations**.  
-> **Baseline verified:** `origin/main` at `8796458a5f0cadc10028e54abbf65b0a194ec361` (2026-12-29).
+> PRs #22 (CI), #10 (account settings), #19 (payment ledger) and #20 (reports) are integrated into `main`. Start new work from a freshly fetched `origin/main`. The financial frontend remains Phase 06C work. Keep it disabled by default.
 
 ## Collaboration and evidence
 
@@ -9,7 +9,7 @@ Anurag is the founder and final decision maker. Antigravity implements approved 
 
 See [completed independent audits](../PROJECT_STATUS.md#completed-independent-audits) for historical evidence. Review changes or new evidence without repeating unchanged audits. Phase 06C is the next development phase after integration approval.
 
-PR #22 (`c0c8919`, draft) passed Validate [52677076977](https://github.com/argtiwari/FeeDesk/actions/runs/52677076977). It raises WebKit to 25 minutes and database to 10 minutes, keeps Chromium at 15 minutes and allows two attempts per install step. Tests run once. The workflow has read-only contents access and no deploy step.
+PR #22 (`c0c8919`, merged) passed Validate [52677076977](https://github.com/argtiwari/FeeDesk/actions/runs/52677076977). It raises WebKit to 25 minutes and database to 10 minutes, keeps Chromium at 15 minutes and allows two attempts per install step. Tests run once. The workflow has read-only contents access and no deploy step.
 
 ## 1. First Steps Before Any Task
 
@@ -47,26 +47,14 @@ PR #22 (`c0c8919`, draft) passed Validate [52677076977](https://github.com/argti
 
 ---
 
-## 3. Current Repository & Worktree Map
+## 3. Repository baseline
 
-Repository: `argtiwari/FeeDesk` (customer-facing brand: **MyFeeDesk**; keep repo and Cloudflare Pages project names unchanged).
-
-| Branch / PR                                | Worktree (owner machine)                   | Commit      | State         | Notes                                                                                                                       |
-| ------------------------------------------ | ------------------------------------------ | ----------- | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `main`                                     | —                                          | `8796458`   | Merged        | Through Phase 06B.1 (PR #18)                                                                                                |
-| PR #10 (`feat/account-institute-settings`) | Detached at `7538f98` (`D:/MyFeeDesk-03C`) | `6958c6b`   | OPEN (ready)  | Phase 03C, migration `000400`, Edge Function `institute-logo`; includes main `8796458`                                      |
-| PR #19 (`feat/payment-ledger-database`)    | `D:/MyFeeDesk-payment-db`                  | `96db9ef`   | DRAFT         | Phase 06B.2 (`000800`); Independent audit complete (`52571298179` green)                                                    |
-| PR #20 (`feat/financial-reports-database`) | `D:/MyFeeDesk-reports-db`                  | `9f77f64`   | Draft on #19  | Independent audit complete, Validate `52677346869` passed.                                                                  |
-| `docs/project-handover-documentation`      | `D:/MyFeeDesk-docs`                        | _(this PR)_ | DRAFT         | Documentation-only handover PR                                                                                              |
-| `D:/MyFeeDesk-Antigravity`                 | Old branch `feat/classes-batches-database` | `7d3cff9`   | Dirty (local) | Contains unrelated unstaged edits (`AGENTS.md`, `supabase/tests/run.sh`, untracked `upgrade_06b2.sh`) — **leave untouched** |
-
-> Historical merged worktrees (`D:/MyFeeDesk-fee-db`, `D:/MyFeeDesk-fee-ui`, `D:/MyFeeDesk-classes-int`, `D:/MyFeeDesk-student-db`) correspond to merged PRs #14–#18. Verify before removing anything.
-
----
+PRs #22 (CI), #10 (account settings), #19 (payment ledger) and #20 (reports) are integrated into `main`. Start new work from a freshly fetched `origin/main`. The financial frontend remains Phase 06C work. Keep it disabled by default. Preserve uncommitted work and use a separate branch for each task. Check current PRs and coordinate ownership before editing.
 
 ## 4. Critical Gotchas for Future Agents
 
-1. **Migration timestamp gap (`000400`):** `main` has `000100`, `000200`, `000300`, `000500`, `000600`, `000700`. **`20261224000400_account_settings.sql` lives on open PR #10.** Always reconcile the actual hosted migration ledger before applying any migration or picking new timestamps.
+1. **Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
+
 2. **Reporting dependency** — #20 includes #19 at `96db9ef`. Match reconciliation `event_gross_paise` to collection report `gross_collection_paise`. After #19 lands, verify the base and retarget #20 to `main` if needed. Check the diff contains only reporting changes and rerun CI before owner approval.
 3. **Production export excludes `*.dev.tsx`:** Development prototypes under `src/app/prototype/` use `page.dev.tsx` and are stripped from production builds by `next.config.ts`. `scripts/verify-export.mjs` fails the build if prototype paths, fictional IDs, or demo data leak into `out/`.
 4. **Feature flags are default-off in production:** `NEXT_PUBLIC_REGISTRATION_ENABLED`, `NEXT_PUBLIC_STUDENTS_ENABLED`, and `NEXT_PUBLIC_CLASSES_ENABLED` must stay `false`/unset in production until staging approval. CI sets them to `"true"` with **synthetic** Supabase URL/key and intercepts all requests in Playwright.
@@ -119,15 +107,14 @@ Cloudflare Pages preview is a separate external check.
 
 ## 6. Exact Next Tasks (In Priority Order)
 
-1. **PR #10 (`000400`) staging gate & merge** — Complete owner-side staging verification (real PKCE recovery email, link reuse/expiry rejection, password change, two-device logout, private logo replace/remove, partial-failure audit reconciliation) before owner authorizes merge.
-2. **#19** — Independent audit complete. Preserve the audited SQL and await owner approval.
-3. **#20** — After #19 lands, verify the base and retarget #20 to `main` if needed. Check the diff contains only reporting changes and rerun CI before owner approval.
-4. **Phase 06C — Real Financial Frontend Integration** — Connect authenticated `/app/` workspace behind default-disabled flag(s) to `000700`–`000900` RPCs:
+1. **Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
+
+2. **Phase 06C — Real Financial Frontend Integration** — Connect authenticated `/app/` workspace behind default-disabled flag(s) to `000700`–`000900` RPCs:
    - Fee structure & rules management, billing settings, late-fee policy (default OFF), concessions & waivers.
    - Mobile-first fee collection (preview hash confirmation, duplicate 10-min warning with **View existing receipt** primary, split/partial/advance, excess credit confirmation).
    - Client-side on-demand receipt printing (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`.
    - Dashboard, pending fees directory (cursor pagination), student statement report, reports, and manual WhatsApp reminder/share previews.
-5. **Staging E2E & Private Beta Readiness** — Full migration ledger check (`000100` → `000900`), encrypted off-site backups covering `fee_private`, custom SMTP with SPF/DKIM/DMARC, real two-institute staging verification for Admin & Accountant, gradual flag rollout.
+3. **Staging E2E & Private Beta Readiness** — Full migration ledger check (`000100` → `000900`), encrypted off-site backups covering `fee_private`, custom SMTP with SPF/DKIM/DMARC, real two-institute staging verification for Admin & Accountant, gradual flag rollout.
 
 ---
 
@@ -143,4 +130,4 @@ Cloudflare Pages preview is a separate external check.
 - [`docs/BACKUP_AND_RECOVERY.md`](BACKUP_AND_RECOVERY.md) — Backup limits & recovery runbook
 - [`docs/DEPLOYMENT_GUIDE.md`](DEPLOYMENT_GUIDE.md) — Env vars, flags, migrations, Cloudflare Pages
 - [`docs/DEVELOPER_ONBOARDING.md`](DEVELOPER_ONBOARDING.md) — Local setup, tests, CI, conventions
-- RPC contracts: [`docs/database.md`](database.md), [`docs/onboarding.md`](onboarding.md), [`docs/student-rpc.md`](student-rpc.md), [`docs/fee-rpc.md`](fee-rpc.md) (and on draft PR branches: `docs/account-settings.md` on #10, `docs/payment-rpc.md` on #19, `docs/financial-reports-rpc.md` on #20)
+- RPC contracts: [`docs/database.md`](database.md), [`docs/onboarding.md`](onboarding.md), [`docs/student-rpc.md`](student-rpc.md), [`docs/fee-rpc.md`](fee-rpc.md), [settings](account-settings.md), [payments](payment-rpc.md), [reports](financial-reports-rpc.md).

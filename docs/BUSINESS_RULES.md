@@ -1,6 +1,6 @@
 # MyFeeDesk — Canonical Business & Financial Rules
 
-> **Authority:** Synthesizes binding rules from `AGENTS.md`, `src/lib/pricing.ts`, `docs/database.md`, `docs/student-rpc.md`, `docs/fee-rpc.md`, and draft PRs #19 (`000800`) and #20 (`000900`).
+> **Authority:** Synthesizes binding rules from `AGENTS.md`, `src/lib/pricing.ts`, `docs/database.md`, `docs/student-rpc.md`, `docs/fee-rpc.md`, and merged PRs #19 (`000800`) and #20 (`000900`).
 
 ---
 
@@ -72,7 +72,7 @@ Single source of truth for frontend: [`src/lib/pricing.ts`](../src/lib/pricing.t
 
 ---
 
-## 5. Payments, Receipts, Credits, Refunds & Reversals _(PR #19 — `000800`, `96db9ef`, Draft)_
+## 5. Payments, Receipts, Credits, Refunds & Reversals _(PR #19 — `000800`, `96db9ef`, merged)_
 
 - **Receipt numbering:** `RCP-YYYY-YY-00001`, `RCP-YYYY-YY-00002`, … per institute per Indian FY (`1 April`), derived **after** lock waits. Concurrency-safe locked counter. **Cancelled receipt numbers are never reused.**
 - **Refund numbering:** `RFD-YYYY-YY-00001`, … per institute per Indian FY.
@@ -90,7 +90,7 @@ Single source of truth for frontend: [`src/lib/pricing.ts`](../src/lib/pricing.t
 
 ---
 
-## 6. Financial Reporting & Balance Semantics _(PR #20 — `000900`, Draft)_
+## 6. Financial Reporting & Balance Semantics _(PR #20 — `000900`, merged)_
 
 - **Clear balance separation (never mix future dues into overdue/payable):**
   - **Overdue:** Unpaid charges from periods strictly before the current IST month (or past due date as defined by `p_as_of_date`).

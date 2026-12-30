@@ -1,6 +1,6 @@
-# MyFeeDesk — Development Roadmap & PR Dependency Graph
+# MyFeeDesk — Development Roadmap
 
-> **Current baseline:** `main` at `8796458` (2026-12-29).  
+> PRs #22 (CI), #10 (account settings), #19 (payment ledger) and #20 (reports) are integrated into `main`. Start new work from a freshly fetched `origin/main`. The financial frontend remains Phase 06C work. Keep it disabled by default.
 > **Target context:** Private beta preparation (staging verification + Phase 06C UI integration).
 
 ## 1. Completed Milestones (Merged to `main`)
@@ -26,51 +26,19 @@
 
 ---
 
-## 2. Active PR Dependency Graph
+## 2. Repository integration
 
-```mermaid
-flowchart TD
-  Main["main (8796458 — through 06B.1 / PR #18)"]
-  PR10["PR #10: Phase 03C Account Settings\n(000400 + Edge Function)\nOPEN — ready, awaiting staging gate"]
-  PR19["PR #19: Phase 06B.2 Payment Ledger\n(000800, 96db9ef — Independent audit complete)\nDRAFT — CI green"]
-  PR20["PR #20: Phase 06B.3 Financial Reports\n(000900, 9f77f64 — stacked on 96db9ef)\nDRAFT — audit complete, CI green"]
-  DocsPR["PR #21: Project Handover Docs\n(documentation only)\nDRAFT"]
-  CIPR["PR #22: CI reliability (c0c8919) — DRAFT, green"]
-  Main --> CIPR
-  P06C["Planned: Phase 06C\nReal Fee, Collection, Receipts & Reports UI\n(default-disabled feature flags)"]
-  Beta["Planned: Staging E2E & Private Beta Gate\n(000100..000900, backups, SMTP, flags)"]
+PRs #22 (CI), #10 (account settings), #19 (payment ledger) and #20 (reports) are integrated into `main`. Start new work from a freshly fetched `origin/main`. The financial frontend remains Phase 06C work. Keep it disabled by default.
 
-  Main --> PR10
-  Main --> PR19
-  PR19 --> PR20
-  Main --> DocsPR
-  PR10 -.->|"Reconcile 000400 ledger"| Beta
-  PR19 --> P06C
-  PR20 --> P06C
-  P06C --> Beta
-```
+## 3. Next development tasks
 
----
+### Priority 1 — Hosted readiness
 
-## 3. Exact Next Development Tasks (Priority Order)
-
-### Priority 1 — Close Open Database & Security PRs
-
-1. **PR #10 (`000400`, `6958c6b`) — Account security, settings & logo Edge Function:**
-   - Complete owner-side staging verification: real PKCE recovery email, expired/reused link rejection, current-password check, two-device global sign-out, unrelated workspace isolation, private logo upload/replace/remove, audit reconciliation on partial failure.
-   - Confirm `000400` migration ordering against `000500`–`000900`.
-   - Merge only after owner approval.
-2. **PR #19 (`000800`, `96db9ef`) — Payment collection, receipts, credits, refunds & ledger:**
-   - Codex audit hardening commit `96db9ef` landed; Validate passed (`52571298179`).
-   - Ready for final owner approval & merge.
-3. **PR #20 (`000900`, `9f77f64`) — Financial dashboard, reports, pending fees & statements:**
-   - Independent audit complete. Validate `52677346869` passed on the audited head.
-   - After #19 lands, verify the base and retarget #20 to `main` if needed. Check the diff contains only reporting changes and rerun CI before owner approval.
-4. PR #22 (`c0c8919`, draft) passed Validate [52677076977](https://github.com/argtiwari/FeeDesk/actions/runs/52677076977). It raises WebKit to 25 minutes and database to 10 minutes, keeps Chromium at 15 minutes and allows two attempts per install step. Tests run once. The workflow has read-only contents access and no deploy step.
+**Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
 
 ### Priority 2 — Phase 06C Real Financial Frontend Integration
 
-Build on `main` once PR #19 and PR #20 are merged (behind default-disabled build flags, e.g. `NEXT_PUBLIC_FEES_ENABLED`):
+Build on `main` (behind default-disabled build flags, e.g. `NEXT_PUBLIC_FEES_ENABLED`):
 
 1. **Fee Configuration UI:** Connect categories, billing settings (`manual` default), late-fee policy (default OFF), effective-dated fee rules (`student → batch → class`), concessions/scholarships, and selected-month waivers to `000700` RPCs.
 2. **Monthly Fee Generation UI:** Paginated preview with stale-`preview_hash` handling, missing-config warnings, explicit Admin confirmation.
@@ -90,7 +58,6 @@ Build on `main` once PR #19 and PR #20 are merged (behind default-disabled build
 
 ### Priority 4 — Documentation Hygiene & Commercial Decisions (Deferred)
 
-- Clean up duplicated bullet lines in `docs/database.md` (`00700` section) and stale `(draft)` labels in `docs/student-rpc.md` / `CHANGELOG.md`.
 - Finalize tier feature eligibility (`src/lib/feature-config.ts`) after product completion.
 - Confirm launch pricing (current approved limits stay **Free 49 / Starter 250 / Growth 750**).
 

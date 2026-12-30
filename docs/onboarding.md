@@ -59,7 +59,7 @@ Retrying the same approval returns the same UUID. If identity verification fails
 - Supabase Auth holds credentials. Only descriptive fields go in signup metadata, which can appear in the user's JWT. Never log tokens. The database trigger snapshots those fields on first confirmed email and takes identity and address from Auth. Invalid application data can block confirmation, so test the trigger in staging before any production rollout.
 - An application is keyed by Auth UUID before a tenant exists. RLS and column grants allow only the applicant's own name of institute, ID and approval timestamp. No client writes. No profile, subscription or access until approval.
 - The private invoker function locks the application, rechecks the confirmed, non-deleted, unbanned Auth identity, creates the profile, institute, Free entitlement and active admin, and records approval in one transaction. Only one application per Auth user. A declared student count never changes the 49-active-student quota. The existing membership policies remain authoritative.
-- No logo storage is configured. Defer uploads until private storage policies exist.
+- Logo uploads are available after approval via [institute settings](account-settings.md) once Phase 03C is installed.
 
 ## Email delivery
 

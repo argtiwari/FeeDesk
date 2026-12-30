@@ -1,6 +1,6 @@
 # MyFeeDesk — System Architecture
 
-> **Baseline:** `main` at `8796458` (2026-12-29), plus planned references to open PRs #10, #19, and #20.
+> PRs #22 (CI), #10 (account settings), #19 (payment ledger) and #20 (reports) are integrated into `main`. Start new work from a freshly fetched `origin/main`. The financial frontend remains Phase 06C work. Keep it disabled by default.
 
 ## 1. Design Principles
 

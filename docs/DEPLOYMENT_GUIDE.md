@@ -26,17 +26,17 @@ All `NEXT_PUBLIC_*` variables are **inlined into static JavaScript at build time
 
 Always apply migrations in strict timestamp order on a **separate staging project first**:
 
-| #   | Migration File                                  | Source     | Status on `main`           | Preflight Script      | Notes                                                          |
-| --- | ----------------------------------------------- | ---------- | -------------------------- | --------------------- | -------------------------------------------------------------- |
-| 1   | `20261224000100_foundation.sql`                 | PR #5      | **Merged**                 | —                     | Core tables, RLS, plans (**49 / 250 / 750**), limits           |
-| 2   | `20261224000200_admissions_and_terms.sql`       | PR #5      | **Merged**                 | —                     | Counters, composite student keys, terms, expiry                |
-| 3   | `20261224000300_onboarding.sql`                 | PR #8      | **Merged**                 | —                     | Applications, trigger, `approve_application`                   |
-| 4   | `20261224000400_account_settings.sql`           | **PR #10** | **OPEN (not on `main`)**   | `ledger.sql` (PR #10) | **Timestamp gap on `main`!** Owner-reported applied on staging |
-| 5   | `20261226000500_classes_batches_foundation.sql` | PR #13     | **Merged**                 | `preflight_05b1.sql`  | Sessions, classes, batches, General class backfill             |
-| 6   | `20261228000600_student_lifecycle.sql`          | PR #15     | **Merged**                 | `preflight_04b1.sql`  | RPC-only student writes, enrollment events, idempotency        |
-| 7   | `20261229000700_fee_generation_foundation.sql`  | PR #18     | **Merged**                 | `preflight_06b1.sql`  | Fee schema, rules, waivers, late fees, generation              |
-| 8   | `20261230000800_payment_ledger.sql`             | **PR #19** | **DRAFT**                  | `preflight_06b2.sql`  | Payments, splits, `RCP-YYYY-YY-00001`, snapshots, refunds      |
-| 9   | `20261231000900_financial_reports.sql`          | **PR #20** | **DRAFT (stacked on #19)** | `preflight_06b3.sql`  | Read-only dashboard, reports, pending directory, statements    |
+| #   | Migration File                                  | Source     | Status on `main` | Preflight Script      | Notes                                                       |
+| --- | ----------------------------------------------- | ---------- | ---------------- | --------------------- | ----------------------------------------------------------- |
+| 1   | `20261224000100_foundation.sql`                 | PR #5      | **Merged**       | —                     | Core tables, RLS, plans (**49 / 250 / 750**), limits        |
+| 2   | `20261224000200_admissions_and_terms.sql`       | PR #5      | **Merged**       | —                     | Counters, composite student keys, terms, expiry             |
+| 3   | `20261224000300_onboarding.sql`                 | PR #8      | **Merged**       | —                     | Applications, trigger, `approve_application`                |
+| 4   | `20261224000400_account_settings.sql`           | **PR #10** | **Merged**       | `ledger.sql` (PR #10) | Owner-reported applied on staging                           |
+| 5   | `20261226000500_classes_batches_foundation.sql` | PR #13     | **Merged**       | `preflight_05b1.sql`  | Sessions, classes, batches, General class backfill          |
+| 6   | `20261228000600_student_lifecycle.sql`          | PR #15     | **Merged**       | `preflight_04b1.sql`  | RPC-only student writes, enrollment events, idempotency     |
+| 7   | `20261229000700_fee_generation_foundation.sql`  | PR #18     | **Merged**       | `preflight_06b1.sql`  | Fee schema, rules, waivers, late fees, generation           |
+| 8   | `20261230000800_payment_ledger.sql`             | **PR #19** | **Merged**       | `preflight_06b2.sql`  | Payments, splits, `RCP-YYYY-YY-00001`, snapshots, refunds   |
+| 9   | `20261231000900_financial_reports.sql`          | **PR #20** | **Merged**       | `preflight_06b3.sql`  | Read-only dashboard, reports, pending directory, statements |
 
 ### Safe Hosted Migration Procedure (When Approved)
 
@@ -83,7 +83,7 @@ npx supabase@2 db push --linked --dry-run
 
 1. Configure exact Site URL (`https://<prod-origin>`) and **exact** redirect URLs (no wildcards):
    - `https://<prod-origin>/register/`
-   - `https://<prod-origin>/reset-password/` _(once PR #10 merges)_
+   - `https://<prod-origin>/reset-password/`
 2. Set up **custom SMTP** (e.g., Resend free tier) with verified domain, **SPF, DKIM, and DMARC**, click tracking **disabled**, and monitor bounces/rate limits.
 3. Require minimum 8-character passwords, `Confirm email` ON, never auto-confirm.
 4. Keep `NEXT_PUBLIC_REGISTRATION_ENABLED` and Auth signups OFF until explicit launch approval.

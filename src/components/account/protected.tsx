@@ -15,6 +15,7 @@ type State =
   | "leaving";
 export default function Protected() {
   const [state, setState] = useState<State>("checking");
+  const [previous, retain] = useState<Workspace | null>(null);
   const leaving = useRef(false);
   async function logout() {
     if (leaving.current) return;
@@ -77,8 +78,14 @@ export default function Protected() {
             setState("error");
             return;
           }
-          const workspace = await loadWorkspace(db, user.id, signal);
+          const workspace = await loadWorkspace(
+            db,
+            user.id,
+            signal,
+            user.email_confirmed_at ? (user.email ?? "") : "",
+          );
           if (signal.aborted) return;
+          retain(workspace);
           if (!workspace && registrationEnabled) {
             const { data } = await db
               .from("institute_applications")
@@ -140,8 +147,22 @@ export default function Protected() {
         </button>
       </main>
     );
-  if (typeof state === "object")
-    return <WorkspaceView workspace={state} logout={logout} />;
+  // Preserve drafts across tab changes and file pickers. Hide while reverifying.
+  const active =
+    typeof state === "object" ? state : state === "checking" ? previous : null;
+  if (active)
+    return (
+      <div hidden={state === "checking"}>
+        <WorkspaceView
+          key={JSON.stringify([
+            active.userId,
+            active.offices.map((o) => [o.id, o.admin]),
+          ])}
+          workspace={active}
+          logout={logout}
+        />
+      </div>
+    );
   const issue = state === "blocked" || state === "error";
   return (
     <main className="access-state">

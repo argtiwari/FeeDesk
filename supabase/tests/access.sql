@@ -178,6 +178,7 @@ select pg_temp.expect((select student_id='STU-0001' and not active from students
 select public.admit_student('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','acc-acct-adm-001','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','Accountant admission','Guardian','9000000000');
 select pg_temp.expect((select student_id='STU-0003' from students where name='Accountant admission'),
   'accountant admission skips inactive and imported codes');
+\ir settings.sql
 select pg_temp.reject($q$update students set name='Edit'$q$,'42501','accountant edit denied');
 select pg_temp.reject($q$select public.admit_student('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','acc-acct-cross-1','aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','Foreign','Guardian','9000000000')$q$,
   '42501','accountant cannot admit across institutes');
