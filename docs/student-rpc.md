@@ -1,4 +1,4 @@
-# Student integration contract · draft 00600
+# Student integration contract · 00600 (merged PR #15)
 
 Use Supabase JS with the signed-in user's session and named arguments. No direct roster mutations. Never ship privileged keys. Keep UUIDs separate from display codes. Read the current authorized institute, clear all tenant caches on session changes and always let PostgreSQL decide permissions and remaining seats.
 

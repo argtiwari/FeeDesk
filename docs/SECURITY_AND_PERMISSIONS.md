@@ -10,7 +10,7 @@
 - **PostgreSQL Row Level Security (RLS)** is enabled on all public tables. Anonymous (`anon`) users have **zero** access to tenant data.
 - **Unexposed private schema:** `fee_private` must **never** be added to Supabase Data API exposed schemas. It houses authorization helpers (`member`, `current_term`, `lock_tenant_write`), rounding/FY helpers, independent counters (`student_numbers`, `receipt_numbers`, `refund_numbers`), and SHA-256 idempotency tables.
 - **Live membership check:** Never trust client-provided role claims or cached tenant identity. `fee_private.member(institute_id, admin_only)` validates `auth.uid()` against the live `institute_memberships` row. Suspending a membership revokes access on subsequent requests.
-- **`SECURITY DEFINER` safety:** Mutating RPCs set `search_path = ''`, explicitly revoke `PUBLIC`/`anon` execution, lock the subscription row first (`lock_tenant_write`), and revalidate active membership, role, and subscription term dates **after** acquiring locks.
+- **`SECURITY DEFINER` safety:** Mutating RPCs set `search_path = ''`, explicitly revoke `PUBLIC`/`anon` execution, lock the subscription row first (`lock_tenant_write` / `lock_student_write` with membership `FOR SHARE NOWAIT` in PR #19 `96db9ef`), and revalidate active membership, role, and subscription term dates (`expires_at <= clock_timestamp()`) **after** acquiring locks.
 - **Two-institute isolation tests:** Every database suite (`access.sql`, `classes.sql`, `defense.sql`, `students.sql`, `fees.sql`, `payments.sql`, `reports.sql`) tests cross-tenant isolation between independent institutes, plus concurrency tests verify independent institutes do not block each other.
 
 ---
@@ -68,6 +68,9 @@
 - **Internal notes redaction:**
   - Student enrollment notes: Admin only (`get_student_profile` returns empty events to Accountants).
   - Waiver reasons, refund reasons, payment internal notes, reversal reasons: redacted for Accountants in `000700`–`000900` read RPCs and excluded from all parent-facing payloads.
+  - Direct member `SELECT` restrictions _(PR #19 `96db9ef`)_: `public.payments` grants only safe columns (excluding `note` and `reversal_reason`); `payment_refunds`, `payment_refund_items`, and `payment_correction_requests` allow direct `SELECT` for **Admins only**. Accountants receive redacted statements and may submit correction requests via RPC.
+  - Actor-bound idempotency _(PR #19 `96db9ef`)_: Replaying another actor's request key is denied (`42501`).
+  - Cross-tenant credit origin prevention _(PR #19 `96db9ef`)_: `student_credit_ledger.origin_credit_entry_id` uses composite FK `(institute_id, student_id, origin_credit_entry_id)`.
 - **WhatsApp payloads:** `get_receipt_share_payload`, `get_pending_reminder_payload`, and `get_pending_reminders_batch` exclude internal notes, exclude upcoming dues from pending totals, return no public receipt URLs, require explicit human review (`requires_review: true`), and carry the disclaimer `"Opening WhatsApp does not confirm delivery."`
 - **No PII in URLs or telemetry:** Never pass student names, phone numbers, or free-text notes to URL parameters on authenticated routes or to logging/telemetry services.
 - **No permanent binary uploads for students or receipts:** Zero student photo storage, zero base64 PDF blobs, zero `bytea` receipt files in PostgreSQL or Storage.

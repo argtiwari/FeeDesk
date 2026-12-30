@@ -72,17 +72,21 @@ Single source of truth for frontend: [`src/lib/pricing.ts`](../src/lib/pricing.t
 
 ---
 
-## 5. Payments, Receipts, Credits, Refunds & Reversals _(PR #19 — `000800`, Draft)_
+## 5. Payments, Receipts, Credits, Refunds & Reversals _(PR #19 — `000800`, `96db9ef`, Draft)_
 
-- **Receipt numbering:** `RCP-YYYY-YY-00001`, `RCP-YYYY-YY-00002`, … per institute per Indian FY (`1 April`). Concurrency-safe locked counter. **Cancelled receipt numbers are never reused.**
+- **Receipt numbering:** `RCP-YYYY-YY-00001`, `RCP-YYYY-YY-00002`, … per institute per Indian FY (`1 April`), derived **after** lock waits. Concurrency-safe locked counter. **Cancelled receipt numbers are never reused.**
 - **Refund numbering:** `RFD-YYYY-YY-00001`, … per institute per Indian FY.
 - **Zero persistent PDFs:** Store structured payment rows + immutable JSONB `receipt_snapshots` only. Render A4, A4-dual (`Parent Copy` + `Institute Copy`, same receipt number), A5 (default), and 80mm thermal copies client-side on demand.
-- **Payment methods:** `Cash`, `UPI`, `Bank Transfer`, `Cheque`, `Other`, plus split payments.
+- **Payment methods & input checks (`96db9ef`):** `Cash`, `UPI`, `Bank Transfer`, `Cheque`, `Other`, plus split payments. Zero/negative splits, manual future allocations when `p_include_future = false`, and empty zero-fund/zero-credit settlements are rejected (`22023`).
+- **Preview hash & actor-bound idempotency (`96db9ef`):** `preview_hash` binds balances (`[prev_dues, current, future]`) and `include_future` so stale totals fail with `40001`. Request keys are actor-bound (`42501` on cross-actor replay).
 - **Allocation:** Oldest eligible dues first or manual selection; never double-allocate or overpay a charge. Excess becomes unallocated student credit **only with explicit confirmation**.
 - **Duplicate payment warning:** Warn when matching student + amount occurred within 10 minutes; keep **View existing receipt** as the primary action, **Continue anyway** as deliberate secondary. Distinct from `p_request_key` idempotency.
-- **Advance discounts:** Awarded strictly when fully funding previously unpaid eligible future tuition months. Each payment snapshots its applicable policy in immutable `payments.advance_discount_policy_snapshot`; later changes to live settings never alter historical refunds or reversals.
-- **Source-payment refund cap:** An `advance_payment_refund` against Payment A can **never** exceed `min(charge.paid_principal_paise, payment_A_allocation.principal_paise - already_refunded_from_payment_A)` — never borrows from Payment B on the same charge.
-- **Reversals:** Never hard-delete payments. Cancelled receipts show `status = 'cancelled'`, original payment amount, `effective_received_paise = 0`, cancellation timestamp/actor/reason (internal reason Admin-only), and replacement receipt link if issued. Reversal blocked if overpayment credit created by that receipt was already spent/refunded, or if partial refunds already exist on it.
+- **Advance discounts & provenance (`96db9ef`):** Awarded strictly when fully funding previously unpaid eligible future tuition months (rounded once per payment, preserving `0`-paise incremental lines). Each payment snapshots its applicable policy in immutable `payments.advance_discount_policy_snapshot`. On partial refund, **only remaining funds from that source receipt** preserve qualifying months — a later top-up/repayment from another receipt cannot undo discount clawback.
+- **Source-payment refund cap & `credit_refund` rules (`96db9ef`):** `credit_refund` must omit **both** `source_payment_id` and `source_charge_id`. `advance_payment_refund` against Payment A can **never** exceed `min(charge.paid_principal_paise, payment_A_allocation.principal_paise - already_refunded_from_payment_A)`.
+- **Immutability & reversals (`96db9ef`):** `payments_immutable` locks `created_at` and all cancellation overlay fields once cancelled. Never hard-delete payments. Cancelled receipts show `status = 'cancelled'`, original amount, `effective_received_paise = 0`, cancellation timestamp/actor/reason (internal reason Admin-only), and replacement receipt link if issued. Reversal blocked if overpayment credit created by that receipt was spent/refunded, or if partial refunds exist on it. `resolve_payment_correction` logs `APPROVE_REVERSE` to `financial_audit_logs`.
+- **Reconciliation (`get_financial_reconciliation`, `96db9ef`):**
+  - Event totals: `effective_net_collection_paise = event_gross_paise - reversals_paise - total_refunds_paise` (compatibility fields `gross_collection_paise` and `by_method_paise` stay completed-only; `event_gross_paise = gross_collection_paise + cancelled_receipts_original_paise`; **never** subtract reversals from completed-only gross).
+  - Strengthened `is_balanced`: verifies per-student credit `>= 0`, per-payment splits equal `total_received_paise`, per-payment `total_received + credit_used - credit_added` equals sum of allocations, and all-time completed receipts minus refunds equal `paid_principal + paid_late + net_credit`.
 
 ---
 
@@ -99,7 +103,7 @@ Single source of truth for frontend: [`src/lib/pricing.ts`](../src/lib/pricing.t
   - `reversals_paise`: Cancelled receipts attributed to `(payments.reversed_at AT TIME ZONE 'Asia/Kolkata')::date`.
   - `refunds_paise`: Refunds attributed to `payment_refunds.refunded_on`.
   - `net_collection_paise = gross_collection_paise - reversals_paise - refunds_paise` (strictly additive across date windows; never double-subtracts cancellations).
-  - **All-time identity with `000800`:** Over an unbounded window, `gross - reversals == get_financial_reconciliation.gross_collection_paise` and `net == effective_net_collection_paise`.
+  - **All-time identity with `000800` (`96db9ef`):** Over an unbounded window, `000900`'s `gross_collection_paise` equals `000800`'s `event_gross_paise`, `gross - reversals == 000800.gross_collection_paise` (completed-only compatibility field), and `net == effective_net_collection_paise`.
 - **Historical attribution:** Class/batch reports attribute to the charge's `class_id`/`batch_id` at issuance (not rewritten by later transfers). Accountant reports attribute to `payments.collected_by`/`collector_name` captured at receipt time. Discounts separate `concession_discounts_paise` and `advance_discounts_paise`, both by `fee_charges.due_date`. Waivers are attributed by IST date of `created_at`.
 
 ---

@@ -4,7 +4,20 @@
 
 ---
 
-## 1. Current Backup Limitations (Honest Assessment)
+## 1. Owner-Reported Staging Backup Status (Separate from Repo Verification)
+
+> **Source:** Owner-reported hosted staging activity (not independently verified by CI or automated agent access).
+
+- **Staging cutoff:** Hosted staging through migration `00400` (`20261224000400_account_settings.sql`), running **PostgreSQL `17.12`**.
+- **Application backup completed:** Encrypted logical dump covering `public` + `fee_private` schemas.
+- **Local restore rehearsal:** Passed using the `public` + `fee_private` application dump.
+- **Logo backup:** Separate institute logo backup prepared outside the SQL dump.
+- **Still UNVERIFIED (blocks full production DR sign-off):** Complete `auth.users` / Auth recovery, end-to-end Storage object restore, effective hosted grants/owners audit, and full hosted disaster-recovery cutover.
+- **Migration gate:** No authorization exists for further hosted migrations (`000500`–`000900`).
+
+---
+
+## 2. Current Backup Limitations (Honest Assessment)
 
 1. **Supabase Free tier:** Do **not** assume automated daily managed backups or Point-in-Time Recovery (PITR) are enabled or downloadable. Verify actual retention and download settings in the Supabase dashboard before onboarding real institutes.
 2. **What a `public`-schema logical dump EXCLUDES:**
@@ -21,7 +34,7 @@
 
 ---
 
-## 2. Backup Targets (Before Real Customer Data)
+## 3. Backup Targets (Before Real Customer Data)
 
 - **RPO target:** At most **24 hours** (daily encrypted off-site backups), plus a **fresh snapshot immediately before every migration**.
 - **Retention target:** **7 daily** + **4 weekly** encrypted off-site copies with restricted access.
@@ -29,7 +42,7 @@
 
 ---
 
-## 3. Application-Only Logical Snapshot (Reference Procedure)
+## 4. Application-Only Logical Snapshot (Reference Procedure)
 
 Run only with owner approval from a trusted machine inside an **encrypted directory outside the repository**:
 
@@ -47,14 +60,14 @@ npx supabase@2 migration list --linked > "$snapshot/migrations"
 
 ---
 
-## 4. Recovery Procedures
+## 5. Recovery Procedures
 
 ### Preferred: Provider Snapshot Restore
 
 1. Restore the provider snapshot into a **new isolated Supabase project** — **never** overwrite the source project during recovery.
 2. Verify `supabase_migrations.schema_migrations` matches the expected deployed commit.
 3. Verify RLS policies, `fee_private` exclusion from Data API exposed schemas, and Storage buckets/objects.
-4. Run read-only integrity checks (see Section 5) before authorizing cutover.
+4. Run read-only integrity checks (see Section 6) before authorizing cutover.
 5. Keep the old project intact until recovery is verified and cutover is approved.
 
 ### Fallback: Logical Restore Into a Fresh Target
@@ -74,7 +87,7 @@ npx supabase@2 migration list --linked > "$snapshot/migrations"
 
 ---
 
-## 5. Post-Restore Integrity Checklist
+## 6. Post-Restore Integrity Checklist
 
 Before re-enabling traffic:
 
@@ -88,7 +101,7 @@ Before re-enabling traffic:
 
 ---
 
-## 6. Local Upgrade & Rollback Evidence
+## 7. Local Upgrade & Rollback Evidence
 
 Every database phase ships a read-only preflight script and populated two-institute upgrade + forced transactional rollback test run on **PostgreSQL 18 and PostgreSQL 17** in CI:
 

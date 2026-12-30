@@ -72,10 +72,11 @@ npx supabase@2 db push --linked --dry-run
 
 ## 4. Supabase Auth & Email Checklist
 
-### Staging (Existing Owner-Reported State + Open Gates)
+### Staging (Owner-Reported State + Open Gates — Separate from Repo Verification)
 
-- **Verified by owner on staging:** `000100`–`000300` applied, Phase 02C 4/4 checks passed + cleaned up, Phase 03A login/logout/persistence verified, Phase 03B registration + email confirmation + SQL approval verified, PR #10 `000400` + Edge Function verified.
-- **Still pending before PR #10 merge:** Standard Supabase Reset Password email PKCE test (same browser, expired/reused link rejection), current-password check, two-device global sign-out, unrelated workspace isolation, private logo replace/remove & partial-failure audit reconciliation.
+- **Owner-reported hosted staging state:** Migrations applied through **`00400`** (`20261224000400_account_settings.sql`) on **PostgreSQL `17.12`**; Phase 02C 4/4 checks passed + cleaned up; Phase 03A login/logout/persistence verified; Phase 03B registration + email confirmation + SQL approval verified; PR #10 `00400` + Edge Function verified; encrypted `public` + `fee_private` application backup taken with local application restore rehearsal passed; separate institute logo backup prepared.
+- **Still unverified on hosted staging:** Complete Auth recovery (`auth.users`), end-to-end Storage object restore, full hosted grants/owners audit, hosted disaster recovery, plus PR #10's standard Supabase Reset Password email PKCE test (same browser, expired/reused link rejection), current-password check, two-device global sign-out, unrelated workspace isolation, and partial-failure logo audit reconciliation.
+- **Authorization gate:** **No authorization exists for further hosted migrations** (`000500`–`000900`) or production deployment.
 - **Default SMTP limitation:** Supabase's default sender serves project team addresses only (~2 emails/hour). Suitable for controlled staging tests only.
 
 ### Before Production Public Launch

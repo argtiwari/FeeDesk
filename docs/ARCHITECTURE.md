@@ -167,12 +167,14 @@ flowchart LR
 
 All mutating RPCs acquire row locks in a single global order at `READ COMMITTED` to prevent deadlocks and race conditions:
 
-1. `fee_private.lock_tenant_write(institute_id, admin_only)` → locks `institute_subscriptions FOR UPDATE`, then revalidates active membership, role, and term window.
+1. `fee_private.lock_student_write(institute_id, admin_only)` _(PR #19 `96db9ef`)_ → locks `institute_subscriptions FOR UPDATE`, then active membership `FOR SHARE NOWAIT` (`55P03` on concurrent membership change).
 2. `public.students FOR UPDATE`
 3. `public.institute_billing_settings FOR SHARE`
 4. `public.fee_charges FOR UPDATE ORDER BY id ASC`
 5. `public.payments FOR UPDATE ORDER BY id ASC`
 6. `fee_private.student_numbers` / `receipt_numbers` / `refund_numbers FOR UPDATE`
+
+Collection, refund, and reversal RPCs re-check `expires_at <= clock_timestamp()` (`42501`) and derive event date/FY **after** lock waits. Correction decisions lock the pending request after membership.
 
 ### Zero Persistent Receipt PDFs
 
