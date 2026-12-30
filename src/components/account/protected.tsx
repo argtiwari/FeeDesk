@@ -1,7 +1,10 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import { browserClient, loadWorkspace, type Workspace } from "@/lib/supabase";
-import { clearAllPersistedFinancialIntents } from "@/lib/request-keys";
+import {
+  activateFinancialSession,
+  invalidateFinancialSession,
+} from "@/lib/request-keys";
 import Image from "next/image";
 import { registrationEnabled } from "@/lib/registration";
 import WorkspaceView from "./workspace";
@@ -26,7 +29,7 @@ export default function Protected() {
     if (leaving.current) return;
     leaving.current = true;
     setState("leaving");
-    clearAllPersistedFinancialIntents();
+    invalidateFinancialSession();
     try {
       await browserClient()?.auth.signOut({ scope: "local" });
     } finally {
@@ -84,6 +87,7 @@ export default function Protected() {
             setState("error");
             return;
           }
+          activateFinancialSession(user.id);
           const workspace = await loadWorkspace(
             db,
             user.id,

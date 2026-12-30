@@ -704,4 +704,40 @@ test.describe("Phase 06C.1A — Fees integration foundation", () => {
       page.getByRole("heading", { name: "Workspace unavailable" }),
     ).toBeVisible();
   });
+
+  test("prioritizes 403 over 404 across parallel financial RPCs (A2-M01)", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, {
+      feeErrorOnCall: {
+        1: { status: 404, body: { message: "Not found" } },
+      },
+      usageErrorOnCall: {
+        1: { status: 403, body: { message: "Forbidden" } },
+      },
+    });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page.getByText(/don’t have access/i)).toBeVisible();
+    await expect(page.getByText("Monthly Tuition")).toHaveCount(0);
+  });
+
+  test("prioritizes 401 over 500 across parallel financial RPCs (A2-M01)", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, {
+      feeErrorOnCall: {
+        1: { status: 500, body: { message: "Server error" } },
+      },
+      usageErrorOnCall: {
+        1: { status: 401, body: { message: "Unauthorized" } },
+      },
+      authStatusAfterRevalidate: 401,
+    });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page).toHaveURL(/\/login\/?$/);
+  });
 });

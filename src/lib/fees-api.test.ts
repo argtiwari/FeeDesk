@@ -145,6 +145,7 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     expect(isValidRequestKey("short")).toBe(false);
     expect(isValidRequestKey("has space inside")).toBe(false);
 
+    // Without persistent storage, acquire fails closed (A2-H06).
     const mgr = new FinancialIntentManager({ storage: null });
     const acq = await mgr.acquire(
       {
@@ -153,9 +154,45 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
         operation: "upsert_fee_rule",
         intentKey: "rule-slot-1",
       },
-      { amount_paise: 100000 },
+      { p_institute_id: instA, amount_paise: 100000 },
     );
-    expect(acq.ok).toBe(true);
+    expect(acq).toMatchObject({ ok: false, reason: "storage_unavailable" });
+  });
+
+  it("prioritizes auth_invalid > permission_denied > other errors across parallel RPCs (A2-M01)", async () => {
+    // Config 404 + usage 403 -> permission_denied (403)
+    const c404u403 = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: { message: "Forbidden" }, status: 403 }
+        : { data: null, error: { message: "Not found" }, status: 404 },
+    );
+    expect(
+      await fetchFeesFoundation(
+        c404u403.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { kind: "permission_denied", httpStatus: 403 },
+    });
+
+    // Config 500 + usage 401 -> auth_invalid (401)
+    const c500u401 = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: { message: "Unauthorized" }, status: 401 }
+        : { data: null, error: { message: "Server error" }, status: 500 },
+    );
+    expect(
+      await fetchFeesFoundation(
+        c500u401.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { kind: "auth_invalid", httpStatus: 401 },
+    });
   });
 
   it("preserves top-level HTTP 401/403 status even without DB error codes (H2)", async () => {

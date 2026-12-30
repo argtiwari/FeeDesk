@@ -185,13 +185,23 @@ export {
   FINANCIAL_OPERATIONS,
   FinancialIntentManager,
   INTENT_STORAGE_PREFIX,
+  activateFinancialSession,
   canonicalizePayload,
   classifyIntentError,
   clearAllPersistedFinancialIntents,
   createRequestKey,
   fingerprintPayload,
+  freezeSubmissionPayload,
+  getCrossTabCoordinationMode,
+  getFinancialSessionState,
+  getSharedFinancialIntentManager,
+  invalidateFinancialSession,
+  isValidOpaqueIntentKey,
   isValidRequestKey,
+  runWithCrossTabLock,
+  validateFinancialPayload,
   type AcquireIntentResult,
+  type AttemptToken,
   type BeginAttemptResult,
   type FinancialIntentRecord,
   type FinancialIntentScope,
@@ -200,6 +210,7 @@ export {
   type IntentPersistenceHealth,
   type IntentStatus,
   type StorageLike,
+  type TransitionResult,
 } from "./request-keys";
 
 // ---------------------------------------------------------------------------
@@ -791,8 +802,11 @@ export type FeesFoundationData = {
 
 /**
  * Loads read-only fee configuration and subscription usage in parallel.
- * Fails closed on any authorization error (401/403/42501/PGRST301/PGRST303)
- * from EITHER RPC so restricted financial data is never retained.
+ * Inspects BOTH results before selecting the returned error, prioritizing:
+ *   1. auth_invalid (HTTP 401 / PGRST301 / PGRST303 / JWT expired)
+ *   2. permission_denied (HTTP 403 / 42501 / ambiguous null response)
+ *   3. configRes error (other failures)
+ * Preserves permitted expired-subscription read-only access on HTTP 200.
  */
 export async function fetchFeesFoundation(
   db: SupabaseClient,
@@ -804,18 +818,19 @@ export async function fetchFeesFoundation(
     fetchPlanUsage(db, instituteId, signal),
   ]);
 
+  const errors = [
+    ...(!configRes.ok ? [configRes.error] : []),
+    ...(!usageRes.ok ? [usageRes.error] : []),
+  ];
+
+  const authErr = errors.find((e) => e.kind === "auth_invalid");
+  if (authErr) return { ok: false, error: authErr };
+
+  const permErr = errors.find((e) => e.kind === "permission_denied");
+  if (permErr) return { ok: false, error: permErr };
+
   if (!configRes.ok) {
     return { ok: false, error: configRes.error };
-  }
-
-  // If plan_usage explicitly signals an invalid session or permission denial,
-  // fail closed rather than rendering cached/unverified access.
-  if (
-    !usageRes.ok &&
-    (usageRes.error.kind === "auth_invalid" ||
-      usageRes.error.kind === "permission_denied")
-  ) {
-    return { ok: false, error: usageRes.error };
   }
 
   return {
