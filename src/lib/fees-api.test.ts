@@ -1,7 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  RequestKeyManager,
+  FinancialIntentManager,
+  callFeeRpc,
   createRequestKey,
   fetchFeeConfiguration,
   fetchFeesFoundation,
@@ -91,7 +92,7 @@ function makeClient(
   handler: (
     fn: string,
     args: Record<string, unknown>,
-  ) => { data: unknown; error: unknown },
+  ) => { data: unknown; error: unknown; status?: number },
 ) {
   const rpc = vi.fn((fn: string, args: Record<string, unknown>) => ({
     abortSignal: () => Promise.resolve(handler(fn, args)),
@@ -138,22 +139,158 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     expect(mapFeeDbError("unexpected").kind).toBe("unknown");
   });
 
-  it("manages experimental in-memory request keys safely (not wired to writes)", () => {
+  it("re-exports hardened FinancialIntentManager and request-key helpers", async () => {
     const k1 = createRequestKey();
     expect(isValidRequestKey(k1)).toBe(true);
     expect(isValidRequestKey("short")).toBe(false);
     expect(isValidRequestKey("has space inside")).toBe(false);
 
-    const mgr = new RequestKeyManager();
-    const a = mgr.acquire(instA, "upsert_fee_rule", "hash-1");
-    expect(mgr.acquire(instA, "upsert_fee_rule", "hash-1")).toBe(a);
-    const b = mgr.acquire(instA, "upsert_fee_rule", "hash-2");
-    expect(b).not.toBe(a);
-    const c = mgr.acquire(instB, "upsert_fee_rule", "hash-2");
-    expect(c).not.toBe(b);
-    mgr.clear();
-    expect(mgr.current()).toBeNull();
-    expect(mgr.acquire(instB, "upsert_fee_rule", "hash-2")).not.toBe(c);
+    // Without persistent storage, acquire fails closed (A2-H06).
+    const mgr = new FinancialIntentManager({ storage: null });
+    const acq = await mgr.acquire(
+      {
+        actorId: "05b8fbf5-d40b-49c1-a8c2-554dd5c4e902",
+        instituteId: instA,
+        operation: "upsert_fee_rule",
+        intentKey: "rule-slot-1",
+      },
+      { p_institute_id: instA, amount_paise: 100000 },
+    );
+    expect(acq).toMatchObject({ ok: false, reason: "storage_unavailable" });
+  });
+
+  it("prioritizes auth_invalid > permission_denied > other errors across parallel RPCs (A2-M01)", async () => {
+    // Config 404 + usage 403 -> permission_denied (403)
+    const c404u403 = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: { message: "Forbidden" }, status: 403 }
+        : { data: null, error: { message: "Not found" }, status: 404 },
+    );
+    expect(
+      await fetchFeesFoundation(
+        c404u403.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { kind: "permission_denied", httpStatus: 403 },
+    });
+
+    // Config 500 + usage 401 -> auth_invalid (401)
+    const c500u401 = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: { message: "Unauthorized" }, status: 401 }
+        : { data: null, error: { message: "Server error" }, status: 500 },
+    );
+    expect(
+      await fetchFeesFoundation(
+        c500u401.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { kind: "auth_invalid", httpStatus: 401 },
+    });
+  });
+
+  it("preserves top-level HTTP 401/403 status even without DB error codes (H2)", async () => {
+    const plain401 = makeClient(() => ({
+      data: null,
+      error: { message: "Unauthorized" },
+      status: 401,
+    }));
+    expect(
+      await callFeeRpc(
+        plain401.db,
+        "get_fee_configuration",
+        { p_institute_id: instA },
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ error: { kind: "auth_invalid", httpStatus: 401 } });
+
+    const empty401 = makeClient(() => ({
+      data: null,
+      error: null,
+      status: 401,
+    }));
+    expect(
+      await fetchFeeConfiguration(
+        empty401.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { kind: "auth_invalid", httpStatus: 401 },
+    });
+
+    const plain403 = makeClient(() => ({
+      data: null,
+      error: { message: "Forbidden" },
+      status: 403,
+    }));
+    expect(
+      await fetchPlanUsage(plain403.db, instA, new AbortController().signal),
+    ).toMatchObject({
+      ok: false,
+      error: { kind: "permission_denied", httpStatus: 403 },
+    });
+
+    // Spoofed/misleading text with HTTP 401 must still fail closed as auth_invalid.
+    expect(
+      mapFeeDbError({ message: "Could not find the function" }, 401),
+    ).toMatchObject({ kind: "auth_invalid", httpStatus: 401 });
+
+    // fetchFeesFoundation discards config when plan_usage fails with plain HTTP 403.
+    const partial403 = makeClient((fn) =>
+      fn === "plan_usage"
+        ? { data: null, error: {}, status: 403 }
+        : { data: validConfig, error: null, status: 200 },
+    );
+    expect(
+      await fetchFeesFoundation(
+        partial403.db,
+        instA,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { kind: "permission_denied", httpStatus: 403 },
+    });
+
+    // fetchFeesFoundation preserves expired-subscription read-only access on HTTP 200.
+    const expiredOk = makeClient((fn) =>
+      fn === "plan_usage"
+        ? {
+            data: { ...validUsage, status: "expired" },
+            error: null,
+            status: 200,
+          }
+        : { data: validConfig, error: null, status: 200 },
+    );
+    const expRes = await fetchFeesFoundation(
+      expiredOk.db,
+      instA,
+      new AbortController().signal,
+    );
+    expect(expRes.ok).toBe(true);
+    if (expRes.ok) {
+      expect(expRes.data.usage?.status).toBe("expired");
+    }
+
+    // 22023 flags idempotency conflicts separately from ordinary validation errors.
+    expect(
+      mapFeeDbError({
+        code: "22023",
+        message: "Idempotency key reused with conflicting payload",
+      }).idempotencyConflict,
+    ).toBe(true);
+    expect(
+      mapFeeDbError({ code: "22023", message: "Invalid amount" })
+        .idempotencyConflict,
+    ).toBe(false);
   });
 
   it("validates plan_usage cross-field term rules matching 000200 consistent_term", () => {

@@ -1,5 +1,13 @@
 # Changelog
 
+## Step A2 / A2.1 — Financial safety foundation (PR #24, disabled merge)
+
+- Added shared `callFeeRpc` adapter (`src/lib/fees-api.ts`) preserving top-level PostgREST HTTP `status` so plain HTTP `401`/`403` responses without DB codes fail closed, and enforced parallel error precedence (`auth_invalid > permission_denied > other`) in `fetchFeesFoundation` (**A2-M01**). Preserved expired-subscription HTTP 200 read-only access.
+- Stabilized `onRevalidate` via ref in `FeesFoundation` (`src/components/account/fees-integration.tsx`) for bounded one-time session/membership revalidation on `auth_invalid` and `permission_denied` without refetch loops.
+- Hardened `FinancialIntentManager` (`src/lib/request-keys.ts`, replacing `RequestKeyManager`): `AttemptToken` CAS transitions (`A2-H01`), synchronous deeply immutable payload snapshots (`A2-H02`), permanent `everUncertain` preservation removing boolean-only `reconcileAndClear` (`A2-H03`), centralized `sessionEpoch` lifecycle wired to `Protected` (`A2-H04`), live in-tab attempt registry + optional Web Locks helper (`A2-H05`), hard fail-closed blocking on unavailable/quota/corrupted storage without deleting corrupt buckets (`A2-H06`), strict unsafe-integer/sparse-array/SQL-contract payload validation (`A2-M02`), and opaque intent keys + allowlisted error codes + exact-key envelope reconstruction (`A2-M03`).
+- **Remaining findings & gates (`A2-L01`):** Approved for disabled merge only (`NEXT_PUBLIC_FEES_ENABLED=false`). Remaining client lifecycle findings (`A21-H01`–`A21-H04`, `A21-M01`–`A21-M03`, cleanup API separation, `A21-L01`) are queued for Step A2.2. Financial write integration and production activation are **NOT APPROVED**. Backend-dependent guarantees (H1 `fee_rules.note`, authoritative request-key outcome lookup, cross-device duplicate-payment prevention) remain unresolved under human backend engineer ownership.
+- Added adversarial unit tests (`src/lib/request-keys.test.ts`, `src/lib/fees-api.test.ts`) and intercepted E2E regression tests (`tests/fees-integration.spec.ts`).
+
 ## Phase 06C.1A — Financial integration foundation (PR #23, disabled merge)
 
 - Added default-disabled `NEXT_PUBLIC_FEES_ENABLED` flag (unset in Cloudflare Pages `production` and `preview`) and dynamic read-only `Fees` workspace tab in `/app/` with scrollable mobile nav (`minmax(64px, 1fr)` + focus scroll-into-view) and dedicated flag-OFF CI check verifying zero financial RPC requests when disabled.
