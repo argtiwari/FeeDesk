@@ -23,6 +23,7 @@ jobs:
       NEXT_PUBLIC_REGISTRATION_ENABLED: "true"
       NEXT_PUBLIC_STUDENTS_ENABLED: "true"
       NEXT_PUBLIC_CLASSES_ENABLED: "true"
+      NEXT_PUBLIC_FEES_ENABLED: "true"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     steps:

@@ -1,0 +1,737 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { parsePaiseValue, parsePgBigInt } from "./money";
+
+// Build-time feature flag. Must stay OFF by default in production until staging
+// verifies migration 20261229000700 and owner approves activation.
+export const feesEnabled = process.env.NEXT_PUBLIC_FEES_ENABLED === "true";
+
+// ---------------------------------------------------------------------------
+// Error normalization
+// ---------------------------------------------------------------------------
+
+export type FeeErrorKind =
+  | "missing_migration"
+  | "permission_denied"
+  | "stale_preview"
+  | "conflict"
+  | "validation"
+  | "not_found"
+  | "malformed_response"
+  | "tenant_mismatch"
+  | "network"
+  | "unknown";
+
+export type FeeError = {
+  kind: FeeErrorKind;
+  message: string;
+  code?: string;
+};
+
+type PgLikeError = {
+  code?: unknown;
+  message?: unknown;
+  status?: unknown;
+};
+
+export function mapFeeDbError(err: unknown): FeeError {
+  if (!err || typeof err !== "object") {
+    return {
+      kind: "unknown",
+      message: "Unable to load fee data right now. Please try again.",
+    };
+  }
+  const e = err as PgLikeError;
+  const code = typeof e.code === "string" ? e.code : undefined;
+  const raw = typeof e.message === "string" ? e.message : "";
+  const lower = raw.toLowerCase();
+
+  if (
+    code === "42P01" ||
+    code === "42883" ||
+    code === "PGRST202" ||
+    code === "PGRST205" ||
+    lower.includes("could not find the function") ||
+    lower.includes("could not find the table") ||
+    lower.includes("does not exist")
+  ) {
+    return {
+      kind: "missing_migration",
+      code,
+      message:
+        "Fee configuration isn’t available on this environment yet. Contact your administrator.",
+    };
+  }
+
+  if (code === "42501" || code === "PGRST301" || code === "PGRST303") {
+    return {
+      kind: "permission_denied",
+      code,
+      message:
+        "You don’t have access to this institute’s fee configuration. Check your membership and sign in again.",
+    };
+  }
+
+  if (code === "40001") {
+    return {
+      kind: "stale_preview",
+      code,
+      message:
+        "Fee data changed while loading. Please refresh and review the latest values.",
+    };
+  }
+
+  if (code === "55P03" || code === "40P01") {
+    return {
+      kind: "conflict",
+      code,
+      message:
+        "Another update is in progress. Please wait a moment and try again.",
+    };
+  }
+
+  if (code === "23505" || code === "23514" || code === "22023") {
+    return {
+      kind: "validation",
+      code,
+      message:
+        "The server rejected this request due to invalid or conflicting parameters.",
+    };
+  }
+
+  if (code === "P0002") {
+    return {
+      kind: "not_found",
+      code,
+      message: "The requested fee record could not be found.",
+    };
+  }
+
+  if (
+    lower.includes("failed to fetch") ||
+    lower.includes("networkerror") ||
+    lower.includes("load failed") ||
+    lower.includes("aborted")
+  ) {
+    return {
+      kind: "network",
+      code,
+      message: "Network issue while contacting the server. Please try again.",
+    };
+  }
+
+  return {
+    kind: "unknown",
+    code,
+    message: "Unable to load fee data right now. Please try again.",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Safe request-key lifecycle (prepared for future mutating phases; zero writes in 06C.1A)
+// ---------------------------------------------------------------------------
+
+const REQUEST_KEY_RE = /^\S{8,128}$/;
+
+export function isValidRequestKey(key: unknown): key is string {
+  return typeof key === "string" && REQUEST_KEY_RE.test(key);
+}
+
+export function createRequestKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+type PendingIntent = {
+  instituteId: string;
+  operation: string;
+  payloadFingerprint: string;
+  key: string;
+};
+
+/**
+ * In-memory idempotency request-key manager scoped strictly to
+ * (instituteId, operation, payloadFingerprint). Reuses a key only when
+ * retrying the identical intent; never persists keys or personal data.
+ */
+export class RequestKeyManager {
+  private pending: PendingIntent | null = null;
+
+  acquire(
+    instituteId: string,
+    operation: string,
+    payloadFingerprint: string,
+  ): string {
+    if (
+      this.pending &&
+      this.pending.instituteId === instituteId &&
+      this.pending.operation === operation &&
+      this.pending.payloadFingerprint === payloadFingerprint
+    ) {
+      return this.pending.key;
+    }
+    const key = createRequestKey();
+    this.pending = { instituteId, operation, payloadFingerprint, key };
+    return key;
+  }
+
+  clear(): void {
+    this.pending = null;
+  }
+
+  current(): Readonly<PendingIntent> | null {
+    return this.pending ? { ...this.pending } : null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Strict runtime contracts (verified against 000400 plan_usage & 000700 get_fee_configuration)
+// ---------------------------------------------------------------------------
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type PlanCode = "free" | "starter" | "growth";
+export type BillingInterval = "free" | "monthly" | "yearly";
+export type SubscriptionStatus =
+  "active" | "expired" | "scheduled" | "suspended";
+
+export type PlanUsage = {
+  plan: PlanCode;
+  interval: BillingInterval;
+  expires: string | null;
+  status: SubscriptionStatus;
+  students: number;
+  admins: number;
+  accountants: number;
+  student_limit: number;
+  admin_limit: number;
+  accountant_limit: number;
+};
+
+export type FeeCategoryFrequency = "monthly" | "one_time" | "occasional";
+export type FeeCategoryStatus = "active" | "archived";
+
+export type FeeCategory = {
+  institute_id: string;
+  code: string;
+  name: string;
+  frequency: FeeCategoryFrequency;
+  is_custom: boolean;
+  status: FeeCategoryStatus;
+  archived_at: string | null;
+};
+
+export type GenerationMode = "manual" | "automatic";
+export type BillingCycle = "calendar_month" | "anniversary";
+export type FirstMonthMode = "full" | "pro_rata" | "next_month";
+
+export type BillingSettings = {
+  institute_id: string;
+  generation_mode: GenerationMode;
+  billing_cycle: BillingCycle;
+  first_month_mode: FirstMonthMode;
+  free_last_n_days: number;
+  due_day: number;
+  advance_discount_min_months: number;
+  advance_discount_bps: number;
+  version: number;
+};
+
+export type LateFeeMode = "fixed" | "daily";
+
+export type LateFeePolicy = {
+  institute_id: string;
+  id: string;
+  policy_version: number;
+  enabled: boolean;
+  due_day: number;
+  grace_days: number;
+  mode: LateFeeMode;
+  amount_paise: number;
+  max_cap_paise: number;
+  apply_on_partial_balance: boolean;
+  effective_from: string;
+};
+
+export type FeeRuleScope = "class" | "batch" | "student";
+export type FeeRuleStatus = "active" | "retired";
+
+export type FeeRule = {
+  institute_id: string;
+  id: string;
+  category_code: string;
+  scope: FeeRuleScope;
+  class_id: string | null;
+  batch_id: string | null;
+  student_id: string | null;
+  amount_paise: number;
+  effective_from: string;
+  note: string | null;
+  status: FeeRuleStatus;
+  retired_on: string | null;
+  version: number;
+};
+
+export type FeeConfiguration = {
+  categories: FeeCategory[];
+  billing_settings: BillingSettings | null;
+  late_fee_policy: LateFeePolicy | null;
+  active_rules: FeeRule[];
+};
+
+export type ValidationResult<T> =
+  { ok: true; data: T } | { ok: false; error: FeeError };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+): T | null {
+  return typeof value === "string" && allowed.includes(value as T)
+    ? (value as T)
+    : null;
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function asNullableString(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value === "string") return value;
+  return undefined;
+}
+
+function asIsoDate(value: unknown): string | null {
+  return typeof value === "string" && ISO_DATE_RE.test(value) ? value : null;
+}
+
+function asUuid(value: unknown): string | null {
+  return typeof value === "string" && UUID_RE.test(value) ? value : null;
+}
+
+function malformed(message: string): { ok: false; error: FeeError } {
+  return { ok: false, error: { kind: "malformed_response", message } };
+}
+
+function tenantMismatch(): { ok: false; error: FeeError } {
+  return {
+    ok: false,
+    error: {
+      kind: "tenant_mismatch",
+      message:
+        "Response didn’t match the selected institute and was discarded for safety.",
+    },
+  };
+}
+
+export function validatePlanUsage(raw: unknown): ValidationResult<PlanUsage> {
+  if (raw === null) {
+    return {
+      ok: false,
+      error: {
+        kind: "permission_denied",
+        message:
+          "Subscription usage isn’t available for the selected institute.",
+      },
+    };
+  }
+  if (!isRecord(raw)) {
+    return malformed("Received an unexpected subscription usage response.");
+  }
+  const plan = asEnum(raw.plan, ["free", "starter", "growth"] as const);
+  const interval = asEnum(raw.interval, ["free", "monthly", "yearly"] as const);
+  const status = asEnum(raw.status, [
+    "active",
+    "expired",
+    "scheduled",
+    "suspended",
+  ] as const);
+  const expires = asNullableString(raw.expires);
+  const students = parsePgBigInt(raw.students, { min: 0 });
+  const admins = parsePgBigInt(raw.admins, { min: 0 });
+  const accountants = parsePgBigInt(raw.accountants, { min: 0 });
+  const student_limit = parsePgBigInt(raw.student_limit, { min: 0 });
+  const admin_limit = parsePgBigInt(raw.admin_limit, { min: 0 });
+  const accountant_limit = parsePgBigInt(raw.accountant_limit, { min: 0 });
+
+  if (
+    !plan ||
+    !interval ||
+    !status ||
+    expires === undefined ||
+    students === null ||
+    admins === null ||
+    accountants === null ||
+    student_limit === null ||
+    admin_limit === null ||
+    accountant_limit === null
+  ) {
+    return malformed("Subscription usage response failed validation.");
+  }
+
+  return {
+    ok: true,
+    data: {
+      plan,
+      interval,
+      expires,
+      status,
+      students,
+      admins,
+      accountants,
+      student_limit,
+      admin_limit,
+      accountant_limit,
+    },
+  };
+}
+
+export function validateFeeConfiguration(
+  raw: unknown,
+  expectedInstituteId: string,
+): ValidationResult<FeeConfiguration> {
+  if (raw === null) {
+    return {
+      ok: false,
+      error: {
+        kind: "permission_denied",
+        message:
+          "Fee configuration isn’t available for the selected institute.",
+      },
+    };
+  }
+  if (!isRecord(raw)) {
+    return malformed("Received an unexpected fee configuration response.");
+  }
+  if (!Array.isArray(raw.categories) || !Array.isArray(raw.active_rules)) {
+    return malformed("Fee configuration is missing required lists.");
+  }
+
+  const expected = expectedInstituteId.toLowerCase();
+
+  // Categories
+  const categories: FeeCategory[] = [];
+  for (const item of raw.categories) {
+    if (!isRecord(item)) return malformed("Invalid fee category entry.");
+    const institute_id = asUuid(item.institute_id);
+    if (!institute_id) return malformed("Fee category missing institute ID.");
+    if (institute_id.toLowerCase() !== expected) return tenantMismatch();
+
+    const code = asString(item.code);
+    const name = asString(item.name);
+    const frequency = asEnum(item.frequency, [
+      "monthly",
+      "one_time",
+      "occasional",
+    ] as const);
+    const status = asEnum(item.status, ["active", "archived"] as const);
+    const archived_at = asNullableString(item.archived_at);
+    if (
+      !code ||
+      !name ||
+      !frequency ||
+      typeof item.is_custom !== "boolean" ||
+      !status ||
+      archived_at === undefined
+    ) {
+      return malformed("Fee category record failed validation.");
+    }
+    categories.push({
+      institute_id,
+      code,
+      name,
+      frequency,
+      is_custom: item.is_custom,
+      status,
+      archived_at,
+    });
+  }
+
+  // Billing settings (nullable)
+  let billing_settings: BillingSettings | null = null;
+  if (raw.billing_settings !== null) {
+    if (!isRecord(raw.billing_settings)) {
+      return malformed("Invalid billing settings object.");
+    }
+    const bs = raw.billing_settings;
+    const institute_id = asUuid(bs.institute_id);
+    if (!institute_id) {
+      return malformed("Billing settings missing institute ID.");
+    }
+    if (institute_id.toLowerCase() !== expected) return tenantMismatch();
+
+    const generation_mode = asEnum(bs.generation_mode, [
+      "manual",
+      "automatic",
+    ] as const);
+    const billing_cycle = asEnum(bs.billing_cycle, [
+      "calendar_month",
+      "anniversary",
+    ] as const);
+    const first_month_mode = asEnum(bs.first_month_mode, [
+      "full",
+      "pro_rata",
+      "next_month",
+    ] as const);
+    const free_last_n_days = parsePgBigInt(bs.free_last_n_days, {
+      min: 0,
+      max: 28,
+    });
+    const due_day = parsePgBigInt(bs.due_day, { min: 1, max: 28 });
+    const advance_discount_min_months = parsePgBigInt(
+      bs.advance_discount_min_months,
+      { min: 0, max: 24 },
+    );
+    const advance_discount_bps = parsePgBigInt(bs.advance_discount_bps, {
+      min: 0,
+      max: 10000,
+    });
+    const version = parsePgBigInt(bs.version, { min: 1 });
+
+    if (
+      !generation_mode ||
+      !billing_cycle ||
+      !first_month_mode ||
+      free_last_n_days === null ||
+      due_day === null ||
+      advance_discount_min_months === null ||
+      advance_discount_bps === null ||
+      version === null
+    ) {
+      return malformed("Billing settings record failed validation.");
+    }
+
+    billing_settings = {
+      institute_id,
+      generation_mode,
+      billing_cycle,
+      first_month_mode,
+      free_last_n_days,
+      due_day,
+      advance_discount_min_months,
+      advance_discount_bps,
+      version,
+    };
+  }
+
+  // Late-fee policy (nullable)
+  let late_fee_policy: LateFeePolicy | null = null;
+  if (raw.late_fee_policy !== null) {
+    if (!isRecord(raw.late_fee_policy)) {
+      return malformed("Invalid late-fee policy object.");
+    }
+    const lp = raw.late_fee_policy;
+    const institute_id = asUuid(lp.institute_id);
+    if (!institute_id) {
+      return malformed("Late-fee policy missing institute ID.");
+    }
+    if (institute_id.toLowerCase() !== expected) return tenantMismatch();
+
+    const id = asUuid(lp.id);
+    const policy_version = parsePgBigInt(lp.policy_version, { min: 1 });
+    const due_day = parsePgBigInt(lp.due_day, { min: 1, max: 28 });
+    const grace_days = parsePgBigInt(lp.grace_days, { min: 0, max: 60 });
+    const mode = asEnum(lp.mode, ["fixed", "daily"] as const);
+    const amount_paise = parsePaiseValue(lp.amount_paise);
+    const max_cap_paise = parsePaiseValue(lp.max_cap_paise);
+    const effective_from = asIsoDate(lp.effective_from);
+
+    if (
+      !id ||
+      policy_version === null ||
+      typeof lp.enabled !== "boolean" ||
+      due_day === null ||
+      grace_days === null ||
+      !mode ||
+      amount_paise === null ||
+      max_cap_paise === null ||
+      typeof lp.apply_on_partial_balance !== "boolean" ||
+      !effective_from
+    ) {
+      return malformed("Late-fee policy record failed validation.");
+    }
+
+    late_fee_policy = {
+      institute_id,
+      id,
+      policy_version,
+      enabled: lp.enabled,
+      due_day,
+      grace_days,
+      mode,
+      amount_paise,
+      max_cap_paise,
+      apply_on_partial_balance: lp.apply_on_partial_balance,
+      effective_from,
+    };
+  }
+
+  // Active fee rules
+  const active_rules: FeeRule[] = [];
+  for (const item of raw.active_rules) {
+    if (!isRecord(item)) return malformed("Invalid fee rule entry.");
+    const institute_id = asUuid(item.institute_id);
+    if (!institute_id) return malformed("Fee rule missing institute ID.");
+    if (institute_id.toLowerCase() !== expected) return tenantMismatch();
+
+    const id = asUuid(item.id);
+    const category_code = asString(item.category_code);
+    const scope = asEnum(item.scope, ["class", "batch", "student"] as const);
+    const class_id =
+      item.class_id === null ? null : (asUuid(item.class_id) ?? undefined);
+    const batch_id =
+      item.batch_id === null ? null : (asUuid(item.batch_id) ?? undefined);
+    const student_id =
+      item.student_id === null ? null : (asUuid(item.student_id) ?? undefined);
+    const amount_paise = parsePaiseValue(item.amount_paise);
+    const effective_from = asIsoDate(item.effective_from);
+    const note = asNullableString(item.note);
+    const status = asEnum(item.status, ["active", "retired"] as const);
+    const retired_on =
+      item.retired_on === null
+        ? null
+        : (asIsoDate(item.retired_on) ?? undefined);
+    const version = parsePgBigInt(item.version, { min: 1 });
+
+    const scopeMatchesTarget =
+      (scope === "class" &&
+        class_id !== null &&
+        batch_id === null &&
+        student_id === null) ||
+      (scope === "batch" &&
+        batch_id !== null &&
+        class_id === null &&
+        student_id === null) ||
+      (scope === "student" &&
+        student_id !== null &&
+        class_id === null &&
+        batch_id === null);
+
+    if (
+      !id ||
+      !category_code ||
+      !scope ||
+      class_id === undefined ||
+      batch_id === undefined ||
+      student_id === undefined ||
+      !scopeMatchesTarget ||
+      amount_paise === null ||
+      !effective_from ||
+      note === undefined ||
+      !status ||
+      retired_on === undefined ||
+      version === null
+    ) {
+      return malformed("Fee rule record failed validation.");
+    }
+
+    active_rules.push({
+      institute_id,
+      id,
+      category_code,
+      scope,
+      class_id,
+      batch_id,
+      student_id,
+      amount_paise,
+      effective_from,
+      note,
+      status,
+      retired_on,
+      version,
+    });
+  }
+
+  return {
+    ok: true,
+    data: {
+      categories,
+      billing_settings,
+      late_fee_policy,
+      active_rules,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Read-only RPC fetchers (zero mutations in Phase 06C.1A)
+// ---------------------------------------------------------------------------
+
+export async function fetchPlanUsage(
+  db: SupabaseClient,
+  instituteId: string,
+  signal: AbortSignal,
+): Promise<ValidationResult<PlanUsage>> {
+  try {
+    const { data, error } = await db
+      .rpc("plan_usage", { tenant: instituteId })
+      .abortSignal(signal);
+    if (error) return { ok: false, error: mapFeeDbError(error) };
+    return validatePlanUsage(data);
+  } catch (err) {
+    return { ok: false, error: mapFeeDbError(err) };
+  }
+}
+
+export async function fetchFeeConfiguration(
+  db: SupabaseClient,
+  instituteId: string,
+  signal: AbortSignal,
+): Promise<ValidationResult<FeeConfiguration>> {
+  try {
+    const { data, error } = await db
+      .rpc("get_fee_configuration", { p_institute_id: instituteId })
+      .abortSignal(signal);
+    if (error) return { ok: false, error: mapFeeDbError(error) };
+    return validateFeeConfiguration(data, instituteId);
+  } catch (err) {
+    return { ok: false, error: mapFeeDbError(err) };
+  }
+}
+
+export type FeesFoundationData = {
+  usage: PlanUsage | null;
+  usageError: FeeError | null;
+  config: FeeConfiguration;
+};
+
+/**
+ * Loads read-only fee configuration and subscription usage in parallel.
+ * Requires get_fee_configuration to succeed and pass validation; reports
+ * plan_usage failures gracefully without masking fee configuration errors.
+ */
+export async function fetchFeesFoundation(
+  db: SupabaseClient,
+  instituteId: string,
+  signal: AbortSignal,
+): Promise<ValidationResult<FeesFoundationData>> {
+  const [configRes, usageRes] = await Promise.all([
+    fetchFeeConfiguration(db, instituteId, signal),
+    fetchPlanUsage(db, instituteId, signal),
+  ]);
+
+  if (!configRes.ok) {
+    return { ok: false, error: configRes.error };
+  }
+
+  return {
+    ok: true,
+    data: {
+      usage: usageRes.ok ? usageRes.data : null,
+      usageError: usageRes.ok ? null : usageRes.error,
+      config: configRes.data,
+    },
+  };
+}

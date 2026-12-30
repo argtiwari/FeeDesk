@@ -8,6 +8,7 @@ import {
   Building2,
   LayoutDashboard,
   Users,
+  IndianRupee,
   Layers,
   ChartColumn,
   ChevronDown,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import type { Workspace } from "@/lib/supabase";
 import { classesEnabled } from "@/lib/classes-api";
+import { feesEnabled } from "@/lib/fees-api";
 import RealClassesWorkspace from "./classes-integration";
 
 import Settings from "./settings";
@@ -28,6 +30,11 @@ const sections = [
     title: "Students",
     icon: Users,
     description: "The student directory isn’t available yet.",
+  },
+  {
+    title: "Fees",
+    icon: IndianRupee,
+    description: "Fee configuration isn’t available yet.",
   },
   {
     title: "Reports",
@@ -44,6 +51,9 @@ const sections = [
 ];
 const Students = dynamic(() => import("./students-integration"), {
   loading: () => <p role="status">Loading students…</p>,
+});
+const Fees = dynamic(() => import("./fees-integration"), {
+  loading: () => <p role="status">Loading fees…</p>,
 });
 export default function WorkspaceView({
   workspace,
@@ -78,7 +88,9 @@ export default function WorkspaceView({
   }
   const role = office.admin ? "Institute Admin" : "Accountant";
   const available = sections.filter(
-    (item) => office.admin || classesEnabled || item.title !== "Classes",
+    (item) =>
+      (item.title !== "Classes" || office.admin || classesEnabled) &&
+      (item.title !== "Fees" || feesEnabled),
   );
   const links = available.map(({ title, icon: Icon }, index) => (
     <a
@@ -218,6 +230,12 @@ export default function WorkspaceView({
               key={office.id + String(office.admin)}
               institute={office}
             />
+          ) : title === "Fees" && feesEnabled ? (
+            <Fees
+              key={office.id + String(office.admin)}
+              institute={office}
+              onBackToDashboard={() => go(0)}
+            />
           ) : page === 0 ? (
             <>
               <section className="panel welcome-panel">
@@ -273,7 +291,10 @@ export default function WorkspaceView({
       <div className="mobile">
         <nav
           aria-label="Workspace"
-          style={{ gridTemplateColumns: "repeat(" + links.length + ",1fr)" }}
+          style={{
+            gridTemplateColumns:
+              "repeat(" + links.length + ",minmax(64px,1fr))",
+          }}
         >
           {links}
         </nav>

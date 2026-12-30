@@ -137,7 +137,9 @@ Use targeted verification for changed code or new evidence. PR #22 (`c0c8919`, m
 
 1. **Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
 
-2. **Phase 06C — Real Fee Management, Collection, Receipts & Reports Frontend Integration** — Connect authenticated workspace behind default-disabled feature flags (e.g. `NEXT_PUBLIC_FEES_ENABLED`) to `000700`, `000800`, and `000900` RPCs; implement client-side PDF rendering (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots` with zero persistent PDF storage; wire manual WhatsApp click-to-chat previews.
+2. **Phase 06C — Real Fee Management, Collection, Receipts & Reports Frontend Integration**
+   - **Phase 06C.1A (draft PR):** Read-only financial integration foundation behind default-disabled `NEXT_PUBLIC_FEES_ENABLED` — pure integer-paise utilities (`src/lib/money.ts`), tenant-scoped validated API (`src/lib/fees-api.ts`), `get_fee_configuration` + `plan_usage` read-only workspace UI, and unit/E2E coverage. No writes, generation, collection, PDF, or WhatsApp integration.
+   - **Remaining Phase 06C work (future):** Fee configuration writes, monthly fee generation, payment collection, client-side PDF rendering (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`, financial reports, and manual WhatsApp click-to-chat previews.
 3. **End-to-End Staging Rehearsal & Private Beta Readiness** — Verify full Auth + Storage + grants + hosted DR recovery first; only after explicit approval, run preflights and apply `000500` → `000900`, configure custom SMTP (SPF/DKIM/DMARC), run real two-institute staging E2E tests for Admin and Accountant roles, and decide feature-flag enablement.
 4. **Pre-launch Commercial Decisions (Deferred)** — Finalize tier feature eligibility (`src/lib/feature-config.ts`) and confirm launch pricing (Free ₹0 / Starter ₹499 / Growth ₹999).
 

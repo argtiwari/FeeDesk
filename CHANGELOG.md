@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 06C.1A — Financial integration foundation (draft)
+
+- Added default-disabled `NEXT_PUBLIC_FEES_ENABLED` flag and dynamic read-only `Fees` workspace tab in `/app/` (zero financial RPC requests when disabled).
+- Added pure integer-paise parsing/formatting utilities (`src/lib/money.ts`) and strict tenant-scoped read-only API infrastructure (`src/lib/fees-api.ts`) with runtime contract validation, safe `bigint` checking, normalized error mapping, and `RequestKeyManager` lifecycle ready for later phases.
+- Integrated `get_fee_configuration` and `plan_usage` in read-only mode with loading, empty, expired, malformed, tenant-mismatch, permission-denied, Accountant confidentiality (hides internal rule notes), and tenant-switching coverage.
+
 ## Combined staging readiness
 
 - Reconciled account settings with the connected Classes and Students workspace and retained both database access suites. Added settings upgrade and rollback coverage.
