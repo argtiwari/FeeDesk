@@ -17,6 +17,10 @@ export default function Protected() {
   const [state, setState] = useState<State>("checking");
   const [previous, retain] = useState<Workspace | null>(null);
   const leaving = useRef(false);
+  const revalidateRef = useRef<(() => void) | null>(null);
+  function revalidate() {
+    revalidateRef.current?.();
+  }
   async function logout() {
     if (leaving.current) return;
     leaving.current = true;
@@ -107,10 +111,12 @@ export default function Protected() {
     const {
       data: { subscription },
     } = db.auth.onAuthStateChange(refresh);
+    revalidateRef.current = refresh;
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pageshow", refresh);
     window.addEventListener("pagehide", refresh);
     return () => {
+      revalidateRef.current = null;
       clear();
       subscription.unsubscribe();
       document.removeEventListener("visibilitychange", refresh);
@@ -160,6 +166,7 @@ export default function Protected() {
           ])}
           workspace={active}
           logout={logout}
+          onRevalidate={revalidate}
         />
       </div>
     );

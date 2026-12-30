@@ -22,7 +22,7 @@
 - The earlier proposed Starter reduction from 250 to 199 was **cancelled** by the owner. `src/lib/pricing.ts`, `supabase/migrations/20261224000100_foundation.sql`, and `docs/database.md` all agree on **49 / 250 / 750**.
 - Pricing amounts and tier feature assignments remain deferred until product completion (`src/lib/feature-config.ts`).
 
-## Merged Phases (`main` at `8796458`)
+## Merged Phases (`main` at `63bea97`, plus PR #23 disabled merge)
 
 ### Phase 01A — Foundation (PR #1, merged `3f56737`)
 
@@ -99,6 +99,15 @@
 - [x] **Verified (repo / CI):** Migration `20261229000700_fee_generation_foundation.sql` with tenant-safe integer-paise financial tables, effective-dated fee rules (`student → batch → class`), explicit zero vs missing config, mid-month transfer resolution via enrollment history, joining/pro-rata/anniversary/free-last-N-days rules, concessions, append-only waivers, versioned late-fee policies, manual (default) and gated internal automatic monthly generation (`fee_private.execute_automatic_fee_generation`, revoked from all client/service roles), populated two-institute upgrade/rollback tests, and concurrency tests. Contract: [docs/fee-rpc.md](docs/fee-rpc.md).
 - [ ] **Hosted rollout:** Pending PR #10/`000800`/`000900` sequence review and staging approval. No scheduler/cron is active.
 
+### Subsequent Merged Pull Requests (through `main` at `63bea97`)
+
+- [x] **CI reliability (PR #22, merged `fbeb63b`):** Raised WebKit timeout to 25m and database timeout to 10m; kept Chromium at 15m with bounded install retries.
+- [x] **Phase 03C — Account & institute settings (PR #10, merged `b3edb08`):** Migration `20261224000400_account_settings.sql`, PKCE password recovery, password changes, profile/institute settings, private `institute-logo` Edge Function, and `plan_usage`.
+- [x] **Phase 06B.2 — Payment ledger (PR #19, merged `e9d2edf`):** Migration `20261230000800_payment_ledger.sql` (independently audited at `96db9ef`).
+- [x] **Phase 06B.3 — Financial reports (PR #20, merged `c8284ff`):** Migration `20261231000900_financial_reports.sql` (independently audited at `9f77f64`).
+- [x] **Handover documentation (PR #21, merged `63bea97`):** Repository-verified handover and architecture documentation suite.
+- [x] **Phase 06C.1A — Read-only fee foundation (PR #23, approved for disabled merge):** `NEXT_PUBLIC_FEES_ENABLED` remains disabled/unset in Cloudflare Pages `production` and `preview` until activation blockers resolve.
+
 ## Repository integration
 
 - [Account settings](docs/account-settings.md) includes password recovery, profile editing and private logo handling. Verify the deployed Edge Function separately.
@@ -131,13 +140,20 @@ Use targeted verification for changed code or new evidence. PR #22 (`c0c8919`, m
 
 - The staging verification guide covers the 00600 cutoff. Verify financial migrations separately.
 - PR #19's `get_financial_reconciliation` exposes `event_gross_paise` (plus compatibility completed-only `gross_collection_paise`), while PR #20's `get_collection_report` calls event gross `gross_collection_paise`. Document/align clearly when integrating Phase 06C.
-- Previously noted duplicated bullet block in `docs/database.md` (`00700` section) and stale `(draft)` headings in `docs/student-rpc.md` and `CHANGELOG.md` are **resolved** on this branch.
+- Previously noted duplicated bullet block in `docs/database.md` (`00700` section) and stale `(draft)` headings in `docs/student-rpc.md` and `CHANGELOG.md` are **resolved**.
 
 ## Pending Work & Exact Next Tasks (Priority Order)
 
 1. **Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
 
-2. **Phase 06C — Real Fee Management, Collection, Receipts & Reports Frontend Integration** — Connect authenticated workspace behind default-disabled feature flags (e.g. `NEXT_PUBLIC_FEES_ENABLED`) to `000700`, `000800`, and `000900` RPCs; implement client-side PDF rendering (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots` with zero persistent PDF storage; wire manual WhatsApp click-to-chat previews.
+2. **Phase 06C — Real Fee Management, Collection, Receipts & Reports Frontend Integration**
+   - **Phase 06C.1A (PR #23 — approved for disabled merge behind `NEXT_PUBLIC_FEES_ENABLED=false`):** Read-only financial integration foundation behind default-disabled `NEXT_PUBLIC_FEES_ENABLED` (unset in Cloudflare Pages `production` and `preview`) — pure integer-paise utilities with strict Indian comma grouping (`src/lib/money.ts`), tenant-scoped validated API with cross-field contract checks and fail-closed handling for coded auth/permission errors and ambiguous `null` usage (`src/lib/fees-api.ts`), `get_fee_configuration` + `plan_usage` read-only workspace UI distinguishing latest saved, scheduled, and applicable `Asia/Kolkata` dates, exact 5-step fee resolution order, flag-OFF CI verification, and expanded E2E coverage. No writes, generation, collection, PDF, or WhatsApp integration.
+   - **Open backend dependency (H1 — unresolved; owned by human backend engineer):** The Admin-only `fee_rules.note` policy is **already approved**, but `public.fee_rules.note` remains readable by active Accountants via direct PostgREST `SELECT` under `000700` RLS. UI hiding is defense in depth only — **H1 remains unresolved** until the human backend engineer lands a separate migration restricting direct Accountant reads.
+   - **Frontend activation blocker (H2 plain HTTP 401/403):** `@supabase/supabase-js` `PostgrestError` normally omits the HTTP `status` field unless attached, so plain HTTP 401/403 responses without a matching `code`/`message` can fall through to `unknown` rather than fail-closed session revalidation. Resolve before enabling `NEXT_PUBLIC_FEES_ENABLED`.
+   - **Residual contract limitations (M2 & M3):** **M2:** `get_fee_configuration` returns only the single latest saved `late_fee_policy`, hiding an earlier active policy when the latest row is future-dated/scheduled, and provides no server-computed effective fee resolution. **M3:** Semantic cross-checks such as `plan_usage` returning `status = 'active'` with a past `expires`, `fee_categories.code` regex/length, and `archived_at` vs `created_at` ordering remain server-authoritative.
+   - **Experimental helper limitation (M4):** `RequestKeyManager` in `src/lib/fees-api.ts` is in-memory, single-slot, non-actor-bound, and caller-fingerprinted — NOT wired into writes and NOT production-ready. Full write-safe idempotency lifecycle hardening is mandatory before Phase 06C.1B mutations.
+   - **Deferred UI enhancement (L2):** Rule target UUID short refs (`Ref: <8-char>`) are a known limitation; bounded authorized target display-name lookup is deferred to **Phase 06C.1C**.
+   - **Remaining Phase 06C work (future):** Fee configuration writes (06C.1B), target label lookups (06C.1C), monthly fee generation, payment collection, client-side PDF rendering (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`, financial reports, and manual WhatsApp click-to-chat previews.
 3. **End-to-End Staging Rehearsal & Private Beta Readiness** — Verify full Auth + Storage + grants + hosted DR recovery first; only after explicit approval, run preflights and apply `000500` → `000900`, configure custom SMTP (SPF/DKIM/DMARC), run real two-institute staging E2E tests for Admin and Accountant roles, and decide feature-flag enablement.
 4. **Pre-launch Commercial Decisions (Deferred)** — Finalize tier feature eligibility (`src/lib/feature-config.ts`) and confirm launch pricing (Free ₹0 / Starter ₹499 / Growth ₹999).
 

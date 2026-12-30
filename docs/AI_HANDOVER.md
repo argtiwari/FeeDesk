@@ -36,10 +36,7 @@ PR #22 (`c0c8919`, merged) passed Validate [52677076977](https://github.com/argt
 - **Do NOT merge into `main`**, mark draft PRs ready, or deploy to production without explicit owner approval.
 - **Do NOT access hosted Supabase**, run `db push --linked`, run `db reset`, modify live data, or trigger production emails unless explicitly authorized.
 - **Do NOT modify previously applied migration files** (`supabase/migrations/*.sql`). Always add a new timestamped migration.
-- **Do NOT disturb unrelated branches or PRs**, especially:
-  - PR #10 (`feat/account-institute-settings`, `6958c6b`)
-  - PR #19 (`feat/payment-ledger-database`, `96db9ef`) — Independent audit complete; **do not edit unprompted**
-  - PR #20 (`feat/financial-reports-database`, `9f77f64`) includes audited #19.
+- **Do NOT disturb unrelated branches or PRs.** (PR #10 `b3edb08`, PR #19 `e9d2edf`, PR #20 `c8284ff`, PR #21 `63bea97`, and PR #22 `fbeb63b` are already merged into `main`.)
 - **Do NOT commit secrets, credentials, `.env.local`, service-role keys, screenshots, PDFs, or real personal/student data.**
 - **Do NOT add student photo storage**, permanent receipt PDF storage, payment gateways, automated WhatsApp APIs, subscription billing, or Vercel-specific dependencies.
 - **Do NOT alter approved student capacities:** **Free 49, Starter 250, Growth 750.** (The earlier proposed Starter 199 change was **cancelled**.)
@@ -55,7 +52,7 @@ PRs #22 (CI), #10 (account settings), #19 (payment ledger) and #20 (reports) are
 
 1. **Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
 
-2. **Reporting dependency** — #20 includes #19 at `96db9ef`. Match reconciliation `event_gross_paise` to collection report `gross_collection_paise`. After #19 lands, verify the base and retarget #20 to `main` if needed. Check the diff contains only reporting changes and rerun CI before owner approval.
+2. **Reporting naming alignment** — PRs #19 and #20 are both merged into `main`. `000800` `get_financial_reconciliation` names event gross `event_gross_paise` (keeping `gross_collection_paise` completed-only for compatibility), while `000900` `get_collection_report` calls event gross `gross_collection_paise`. Handle this distinction explicitly in Phase 06C UI integration.
 3. **Production export excludes `*.dev.tsx`:** Development prototypes under `src/app/prototype/` use `page.dev.tsx` and are stripped from production builds by `next.config.ts`. `scripts/verify-export.mjs` fails the build if prototype paths, fictional IDs, or demo data leak into `out/`.
 4. **Feature flags are default-off in production:** `NEXT_PUBLIC_REGISTRATION_ENABLED`, `NEXT_PUBLIC_STUDENTS_ENABLED`, and `NEXT_PUBLIC_CLASSES_ENABLED` must stay `false`/unset in production until staging approval. CI sets them to `"true"` with **synthetic** Supabase URL/key and intercepts all requests in Playwright.
 5. **No floating-point money, ever:** Store and compute INR exclusively as integer paise (`bigint`/`integer` in SQL, integer `number`/`bigint` in TS) with deterministic half-up rounding (`fee_private.round_half_up_div`, `roundHalfUpDiv` in `src/lib/fee-math.ts`).
@@ -65,7 +62,7 @@ PRs #22 (CI), #10 (account settings), #19 (payment ledger) and #20 (reports) are
 9. **Zero persistent PDFs:** Do not store generated receipt PDFs/images/base64 blobs in PostgreSQL or Supabase Storage. Render on demand in the browser from immutable `receipt_snapshots`.
 10. **Hosted staging status (owner-reported, NOT repo-verified):** Staging is at `00400` on PostgreSQL `17.12` with an encrypted `public` + `fee_private` dump, a passed local application restore rehearsal, and a separate institute logo backup. **Complete Auth, Storage, grants, and hosted disaster recovery remain unverified, and NO further hosted migrations are authorized.**
 11. **Windows PowerShell 5.1 specifics:** Do not use `&&`/`||` chaining or POSIX flags (`head -n`, `rm -rf`). Use `;` and PowerShell cmdlets. Keep `supabase/tests/*.sh` files strictly **LF** line endings. When using `.NET` `[IO.File]` methods, pass full absolute paths.
-12. **Stale documentation fixed:** The duplicated `00600` bullet block in `docs/database.md` (`00700` section) and stale `(draft)` headings in `docs/student-rpc.md` and `CHANGELOG.md` are fixed on PR #21. `supabase/verification/README.md` on `main` still reflects `00500` until PR #10 merges.
+12. **Stale documentation fixed:** The duplicated `00600` bullet block in `docs/database.md` (`00700` section) and stale `(draft)` headings in `docs/student-rpc.md` and `CHANGELOG.md` are fixed on `main` (PR #21). Reconcile `supabase/verification/README.md` for financial migrations separately when staging verification expands beyond `00600`.
 
 ---
 
@@ -109,11 +106,14 @@ Cloudflare Pages preview is a separate external check.
 
 1. **Hosted staging remains separate.** Compare the hosted migration ledger with the repository, verify recovery of Auth, Storage, grants and app data, then test PKCE recovery, expired links, two-device logout and logo failure handling. Obtain explicit approval before any hosted migration or activation.
 
-2. **Phase 06C — Real Financial Frontend Integration** — Connect authenticated `/app/` workspace behind default-disabled flag(s) to `000700`–`000900` RPCs:
-   - Fee structure & rules management, billing settings, late-fee policy (default OFF), concessions & waivers.
-   - Mobile-first fee collection (preview hash confirmation, duplicate 10-min warning with **View existing receipt** primary, split/partial/advance, excess credit confirmation).
-   - Client-side on-demand receipt printing (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`.
-   - Dashboard, pending fees directory (cursor pagination), student statement report, reports, and manual WhatsApp reminder/share previews.
+2. **Phase 06C — Real Financial Frontend Integration**
+   - **Phase 06C.1A (PR #23, `feat/fee-integration-foundation` — disabled merge):** Read-only financial foundation behind default-disabled `NEXT_PUBLIC_FEES_ENABLED` (unset in Cloudflare Pages `production` and `preview`; `src/lib/money.ts`, `src/lib/fees-api.ts`, `src/components/account/fees-integration.tsx`).
+     - **H1 (unresolved backend dependency; human backend engineer owns implementation):** Admin-only `fee_rules.note` policy is **already approved**, but `fee_rules.note` remains readable by Accountants via direct PostgREST `SELECT` under `000700` RLS until the backend migration lands. UI hiding is defense in depth only.
+     - **H2 (frontend activation blocker):** `@supabase/supabase-js` `PostgrestError` normally omits HTTP `status` unless attached; plain HTTP 401/403 responses without matching `code`/`message` fall through to `unknown` rather than fail-closed revalidation. Resolve before enabling `NEXT_PUBLIC_FEES_ENABLED`.
+     - **M2/M3 residuals:** `get_fee_configuration` returns only the single latest saved `late_fee_policy` (hiding an earlier active policy if the latest is future-dated) with no server-computed effective fee resolution (**M2**); semantic checks like `plan_usage` `status='active'` with past `expires`, `fee_categories.code` regex/length, and `archived_at` vs `created_at` ordering remain server-authoritative (**M3**).
+     - **M4:** `RequestKeyManager` is experimental/in-memory/single-slot/non-actor-bound/caller-fingerprinted and must be hardened before Phase 06C.1B mutations.
+     - **L2:** Target display-name lookup is deferred to Phase 06C.1C.
+   - **Remaining Phase 06C work:** Fee structure & rules writes (06C.1B), target display labels (06C.1C), billing settings, late-fee policy (default OFF), concessions & waivers, monthly generation, mobile-first fee collection, client-side on-demand PDF receipts (A4, A4-dual, A5 default, 80mm thermal) from immutable `receipt_snapshots`, dashboard/reports/pending fees, and manual WhatsApp reminder/share previews.
 3. **Staging E2E & Private Beta Readiness** — Full migration ledger check (`000100` → `000900`), encrypted off-site backups covering `fee_private`, custom SMTP with SPF/DKIM/DMARC, real two-institute staging verification for Admin & Accountant, gradual flag rollout.
 
 ---

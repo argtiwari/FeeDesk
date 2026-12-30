@@ -8,6 +8,7 @@ import {
   Building2,
   LayoutDashboard,
   Users,
+  IndianRupee,
   Layers,
   ChartColumn,
   ChevronDown,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import type { Workspace } from "@/lib/supabase";
 import { classesEnabled } from "@/lib/classes-api";
+import { feesEnabled } from "@/lib/fees-api";
 import RealClassesWorkspace from "./classes-integration";
 
 import Settings from "./settings";
@@ -28,6 +30,11 @@ const sections = [
     title: "Students",
     icon: Users,
     description: "The student directory isn’t available yet.",
+  },
+  {
+    title: "Fees",
+    icon: IndianRupee,
+    description: "Fee configuration isn’t available yet.",
   },
   {
     title: "Reports",
@@ -45,12 +52,17 @@ const sections = [
 const Students = dynamic(() => import("./students-integration"), {
   loading: () => <p role="status">Loading students…</p>,
 });
+const Fees = dynamic(() => import("./fees-integration"), {
+  loading: () => <p role="status">Loading fees…</p>,
+});
 export default function WorkspaceView({
   workspace,
   logout,
+  onRevalidate,
 }: {
   workspace: Workspace;
   logout: () => void;
+  onRevalidate?: () => void;
 }) {
   const [choice, choose] = useState(0);
   const [page, go] = useState(0);
@@ -78,13 +90,18 @@ export default function WorkspaceView({
   }
   const role = office.admin ? "Institute Admin" : "Accountant";
   const available = sections.filter(
-    (item) => office.admin || classesEnabled || item.title !== "Classes",
+    (item) =>
+      (item.title !== "Classes" || office.admin || classesEnabled) &&
+      (item.title !== "Fees" || feesEnabled),
   );
   const links = available.map(({ title, icon: Icon }, index) => (
     <a
       key={title}
       href="#workspace"
       aria-current={page === index ? "page" : undefined}
+      onFocus={(e) => {
+        e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest" });
+      }}
       onClick={(e) => {
         e.preventDefault();
         if (index === page || !leave()) return;
@@ -107,6 +124,12 @@ export default function WorkspaceView({
         </div>
         <nav aria-label="Workspace">{links}</nav>
         <Link
+          onFocus={(e) => {
+            e.currentTarget.scrollIntoView({
+              inline: "nearest",
+              block: "nearest",
+            });
+          }}
           onClick={(e) => {
             if (!leave()) e.preventDefault();
           }}
@@ -137,6 +160,12 @@ export default function WorkspaceView({
               ref={trigger}
               aria-expanded={menu}
               aria-label="Account menu"
+              onFocus={(e) => {
+                e.currentTarget.scrollIntoView({
+                  inline: "nearest",
+                  block: "nearest",
+                });
+              }}
               onClick={(e) => {
                 e.currentTarget.focus();
                 open(!menu);
@@ -176,6 +205,12 @@ export default function WorkspaceView({
                   </label>
                 )}
                 <Link
+                  onFocus={(e) => {
+                    e.currentTarget.scrollIntoView({
+                      inline: "nearest",
+                      block: "nearest",
+                    });
+                  }}
                   onClick={(e) => {
                     if (!leave()) e.preventDefault();
                   }}
@@ -217,6 +252,13 @@ export default function WorkspaceView({
             <Students
               key={office.id + String(office.admin)}
               institute={office}
+            />
+          ) : title === "Fees" && feesEnabled ? (
+            <Fees
+              key={office.id + String(office.admin)}
+              institute={office}
+              onBackToDashboard={() => go(0)}
+              onRevalidate={onRevalidate}
             />
           ) : page === 0 ? (
             <>
@@ -270,10 +312,13 @@ export default function WorkspaceView({
           )}
         </main>
       </div>
-      <div className="mobile">
+      <div className={links.length > 5 ? "mobile mobile-scrollable" : "mobile"}>
         <nav
           aria-label="Workspace"
-          style={{ gridTemplateColumns: "repeat(" + links.length + ",1fr)" }}
+          style={{
+            gridTemplateColumns:
+              "repeat(" + links.length + ",minmax(64px,1fr))",
+          }}
         >
           {links}
         </nav>

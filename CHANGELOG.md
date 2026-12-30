@@ -1,5 +1,13 @@
 # Changelog
 
+## Phase 06C.1A — Financial integration foundation (PR #23, disabled merge)
+
+- Added default-disabled `NEXT_PUBLIC_FEES_ENABLED` flag (unset in Cloudflare Pages `production` and `preview`) and dynamic read-only `Fees` workspace tab in `/app/` with scrollable mobile nav (`minmax(64px, 1fr)` + focus scroll-into-view) and dedicated flag-OFF CI check verifying zero financial RPC requests when disabled.
+- Added pure integer-paise parsing/formatting utilities (`src/lib/money.ts`) with strict Indian comma-grouping validation before stripping separators, real calendar-date/timestamp validation, and `Asia/Kolkata` date helpers.
+- Added strict tenant-scoped read-only API infrastructure (`src/lib/fees-api.ts`) matching `000200` `consistent_term`, `000400` `plan_usage`, and `000700` `get_fee_configuration` contracts — fails closed on `401`/`403`/`42501`/`PGRST301`/`PGRST303` and ambiguous `null` usage, clears restricted state, revalidates session/membership via `Protected`, and rejects cross-tenant or inconsistent payloads. (Plain HTTP 401/403 responses where `@supabase/supabase-js` `PostgrestError` omits `status` remain an activation blocker.)
+- Updated Fees UI to display exact 5-step database fee resolution order (`student_rule → batch_rule → batch_default → class_rule → class_default`) and distinguish latest saved, scheduled, and applicable dates in `Asia/Kolkata`.
+- Documented unresolved backend dependency **H1** (Admin-only `fee_rules.note` policy already approved; backend migration owned by human backend engineer), **H2** plain HTTP 401/403 activation blocker, **M2**/**M3** residual contract limitations, `RequestKeyManager` non-production limitations (**M4**), and target UUID display deferral to Phase 06C.1C (**L2**).
+
 ## Combined staging readiness
 
 - Reconciled account settings with the connected Classes and Students workspace and retained both database access suites. Added settings upgrade and rollback coverage.
@@ -53,7 +61,7 @@
 
 - Added development-only admissions, directory, CSV and print previews. Reject ambiguous CSV batch assignments.
 
-## Phase 03C — Account security and settings (unreleased)
+## Phase 03C — Account security and settings (merged PR #10, `b3edb08`)
 
 - Support the default Supabase recovery email with PKCE across tabs and retain optional token hash recovery.
 - Added recovery, reauthenticated password changes, global sign-out and personal settings.
