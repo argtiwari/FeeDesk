@@ -13,6 +13,10 @@ npm run dev
 
 Open [localhost:3000](http://localhost:3000). No environment file is required. Anything prefixed with `NEXT_PUBLIC_` can be read by visitors.
 
+## Account security and settings
+
+See the [staging and private Storage guide](docs/account-settings.md) before enabling password recovery or testing settings. The website remains a static export. The separate Supabase Edge Function validates private logo changes.
+
 ## Staff sign-in
 
 The optional routes are `/login/` and `/app/`. With both variables absent the homepage stays unchanged, login is disabled and the demo remains available. A configured build adds Sign in to the website menu.

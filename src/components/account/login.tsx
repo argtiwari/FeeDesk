@@ -116,6 +116,9 @@ export default function Login() {
                 {visible ? <EyeOff /> : <Eye />}
               </button>
             </div>
+            <Link className="forgot" href="/forgot-password/">
+              Forgot password?
+            </Link>
             {state === "failed" && (
               <p role="alert">
                 Unable to sign in. Check your details and try again.

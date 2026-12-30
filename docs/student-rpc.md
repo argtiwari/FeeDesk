@@ -193,6 +193,6 @@ get_student_profile(
 
 ## Release boundary
 
-Rehearse 00100 → 00200 → 00300 → 00400 (PR #10) → 00500 → 00600. PR #15 also tests without 00400. When combining the branches, keep the 00600 RPC fixtures in `tests/access.sql` and insert `\ir settings.sql` immediately after the accountant STU-0003 assertion while the Starter fixture has two active students and one active accountant. Keep PR #10's Storage bootstrap. Run the entire disposable database suite on both server majors.
+Use the [combined staging rehearsal](../supabase/verification/README.md) for 00100 → 00200 → 00300 → 00400 → 00500 → 00600. The combined access suite includes settings assertions with the accountant admission fixture. Run the full disposable database suite on both server majors.
 
 Before hosted approval reconcile migration history, finish old fixture cleanup, check backup and restore including private counters and request history, run the read-only preflight after 00500, inspect actual owners and effective grants, and plan for DDL locks. Use one transaction. Compare UUIDs, codes, active counts, counters and baseline events. Confirm the private schema is unexposed. Rehearse real Auth and PostgREST on a separately approved disposable project. Do not use the old 00500 direct-write verification or bypass append-only guards.
