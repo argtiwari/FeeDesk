@@ -39,6 +39,9 @@ type ScenarioOpts = {
   delayInstAMs?: number;
   feeErrorOnCall?: Record<number, { status: number; body: unknown }>;
   feeRawOnCall?: Record<number, unknown>;
+  usageErrorOnCall?: Record<number, { status: number; body: unknown }>;
+  authStatusAfterRevalidate?: number;
+  membershipsAfterRevalidate?: { institute_id: string; role: string }[];
   nullFeeConfig?: boolean;
   nullUsage?: boolean;
   futureDates?: boolean;
@@ -49,6 +52,8 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
   const calls: { path: string; body: unknown }[] = [];
   const unexpectedRpcs: string[] = [];
   let feeCallCount = 0;
+  let usageCallCount = 0;
+  let userCallCount = 0;
   let currentEmail = "staff@example.com";
 
   const activeUser = () =>
@@ -257,10 +262,27 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
         });
       }
       case "/auth/v1/user":
+        userCallCount++;
+        if (
+          opts.authStatusAfterRevalidate &&
+          userCallCount > 1 &&
+          feeCallCount > 0
+        ) {
+          return send(
+            { message: "Session expired" },
+            opts.authStatusAfterRevalidate,
+          );
+        }
         return send(activeUser());
       case "/auth/v1/logout":
         return send({});
       case "/rest/v1/institute_memberships": {
+        if (
+          opts.membershipsAfterRevalidate !== undefined &&
+          (feeCallCount > 0 || usageCallCount > 0)
+        ) {
+          return send(opts.membershipsAfterRevalidate);
+        }
         if (opts.accountSwitch && currentEmail === "acct@example.com") {
           return send([{ institute_id: instB.id, role: "accountant" }]);
         }
@@ -285,6 +307,11 @@ async function setupMock(page: Page, opts: ScenarioOpts = {}) {
       case "/storage/v1/object/sign/institute-logos/" + instB.id + "/logo.png":
         return send({ message: "Not found" }, 404);
       case "/rest/v1/rpc/plan_usage": {
+        usageCallCount++;
+        if (opts.usageErrorOnCall?.[usageCallCount]) {
+          const err = opts.usageErrorOnCall[usageCallCount];
+          return send(err.body, err.status);
+        }
         const tenant = (body as { tenant?: string })?.tenant ?? instA.id;
         return send(usageFor(tenant));
       }
@@ -581,7 +608,7 @@ test.describe("Phase 06C.1A — Fees integration foundation", () => {
     expect(mock.unexpectedRpcs).toHaveLength(0);
   });
 
-  test("clears state on logout and isolates subsequent account sign-in", async ({
+  test("clears state on logout, purges financial intent storage and isolates subsequent account sign-in", async ({
     page,
   }) => {
     test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
@@ -590,9 +617,26 @@ test.describe("Phase 06C.1A — Fees integration foundation", () => {
     await openFeesTab(page);
     await expect(page.getByText("Monthly Tuition").first()).toBeVisible();
 
+    await page.evaluate(() => {
+      window.sessionStorage.setItem(
+        "mfd.fin.intents.v1:05b8fbf5-d40b-49c1-a8c2-554dd5c4e902:af7c5a3d-3971-4a67-a430-e6315730c085",
+        JSON.stringify({ schemaVersion: 1 }),
+      );
+      window.sessionStorage.setItem("mfd.unrelated", "stay");
+    });
+
     await page.getByRole("button", { name: "Account menu" }).click();
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/login\/?$/);
+
+    const remaining = await page.evaluate(() => ({
+      intentKeys: Object.keys(window.sessionStorage).filter((k) =>
+        k.startsWith("mfd.fin.intents.v1:"),
+      ),
+      unrelated: window.sessionStorage.getItem("mfd.unrelated"),
+    }));
+    expect(remaining.intentKeys).toHaveLength(0);
+    expect(remaining.unrelated).toBe("stay");
 
     await signInAndOpenApp(page, "acct@example.com");
     await openFeesTab(page);
@@ -600,5 +644,64 @@ test.describe("Phase 06C.1A — Fees integration foundation", () => {
     await expect(page.getByText("12 / 49")).toBeVisible();
     await expect(page.getByText("Monthly Tuition")).toHaveCount(0);
     expect(mock.unexpectedRpcs).toHaveLength(0);
+  });
+
+  test("fails closed on plain HTTP 401 without DB code and redirects after Auth revalidation fails (H2)", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, {
+      feeErrorOnCall: {
+        2: { status: 401, body: { message: "Unauthorized" } },
+      },
+      authStatusAfterRevalidate: 401,
+    });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page.getByText("Monthly Tuition").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(page).toHaveURL(/\/login\/?$/);
+  });
+
+  test("fails closed on plain HTTP 403 from plan_usage without DB code and blocks stale config (H2)", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    const mock = await setupMock(page, {
+      usageErrorOnCall: {
+        1: { status: 403, body: { message: "Forbidden" } },
+      },
+    });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(page.getByText(/don’t have access/i)).toBeVisible();
+    await expect(page.getByText("Monthly Tuition")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Re-verify access" }),
+    ).toBeVisible();
+    // Ensure auto-revalidation does not trigger a refetch loop.
+    await page.waitForTimeout(300);
+    expect(
+      mock.calls.filter((c) => c.path === "/rest/v1/rpc/plan_usage"),
+    ).toHaveLength(1);
+    expect(mock.unexpectedRpcs).toHaveLength(0);
+  });
+
+  test("blocks workspace when plain HTTP 403 triggers revalidation and membership is revoked (H2)", async ({
+    page,
+  }) => {
+    test.skip(!feesEnabled, "Requires NEXT_PUBLIC_FEES_ENABLED=true build");
+    await setupMock(page, {
+      feeErrorOnCall: {
+        1: { status: 403, body: { message: "Forbidden" } },
+      },
+      membershipsAfterRevalidate: [],
+    });
+    await signInAndOpenApp(page);
+    await openFeesTab(page);
+    await expect(
+      page.getByRole("heading", { name: "Workspace unavailable" }),
+    ).toBeVisible();
   });
 });

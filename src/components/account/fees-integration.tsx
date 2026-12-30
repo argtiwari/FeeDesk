@@ -104,7 +104,12 @@ export default function FeesFoundation({
   const [refreshTick, setRefreshTick] = useState(0);
   const requestSeq = useRef(0);
   const autoRevalidated = useRef(false);
+  const revalidateRef = useRef(onRevalidate);
   const todayIst = todayInKolkata();
+
+  useEffect(() => {
+    revalidateRef.current = onRevalidate;
+  }, [onRevalidate]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -132,14 +137,16 @@ export default function FeesFoundation({
         if (controller.signal.aborted || seq !== requestSeq.current) return;
         if (!res.ok) {
           setState({ status: "error", error: res.error });
-          // Automatically re-verify session/membership once on invalid auth.
+          // Automatically re-verify session/membership once on invalid auth or
+          // denied authorization without risking a re-render refetch loop.
           if (
-            res.error.kind === "auth_invalid" &&
+            (res.error.kind === "auth_invalid" ||
+              res.error.kind === "permission_denied") &&
             !autoRevalidated.current &&
-            onRevalidate
+            revalidateRef.current
           ) {
             autoRevalidated.current = true;
-            onRevalidate();
+            revalidateRef.current();
           }
           return;
         }
@@ -151,7 +158,7 @@ export default function FeesFoundation({
     return () => {
       controller.abort();
     };
-  }, [institute.id, refreshTick, onRevalidate]);
+  }, [institute.id, refreshTick]);
 
   function reload() {
     setState({ status: "loading" });

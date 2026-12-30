@@ -1,5 +1,12 @@
 # Changelog
 
+## Step A2 — Financial safety foundation (draft PR, H2 + M4)
+
+- Added shared `callFeeRpc` adapter (`src/lib/fees-api.ts`) preserving top-level PostgREST HTTP `status` so plain HTTP `401`/`403` responses without database error codes or with empty bodies always fail closed (`auth_invalid` / `permission_denied`). Preserved expired-subscription HTTP 200 read-only access and `22023` `idempotencyConflict` classification.
+- Stabilized `onRevalidate` via ref in `FeesFoundation` (`src/components/account/fees-integration.tsx`) and triggered bounded one-time session/membership revalidation on both `auth_invalid` and `permission_denied` without refetch loops.
+- Replaced experimental single-slot `RequestKeyManager` with `FinancialIntentManager` (`src/lib/request-keys.ts`): actor+institute-bound `sessionStorage` buckets storing opaque metadata + SHA-256 canonical payload hash only (zero sensitive payloads persisted), all 16 SQL financial operations (`000700` + `000800`), frozen payload conflict rejection, duplicate `in_flight` guard, `in_flight → uncertain` reload recovery, explicit `reconcileAndClear`, graceful `memory_only` degradation, and `clearAllPersistedFinancialIntents()` on `Protected.logout()`.
+- Added unit tests (`src/lib/request-keys.test.ts`, `src/lib/fees-api.test.ts`) and intercepted E2E regression tests (`tests/fees-integration.spec.ts`) for plain HTTP 401/403, revoked membership, logout intent purge, and zero-loop revalidation.
+
 ## Phase 06C.1A — Financial integration foundation (PR #23, disabled merge)
 
 - Added default-disabled `NEXT_PUBLIC_FEES_ENABLED` flag (unset in Cloudflare Pages `production` and `preview`) and dynamic read-only `Fees` workspace tab in `/app/` with scrollable mobile nav (`minmax(64px, 1fr)` + focus scroll-into-view) and dedicated flag-OFF CI check verifying zero financial RPC requests when disabled.

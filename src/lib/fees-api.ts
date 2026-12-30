@@ -31,6 +31,8 @@ export type FeeError = {
   kind: FeeErrorKind;
   message: string;
   code?: string;
+  httpStatus?: number;
+  idempotencyConflict?: boolean;
 };
 
 type PgLikeError = {
@@ -39,18 +41,56 @@ type PgLikeError = {
   status?: unknown;
 };
 
-export function mapFeeDbError(err: unknown): FeeError {
-  if (!err || typeof err !== "object") {
-    return {
-      kind: "unknown",
-      message: "Unable to load fee data right now. Please try again.",
-    };
-  }
-  const e = err as PgLikeError;
+type RpcResponse = {
+  data: unknown;
+  error: unknown;
+  status?: number;
+};
+
+export function mapFeeDbError(err: unknown, httpStatus?: number): FeeError {
+  const e = (err && typeof err === "object" ? err : {}) as PgLikeError;
   const code = typeof e.code === "string" ? e.code : undefined;
-  const status = typeof e.status === "number" ? e.status : undefined;
+  const status =
+    typeof httpStatus === "number" &&
+    Number.isFinite(httpStatus) &&
+    httpStatus > 0
+      ? httpStatus
+      : typeof e.status === "number" &&
+          Number.isFinite(e.status) &&
+          e.status > 0
+        ? e.status
+        : undefined;
   const raw = typeof e.message === "string" ? e.message : "";
   const lower = raw.toLowerCase();
+  const statusField = status !== undefined ? { httpStatus: status } : {};
+
+  // Plain HTTP 401/403 from PostgREST/gateway MUST fail closed even when
+  // PostgrestError omits `code` and `status` or the response body is empty.
+  if (
+    code === "PGRST301" ||
+    code === "PGRST303" ||
+    status === 401 ||
+    lower.includes("jwt expired") ||
+    lower.includes("invalid jwt")
+  ) {
+    return {
+      kind: "auth_invalid",
+      code,
+      ...statusField,
+      message:
+        "Your session could not be verified. Re-verify access or sign in again.",
+    };
+  }
+
+  if (code === "42501" || status === 403) {
+    return {
+      kind: "permission_denied",
+      code,
+      ...statusField,
+      message:
+        "You don’t have access to this institute’s fee configuration. Re-verify your membership or sign in again.",
+    };
+  }
 
   if (
     code === "42P01" ||
@@ -64,33 +104,9 @@ export function mapFeeDbError(err: unknown): FeeError {
     return {
       kind: "missing_migration",
       code,
+      ...statusField,
       message:
         "Fee configuration isn’t available on this environment yet. Contact your administrator.",
-    };
-  }
-
-  // Invalid / expired JWT or unauthenticated gateway response.
-  if (
-    code === "PGRST301" ||
-    code === "PGRST303" ||
-    status === 401 ||
-    lower.includes("jwt expired") ||
-    lower.includes("invalid jwt")
-  ) {
-    return {
-      kind: "auth_invalid",
-      code,
-      message:
-        "Your session could not be verified. Re-verify access or sign in again.",
-    };
-  }
-
-  if (code === "42501" || status === 403) {
-    return {
-      kind: "permission_denied",
-      code,
-      message:
-        "You don’t have access to this institute’s fee configuration. Re-verify your membership or sign in again.",
     };
   }
 
@@ -98,6 +114,7 @@ export function mapFeeDbError(err: unknown): FeeError {
     return {
       kind: "stale_preview",
       code,
+      ...statusField,
       message:
         "Fee data changed while loading. Please refresh and review the latest values.",
     };
@@ -107,24 +124,36 @@ export function mapFeeDbError(err: unknown): FeeError {
     return {
       kind: "conflict",
       code,
+      ...statusField,
       message:
         "Another update is in progress. Please wait a moment and try again.",
     };
   }
 
   if (code === "23505" || code === "23514" || code === "22023") {
+    const isIdempotencyConflict =
+      code === "22023" &&
+      (lower.includes("idempotency") ||
+        lower.includes("conflicting payload") ||
+        lower.includes("request key reused"));
     return {
       kind: "validation",
       code,
-      message:
-        "The server rejected this request due to invalid or conflicting parameters.",
+      ...statusField,
+      ...(code === "22023"
+        ? { idempotencyConflict: isIdempotencyConflict }
+        : {}),
+      message: isIdempotencyConflict
+        ? "This request key was already used with different details. Check recent records before trying again."
+        : "The server rejected this request due to invalid or conflicting parameters.",
     };
   }
 
-  if (code === "P0002") {
+  if (code === "P0002" || status === 404) {
     return {
       kind: "not_found",
       code,
+      ...statusField,
       message: "The requested fee record could not be found.",
     };
   }
@@ -138,6 +167,7 @@ export function mapFeeDbError(err: unknown): FeeError {
     return {
       kind: "network",
       code,
+      ...statusField,
       message: "Network issue while contacting the server. Please try again.",
     };
   }
@@ -145,83 +175,32 @@ export function mapFeeDbError(err: unknown): FeeError {
   return {
     kind: "unknown",
     code,
+    ...statusField,
     message: "Unable to load fee data right now. Please try again.",
   };
 }
 
-// ---------------------------------------------------------------------------
-// Experimental request-key helper (NOT USED IN PHASE 06C.1A — NOT WRITE-READY)
-//
-// Known limitations that MUST be resolved before Phase 06C.1B mutations:
-// 1. In-memory only: keys are lost on reload, tab close or crash.
-// 2. Single-slot: only tracks one pending intent at a time; a second intent
-//    overwrites the previous key.
-// 3. No actor binding: does not store authenticated userId (caller MUST clear
-//    on logout and account switching).
-// 4. Caller-supplied fingerprint: does not canonically serialize or hash
-//    request payloads internally.
-// 5. Do NOT wire this helper into financial writes as-is.
-// ---------------------------------------------------------------------------
-
-const REQUEST_KEY_RE = /^\S{8,128}$/;
-
-export function isValidRequestKey(key: unknown): key is string {
-  return typeof key === "string" && REQUEST_KEY_RE.test(key);
-}
-
-export function createRequestKey(): string {
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-  ) {
-    return crypto.randomUUID();
-  }
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-type PendingIntent = {
-  instituteId: string;
-  operation: string;
-  payloadFingerprint: string;
-  key: string;
-};
-
-/**
- * Minimal in-memory prototype helper for request-key scoping experiments.
- * NOT wired into any financial write and NOT production-ready for mutations.
- * See module comment above for mandatory Phase 06C.1B hardening requirements.
- */
-export class RequestKeyManager {
-  private pending: PendingIntent | null = null;
-
-  acquire(
-    instituteId: string,
-    operation: string,
-    payloadFingerprint: string,
-  ): string {
-    if (
-      this.pending &&
-      this.pending.instituteId === instituteId &&
-      this.pending.operation === operation &&
-      this.pending.payloadFingerprint === payloadFingerprint
-    ) {
-      return this.pending.key;
-    }
-    const key = createRequestKey();
-    this.pending = { instituteId, operation, payloadFingerprint, key };
-    return key;
-  }
-
-  clear(): void {
-    this.pending = null;
-  }
-
-  current(): Readonly<PendingIntent> | null {
-    return this.pending ? { ...this.pending } : null;
-  }
-}
+// Re-export hardened financial request-key lifecycle from ./request-keys.
+export {
+  FINANCIAL_OPERATIONS,
+  FinancialIntentManager,
+  INTENT_STORAGE_PREFIX,
+  canonicalizePayload,
+  classifyIntentError,
+  clearAllPersistedFinancialIntents,
+  createRequestKey,
+  fingerprintPayload,
+  isValidRequestKey,
+  type AcquireIntentResult,
+  type BeginAttemptResult,
+  type FinancialIntentRecord,
+  type FinancialIntentScope,
+  type FinancialOperation,
+  type IntentOutcomeDisposition,
+  type IntentPersistenceHealth,
+  type IntentStatus,
+  type StorageLike,
+} from "./request-keys";
 
 // ---------------------------------------------------------------------------
 // Strict runtime contracts (verified against 000200, 000400 plan_usage & 000700 get_fee_configuration)
@@ -736,23 +715,57 @@ export function validateFeeConfiguration(
 }
 
 // ---------------------------------------------------------------------------
-// Read-only RPC fetchers (zero mutations in Phase 06C.1A)
+// Read-only RPC fetchers (zero mutations in Phase 06C.1A / Step A2)
 // ---------------------------------------------------------------------------
+
+/**
+ * Shared financial RPC adapter preserving the top-level PostgREST HTTP `status`
+ * so plain HTTP 401/403 responses without database error codes always fail closed.
+ */
+export async function callFeeRpc(
+  db: SupabaseClient,
+  fn: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<{ data: unknown; error: FeeError | null }> {
+  try {
+    const res = (await db.rpc(fn, args).abortSignal(signal)) as RpcResponse;
+    const httpStatus =
+      typeof res?.status === "number" &&
+      Number.isFinite(res.status) &&
+      res.status > 0
+        ? res.status
+        : undefined;
+    if (
+      res?.error ||
+      httpStatus === 401 ||
+      httpStatus === 403 ||
+      (httpStatus !== undefined && httpStatus >= 400)
+    ) {
+      return {
+        data: null,
+        error: mapFeeDbError(res?.error ?? {}, httpStatus),
+      };
+    }
+    return { data: res?.data ?? null, error: null };
+  } catch (err) {
+    return { data: null, error: mapFeeDbError(err) };
+  }
+}
 
 export async function fetchPlanUsage(
   db: SupabaseClient,
   instituteId: string,
   signal: AbortSignal,
 ): Promise<ValidationResult<PlanUsage>> {
-  try {
-    const { data, error } = await db
-      .rpc("plan_usage", { tenant: instituteId })
-      .abortSignal(signal);
-    if (error) return { ok: false, error: mapFeeDbError(error) };
-    return validatePlanUsage(data);
-  } catch (err) {
-    return { ok: false, error: mapFeeDbError(err) };
-  }
+  const { data, error } = await callFeeRpc(
+    db,
+    "plan_usage",
+    { tenant: instituteId },
+    signal,
+  );
+  if (error) return { ok: false, error };
+  return validatePlanUsage(data);
 }
 
 export async function fetchFeeConfiguration(
@@ -760,15 +773,14 @@ export async function fetchFeeConfiguration(
   instituteId: string,
   signal: AbortSignal,
 ): Promise<ValidationResult<FeeConfiguration>> {
-  try {
-    const { data, error } = await db
-      .rpc("get_fee_configuration", { p_institute_id: instituteId })
-      .abortSignal(signal);
-    if (error) return { ok: false, error: mapFeeDbError(error) };
-    return validateFeeConfiguration(data, instituteId);
-  } catch (err) {
-    return { ok: false, error: mapFeeDbError(err) };
-  }
+  const { data, error } = await callFeeRpc(
+    db,
+    "get_fee_configuration",
+    { p_institute_id: instituteId },
+    signal,
+  );
+  if (error) return { ok: false, error };
+  return validateFeeConfiguration(data, instituteId);
 }
 
 export type FeesFoundationData = {
