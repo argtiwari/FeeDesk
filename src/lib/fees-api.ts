@@ -67,9 +67,53 @@ export function mapFeeDbError(err: unknown, httpStatus?: number): FeeError {
   // Plain HTTP 401/403 from PostgREST/gateway MUST fail closed even when
   // PostgrestError omits `code` and `status` or the response body is empty.
   if (
+    status === 401 ||
+    (status === undefined &&
+      (code === "PGRST301" ||
+        code === "PGRST303" ||
+        lower.includes("jwt expired") ||
+        lower.includes("invalid jwt")))
+  ) {
+    return {
+      kind: "auth_invalid",
+      code,
+      ...statusField,
+      message:
+        "Your session could not be verified. Re-verify access or sign in again.",
+    };
+  }
+
+  if (status === 403 || (status === undefined && code === "42501")) {
+    return {
+      kind: "permission_denied",
+      code,
+      ...statusField,
+      message:
+        "You don’t have access to this institute’s fee configuration. Re-verify your membership or sign in again.",
+    };
+  }
+
+  // Ambiguous gateway / server / timeout / rate-limit statuses MUST stay
+  // conservative regardless of misleading response bodies or error codes.
+  if (
+    status !== undefined &&
+    (status >= 500 || status === 408 || status === 429)
+  ) {
+    return {
+      kind: status === 408 || status >= 502 ? "network" : "unknown",
+      code,
+      ...statusField,
+      message:
+        status === 408 || status >= 502
+          ? "Temporary gateway or timeout issue. Please verify status before retrying."
+          : "Unable to load fee data right now. Please try again.",
+    };
+  }
+
+  // Handle coded JWT / permission errors when HTTP status is 400 or similar.
+  if (
     code === "PGRST301" ||
     code === "PGRST303" ||
-    status === 401 ||
     lower.includes("jwt expired") ||
     lower.includes("invalid jwt")
   ) {
@@ -82,7 +126,7 @@ export function mapFeeDbError(err: unknown, httpStatus?: number): FeeError {
     };
   }
 
-  if (code === "42501" || status === 403) {
+  if (code === "42501") {
     return {
       kind: "permission_denied",
       code,
@@ -135,12 +179,17 @@ export function mapFeeDbError(err: unknown, httpStatus?: number): FeeError {
       code === "22023" &&
       (lower.includes("idempotency") ||
         lower.includes("conflicting payload") ||
-        lower.includes("request key reused"));
+        lower.includes("request key reused") ||
+        lower.includes("reused"));
+    const isAmbiguous22023 =
+      code === "22023" &&
+      !isIdempotencyConflict &&
+      (lower.trim().length === 0 || (status !== undefined && status !== 400));
     return {
       kind: "validation",
       code,
       ...statusField,
-      ...(code === "22023"
+      ...(code === "22023" && !isAmbiguous22023
         ? { idempotencyConflict: isIdempotencyConflict }
         : {}),
       message: isIdempotencyConflict
@@ -188,7 +237,7 @@ export {
   activateFinancialSession,
   canonicalizePayload,
   classifyIntentError,
-  clearAllPersistedFinancialIntents,
+  createOpaqueIntentKey,
   createRequestKey,
   fingerprintPayload,
   freezeSubmissionPayload,
@@ -196,12 +245,16 @@ export {
   getFinancialSessionState,
   getSharedFinancialIntentManager,
   invalidateFinancialSession,
+  isValidCanonicalTimestamp,
+  isValidGeneratedKey,
   isValidOpaqueIntentKey,
   isValidRequestKey,
   runWithCrossTabLock,
-  validateFinancialPayload,
+  suspendFinancialSession,
+  validateGenericRpcBoundary,
   type AcquireIntentResult,
   type AttemptToken,
+  type AuthLifecycleState,
   type BeginAttemptResult,
   type FinancialIntentRecord,
   type FinancialIntentScope,
