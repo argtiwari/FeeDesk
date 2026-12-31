@@ -607,4 +607,81 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
       ),
     ).toMatchObject({ ok: false, error: { kind: "permission_denied" } });
   });
+
+  it("A23-M01: withholds config on conflicting read auth evidence without destructive logout kinds", async () => {
+    for (const [status, code, expectedKind] of [
+      [502, "42501", "network"],
+      [500, "PGRST301", "unknown"],
+      [429, "42501", "unknown"],
+    ] as const) {
+      const conflict = makeClient((fn) =>
+        fn === "plan_usage"
+          ? { data: null, error: { code, message: "Gateway mismatch" }, status }
+          : { data: validConfig, error: null, status: 200 },
+      );
+      const res = await fetchFeesFoundation(
+        conflict.db,
+        instA,
+        new AbortController().signal,
+      );
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        // Must NOT return config for display, and must NOT falsely classify as auth_invalid/permission_denied logout trigger.
+        expect(res.error.kind).toBe(expectedKind);
+        expect(res.error.authConflict).toBe(true);
+        expect(res.error.httpStatus).toBe(status);
+        expect(res.error.code).toBe(code);
+      }
+    }
+
+    // Explicit HTTP 401 and 403 still fail closed with auth_invalid / permission_denied.
+    for (const [status, expectedKind] of [
+      [401, "auth_invalid"],
+      [403, "permission_denied"],
+    ] as const) {
+      const denied = makeClient((fn) =>
+        fn === "plan_usage"
+          ? { data: null, error: {}, status }
+          : { data: validConfig, error: null, status: 200 },
+      );
+      expect(
+        await fetchFeesFoundation(
+          denied.db,
+          instA,
+          new AbortController().signal,
+        ),
+      ).toMatchObject({
+        ok: false,
+        error: { kind: expectedKind, httpStatus: status },
+      });
+    }
+
+    // Ordinary temporary non-authorization failures still allow read-only config display with usageError.
+    for (const [status, code] of [
+      [502, undefined],
+      [500, undefined],
+      [429, undefined],
+    ] as const) {
+      const temp = makeClient((fn) =>
+        fn === "plan_usage"
+          ? {
+              data: null,
+              error: code ? { code } : { message: "Temporary outage" },
+              status,
+            }
+          : { data: validConfig, error: null, status: 200 },
+      );
+      const res = await fetchFeesFoundation(
+        temp.db,
+        instA,
+        new AbortController().signal,
+      );
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.data.usage).toBeNull();
+        expect(res.data.usageError?.httpStatus).toBe(status);
+        expect(res.data.usageError?.authConflict).toBeUndefined();
+      }
+    }
+  });
 });

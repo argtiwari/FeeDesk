@@ -33,6 +33,7 @@ export type FeeError = {
   code?: string;
   httpStatus?: number;
   idempotencyConflict?: boolean;
+  authConflict?: boolean;
 };
 
 type PgLikeError = {
@@ -95,14 +96,24 @@ export function mapFeeDbError(err: unknown, httpStatus?: number): FeeError {
 
   // Ambiguous gateway / server / timeout / rate-limit statuses MUST stay
   // conservative regardless of misleading response bodies or error codes.
+  // Preserve `authConflict` when an auth/permission code accompanies a
+  // temporary gateway status so read callers withhold config without
+  // classifying it as a destructive logout trigger.
   if (
     status !== undefined &&
     (status >= 500 || status === 408 || status === 429)
   ) {
+    const authConflict =
+      code === "42501" ||
+      code === "PGRST301" ||
+      code === "PGRST303" ||
+      lower.includes("jwt expired") ||
+      lower.includes("invalid jwt");
     return {
       kind: status === 408 || status >= 502 ? "network" : "unknown",
       code,
       ...statusField,
+      ...(authConflict ? { authConflict: true } : {}),
       message:
         status === 408 || status >= 502
           ? "Temporary gateway or timeout issue. Please verify status before retrying."
@@ -858,7 +869,9 @@ export type FeesFoundationData = {
  * Inspects BOTH results before selecting the returned error, prioritizing:
  *   1. auth_invalid (HTTP 401 / PGRST301 / PGRST303 / JWT expired)
  *   2. permission_denied (HTTP 403 / 42501 / ambiguous null response)
- *   3. configRes error (other failures)
+ *   3. authConflict (temporary 5xx/408/429 paired with auth/permission code;
+ *      withholds config without triggering destructive logout)
+ *   4. configRes error (other failures)
  * Preserves permitted expired-subscription read-only access on HTTP 200.
  */
 export async function fetchFeesFoundation(
@@ -881,6 +894,9 @@ export async function fetchFeesFoundation(
 
   const permErr = errors.find((e) => e.kind === "permission_denied");
   if (permErr) return { ok: false, error: permErr };
+
+  const conflictErr = errors.find((e) => e.authConflict);
+  if (conflictErr) return { ok: false, error: conflictErr };
 
   if (!configRes.ok) {
     return { ok: false, error: configRes.error };
