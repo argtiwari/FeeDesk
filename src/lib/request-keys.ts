@@ -274,8 +274,16 @@ type TabEntry = {
 };
 
 type Tombstone = {
-  intentId: string;
-  stateVersion: number;
+  settlement: "committed" | "definitive_failure";
+  record: FinancialIntentRecord;
+};
+
+type ReconciliationPlan = {
+  bk: string;
+  nextEntries: Map<string, TabEntry>;
+  nextTombs: Map<string, Tombstone>;
+  needsFlush: boolean;
+  recoveredFromTombstone?: FinancialIntentRecord;
 };
 
 type TabCoordinator = {
@@ -1047,6 +1055,96 @@ function recordsMatchCompletely(
   );
 }
 
+function cloneEntryMap(
+  src: Map<string, TabEntry> | undefined,
+): Map<string, TabEntry> {
+  const out = new Map<string, TabEntry>();
+  if (!src) return out;
+  for (const [k, e] of src.entries()) {
+    out.set(k, {
+      record: { ...e.record },
+      isLiveInFlight: e.isLiveInFlight,
+      dirty: e.dirty,
+    });
+  }
+  return out;
+}
+
+function cloneTombstoneMap(
+  src: Map<string, Tombstone> | undefined,
+): Map<string, Tombstone> {
+  const out = new Map<string, Tombstone>();
+  if (!src) return out;
+  for (const [k, t] of src.entries()) {
+    out.set(k, {
+      settlement: t.settlement,
+      record: { ...t.record },
+    });
+  }
+  return out;
+}
+
+function validateMonotonicProgression(
+  older: FinancialIntentRecord,
+  newer: FinancialIntentRecord,
+): boolean {
+  if (!hasMatchingImmutableIdentity(older, newer)) return false;
+  if (newer.stateVersion <= older.stateVersion) return false;
+  if (newer.attemptCount < older.attemptCount) return false;
+  if (older.everUncertain && !newer.everUncertain) return false;
+  if (Date.parse(newer.updatedAt) < Date.parse(older.updatedAt)) return false;
+  if (newer.attemptCount === older.attemptCount) {
+    return (
+      older.status === "in_flight" &&
+      newer.status === "uncertain" &&
+      older.attemptId === newer.attemptId
+    );
+  }
+  if (newer.attemptCount > 1 && !newer.everUncertain) return false;
+  return newer.attemptId !== older.attemptId;
+}
+
+function hasCollisionWithMaps(
+  sk: string,
+  stored: FinancialIntentRecord,
+  entries: Map<string, TabEntry>,
+  tombs: Map<string, Tombstone>,
+): string | null {
+  for (const [eSk, e] of entries.entries()) {
+    if (
+      eSk !== sk &&
+      (e.record.intentId === stored.intentId ||
+        e.record.requestKey === stored.requestKey)
+    ) {
+      return "Conflicting duplicate identifier across slots.";
+    }
+    if (
+      eSk === sk &&
+      e.record.intentId !== stored.intentId &&
+      e.record.requestKey === stored.requestKey
+    ) {
+      return "Conflicting duplicate request key for different intent.";
+    }
+  }
+  for (const [tSk, t] of tombs.entries()) {
+    if (
+      tSk !== sk &&
+      (t.record.intentId === stored.intentId ||
+        t.record.requestKey === stored.requestKey)
+    ) {
+      return "Conflicting duplicate identifier against settled record across slots.";
+    }
+    if (
+      tSk === sk &&
+      t.record.intentId !== stored.intentId &&
+      t.record.requestKey === stored.requestKey
+    ) {
+      return "Conflicting duplicate request key against settled intent.";
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // FinancialIntentManager (thin facade over shared TabCoordinator)
 // ---------------------------------------------------------------------------
@@ -1248,15 +1346,17 @@ export class FinancialIntentManager {
   }
 
   /**
-   * Single authoritative read-parse-merge path shared by syncBucket and
-   * flushBucket so settlement flushes NEVER erase unknown valid records or
-   * overwrite/delete corrupted storage.
+   * Pure validation and reconciliation planner (A24-M01).
+   * NEVER mutates coord.entries, coord.tombstones, or storage while validating
+   * candidate records. Returns a complete cloned plan only after every record
+   * in the bucket satisfies immutable-identity, tombstone, collision, and
+   * same-slot supersession invariants.
    */
-  private readAndReconcileBucket(
+  private planBucketReconciliation(
     actorId: string,
     instituteId: string,
   ):
-    | { ok: true; entries: Map<string, TabEntry>; needsFlush: boolean }
+    | { ok: true; plan: ReconciliationPlan }
     | { ok: false; reason: FailureReason; message: string } {
     if (!this.storage || !this.coord) {
       return {
@@ -1343,46 +1443,95 @@ export class FinancialIntentManager {
       }
     }
 
-    const mem = this.bucketMap(bk);
-    const tombs = this.coord.tombstones.get(bk);
+    // Build isolated candidate maps (zero aliasing with authoritative state).
+    const nextEntries = cloneEntryMap(this.coord.entries.get(bk));
+    const nextTombs = cloneTombstoneMap(this.coord.tombstones.get(bk));
     let needsFlush = false;
+    let recoveredFromTombstone: FinancialIntentRecord | undefined;
 
     for (const [sk, stored] of parsedMap.entries()) {
-      const tomb = tombs?.get(sk);
-      if (
-        tomb &&
-        tomb.intentId === stored.intentId &&
-        tomb.stateVersion >= stored.stateVersion
-      ) {
-        needsFlush = true;
+      const collisionMsg = hasCollisionWithMaps(
+        sk,
+        stored,
+        nextEntries,
+        nextTombs,
+      );
+      if (collisionMsg) {
+        return this.markCorrupted(bk, collisionMsg);
+      }
+
+      const tomb = nextTombs.get(sk);
+      if (tomb) {
+        // A24-M02: Ambiguous different-intent record on a tombstoned slot fails closed.
+        if (stored.intentId !== tomb.record.intentId) {
+          return this.markCorrupted(
+            bk,
+            "Conflicting unresolved intent occupies a settled slot.",
+          );
+        }
+        // A24-H01: Immutable identity MUST match trusted settlement evidence.
+        if (!hasMatchingImmutableIdentity(tomb.record, stored)) {
+          return this.markCorrupted(
+            bk,
+            "Contradictory immutable identity against settled record.",
+          );
+        }
+        if (stored.stateVersion === tomb.record.stateVersion) {
+          if (!recordsMatchCompletely(tomb.record, stored)) {
+            return this.markCorrupted(
+              bk,
+              "Contradictory settled record state at equal version.",
+            );
+          }
+          needsFlush = true;
+          continue;
+        }
+        if (stored.stateVersion < tomb.record.stateVersion) {
+          if (!validateMonotonicProgression(stored, tomb.record)) {
+            return this.markCorrupted(
+              bk,
+              "Contradictory older snapshot against settled record.",
+            );
+          }
+          needsFlush = true;
+          continue;
+        }
+        // stored.stateVersion > tomb.record.stateVersion:
+        // Reject contradictory progressions; recover genuinely newer same-identity
+        // records conservatively as uncertain preserving original requestKey.
+        if (!validateMonotonicProgression(tomb.record, stored)) {
+          return this.markCorrupted(
+            bk,
+            "Contradictory newer record against settled identity.",
+          );
+        }
+        const safeRec =
+          stored.status === "in_flight"
+            ? this.recoverInFlightAsUncertain(stored)
+            : {
+                ...stored,
+                status: "uncertain" as const,
+                everUncertain: true,
+              };
+        if (!safeRec) {
+          return {
+            ok: false,
+            reason: "counter_overflow",
+            message: "State version limit reached; action blocked.",
+          };
+        }
+        nextTombs.delete(sk);
+        nextEntries.set(sk, {
+          record: safeRec,
+          isLiveInFlight: false,
+          dirty: stored.status === "in_flight",
+        });
+        recoveredFromTombstone = { ...safeRec };
+        if (stored.status === "in_flight") needsFlush = true;
         continue;
       }
 
-      // Cross-slot intentId/requestKey collision against existing in-memory intents.
-      for (const [memSk, memEntry] of mem.entries()) {
-        if (
-          memSk !== sk &&
-          (memEntry.record.intentId === stored.intentId ||
-            memEntry.record.requestKey === stored.requestKey)
-        ) {
-          return this.markCorrupted(
-            bk,
-            "Conflicting duplicate identifier across slots.",
-          );
-        }
-        if (
-          memSk === sk &&
-          memEntry.record.intentId !== stored.intentId &&
-          memEntry.record.requestKey === stored.requestKey
-        ) {
-          return this.markCorrupted(
-            bk,
-            "Conflicting duplicate request key for different intent.",
-          );
-        }
-      }
-
-      const existing = mem.get(sk);
+      const existing = nextEntries.get(sk);
       if (!existing) {
         if (stored.status === "in_flight") {
           const recovered = this.recoverInFlightAsUncertain(stored);
@@ -1393,119 +1542,129 @@ export class FinancialIntentManager {
               message: "State version limit reached; action blocked.",
             };
           }
-          mem.set(sk, {
+          nextEntries.set(sk, {
             record: recovered,
             isLiveInFlight: false,
             dirty: true,
           });
           needsFlush = true;
         } else {
-          mem.set(sk, { record: stored, isLiveInFlight: false, dirty: false });
-        }
-        continue;
-      }
-
-      // Same intentId: enforce immutable identity + monotonic progression.
-      if (existing.record.intentId === stored.intentId) {
-        if (!hasMatchingImmutableIdentity(existing.record, stored)) {
-          return this.markCorrupted(
-            bk,
-            "Contradictory immutable identity for existing intent.",
-          );
-        }
-        if (stored.stateVersion < existing.record.stateVersion) {
-          needsFlush = true;
-          continue;
-        }
-        if (stored.stateVersion === existing.record.stateVersion) {
-          if (!recordsMatchCompletely(existing.record, stored)) {
-            return this.markCorrupted(
-              bk,
-              "Contradictory pending-request state at equal version.",
-            );
-          }
-          if (existing.dirty) existing.dirty = false;
-          continue;
-        }
-        // stored.stateVersion > existing.record.stateVersion
-        if (
-          stored.attemptCount < existing.record.attemptCount ||
-          (existing.record.everUncertain && !stored.everUncertain) ||
-          Date.parse(stored.updatedAt) < Date.parse(existing.record.updatedAt)
-        ) {
-          return this.markCorrupted(
-            bk,
-            "Contradictory version progression in stored state.",
-          );
-        }
-        if (stored.attemptCount === existing.record.attemptCount) {
-          if (
-            existing.record.status !== "in_flight" ||
-            stored.status !== "uncertain" ||
-            existing.record.attemptId !== stored.attemptId
-          ) {
-            return this.markCorrupted(
-              bk,
-              "Contradictory same-attempt transition in stored state.",
-            );
-          }
-        } else if (
-          (stored.attemptCount > 1 && !stored.everUncertain) ||
-          stored.attemptId === existing.record.attemptId
-        ) {
-          return this.markCorrupted(
-            bk,
-            "Contradictory retry progression in stored state.",
-          );
-        }
-
-        // Recovered newer in_flight without matching live owner -> uncertain.
-        const hasLiveOwner =
-          stored.status === "in_flight" &&
-          existing.isLiveInFlight &&
-          existing.record.attemptId === stored.attemptId;
-        if (stored.status === "in_flight" && !hasLiveOwner) {
-          const recovered = this.recoverInFlightAsUncertain(stored);
-          if (!recovered) {
-            return {
-              ok: false,
-              reason: "counter_overflow",
-              message: "State version limit reached; action blocked.",
-            };
-          }
-          mem.set(sk, {
-            record: recovered,
+          nextEntries.set(sk, {
+            record: { ...stored },
             isLiveInFlight: false,
-            dirty: true,
-          });
-          needsFlush = true;
-        } else {
-          mem.set(sk, {
-            record: stored,
-            isLiveInFlight: hasLiveOwner,
             dirty: false,
           });
         }
         continue;
       }
 
-      // Different intentId: keep newer live intent and re-flush storage.
-      needsFlush = true;
+      // A24-M02: Different intentId on same slot without trusted supersession
+      // evidence is ambiguous and MUST fail closed (never assume older!).
+      if (existing.record.intentId !== stored.intentId) {
+        return this.markCorrupted(
+          bk,
+          "Ambiguous conflicting financial intent occupies the same slot.",
+        );
+      }
+
+      // Same intentId: enforce immutable identity + monotonic progression.
+      if (!hasMatchingImmutableIdentity(existing.record, stored)) {
+        return this.markCorrupted(
+          bk,
+          "Contradictory immutable identity for existing intent.",
+        );
+      }
+      if (stored.stateVersion < existing.record.stateVersion) {
+        if (!validateMonotonicProgression(stored, existing.record)) {
+          return this.markCorrupted(
+            bk,
+            "Contradictory older snapshot for existing intent.",
+          );
+        }
+        needsFlush = true;
+        continue;
+      }
+      if (stored.stateVersion === existing.record.stateVersion) {
+        if (!recordsMatchCompletely(existing.record, stored)) {
+          return this.markCorrupted(
+            bk,
+            "Contradictory pending-request state at equal version.",
+          );
+        }
+        if (existing.dirty) existing.dirty = false;
+        continue;
+      }
+      // stored.stateVersion > existing.record.stateVersion
+      if (!validateMonotonicProgression(existing.record, stored)) {
+        return this.markCorrupted(
+          bk,
+          "Contradictory version progression in stored state.",
+        );
+      }
+
+      // Recovered newer in_flight without matching live owner -> uncertain.
+      const hasLiveOwner =
+        stored.status === "in_flight" &&
+        existing.isLiveInFlight &&
+        existing.record.attemptId === stored.attemptId;
+      if (stored.status === "in_flight" && !hasLiveOwner) {
+        const recovered = this.recoverInFlightAsUncertain(stored);
+        if (!recovered) {
+          return {
+            ok: false,
+            reason: "counter_overflow",
+            message: "State version limit reached; action blocked.",
+          };
+        }
+        nextEntries.set(sk, {
+          record: recovered,
+          isLiveInFlight: false,
+          dirty: true,
+        });
+        needsFlush = true;
+      } else {
+        nextEntries.set(sk, {
+          record: { ...stored },
+          isLiveInFlight: hasLiveOwner,
+          dirty: false,
+        });
+      }
     }
 
-    for (const [sk, entry] of mem.entries()) {
+    for (const [sk, entry] of nextEntries.entries()) {
       if (entry.dirty || !parsedMap.has(sk)) {
         needsFlush = true;
       }
     }
-    if (tombs && tombs.size > 0) {
+    if (nextTombs.size > 0) {
       needsFlush = true;
     }
-    if (mem.size === 0 && !tombs?.size) {
-      this.coord.entries.delete(bk);
+
+    return {
+      ok: true,
+      plan: {
+        bk,
+        nextEntries,
+        nextTombs,
+        needsFlush,
+        ...(recoveredFromTombstone ? { recoveredFromTombstone } : {}),
+      },
+    };
+  }
+
+  private applyReconciliationPlan(plan: ReconciliationPlan): void {
+    if (!this.coord) return;
+    if (plan.nextEntries.size === 0) {
+      this.coord.entries.delete(plan.bk);
+    } else {
+      this.coord.entries.set(plan.bk, plan.nextEntries);
+    }
+    if (plan.nextTombs.size === 0) {
+      this.coord.tombstones.delete(plan.bk);
+    } else {
+      this.coord.tombstones.set(plan.bk, plan.nextTombs);
     }
     trackCoordinator(this.coord);
-    return { ok: true, entries: mem, needsFlush };
   }
 
   private syncBucket(
@@ -1514,9 +1673,10 @@ export class FinancialIntentManager {
   ):
     | { ok: true; entries: Map<string, TabEntry> }
     | { ok: false; reason: FailureReason; message: string } {
-    const rec = this.readAndReconcileBucket(actorId, instituteId);
-    if (!rec.ok) return rec;
-    if (rec.needsFlush) {
+    const planned = this.planBucketReconciliation(actorId, instituteId);
+    if (!planned.ok) return planned;
+    this.applyReconciliationPlan(planned.plan);
+    if (planned.plan.needsFlush) {
       const flushed = this.flushBucket(actorId, instituteId, {
         skipReconcile: true,
       });
@@ -1525,14 +1685,21 @@ export class FinancialIntentManager {
       this.coord.storageUsable = true;
       trackCoordinator(this.coord);
     }
-    return { ok: true, entries: rec.entries };
+    return { ok: true, entries: this.bucketMap(planned.plan.bk) };
   }
 
   private flushBucket(
     actorId: string,
     instituteId: string,
     options?: { skipReconcile?: boolean },
-  ): { ok: true } | { ok: false; reason: FailureReason; message: string } {
+  ):
+    | { ok: true }
+    | {
+        ok: false;
+        reason: FailureReason;
+        message: string;
+        existing?: Readonly<FinancialIntentRecord>;
+      } {
     if (!this.storage || !this.coord) {
       return {
         ok: false,
@@ -1540,11 +1707,15 @@ export class FinancialIntentManager {
         message: "Session recovery storage is unavailable.",
       };
     }
-    // ALWAYS read and reconcile storage first (unless caller just did) so a
-    // settlement flush never overwrites corrupted storage or drops unknown rows.
+    let recoveredFromTombstone: FinancialIntentRecord | undefined;
+    // ALWAYS read, validate, and atomically apply reconciliation first (unless
+    // caller just applied a validated plan) so settlement flushes never
+    // overwrite corrupted storage or drop unknown rows.
     if (!options?.skipReconcile) {
-      const rec = this.readAndReconcileBucket(actorId, instituteId);
-      if (!rec.ok) return rec;
+      const planned = this.planBucketReconciliation(actorId, instituteId);
+      if (!planned.ok) return planned;
+      this.applyReconciliationPlan(planned.plan);
+      recoveredFromTombstone = planned.plan.recoveredFromTombstone;
     }
 
     const bk = bucketKeyFor(actorId, instituteId);
@@ -1561,9 +1732,7 @@ export class FinancialIntentManager {
         ver: entry.record.stateVersion,
       });
     }
-    const flushedTombs = new Map<string, Tombstone>(
-      this.coord.tombstones.get(bk) ?? [],
-    );
+    const flushedTombs = cloneTombstoneMap(this.coord.tombstones.get(bk));
 
     try {
       if (intents.length === 0) {
@@ -1595,8 +1764,8 @@ export class FinancialIntentManager {
           const cur = liveTombs.get(sk);
           if (
             cur &&
-            cur.intentId === snap.intentId &&
-            cur.stateVersion === snap.stateVersion
+            cur.record.intentId === snap.record.intentId &&
+            cur.record.stateVersion === snap.record.stateVersion
           ) {
             liveTombs.delete(sk);
           }
@@ -1607,6 +1776,15 @@ export class FinancialIntentManager {
       this.coord.storageUsable = true;
       this.coord.lastStorageWarning = null;
       trackCoordinator(this.coord);
+      if (recoveredFromTombstone) {
+        return {
+          ok: false,
+          reason: "uncertain_preserved",
+          message:
+            "A genuinely newer uncertain record for the same intent was preserved. Verify backend records.",
+          existing: freezeCopy(recoveredFromTombstone),
+        };
+      }
       return { ok: true };
     } catch {
       this.coord.storageUsable = false;
@@ -1617,6 +1795,9 @@ export class FinancialIntentManager {
         ok: false,
         reason: "storage_unavailable",
         message: this.coord.lastStorageWarning,
+        ...(recoveredFromTombstone
+          ? { existing: freezeCopy(recoveredFromTombstone) }
+          : {}),
       };
     }
   }
@@ -2033,7 +2214,7 @@ export class FinancialIntentManager {
     if (!flushed.ok) {
       return {
         ok: false,
-        reason: "storage_unavailable",
+        reason: flushed.reason,
         message: flushed.message,
         existing: freezeCopy(updated),
       };
@@ -2054,14 +2235,15 @@ export class FinancialIntentManager {
     const live = this.resolveLiveToken(token);
     if (!live.ok) return live;
 
-    // Record tombstone in authoritative memory FIRST so a failed delete flush
-    // never resurrects this settled intent from stale storage.
+    // Preserve full trusted immutable settlement identity in memory FIRST so a
+    // failed delete flush never drops identity checks or resurrects stale rows.
     const liveMap = this.bucketMap(live.bk);
+    const settledRecord: FinancialIntentRecord = { ...live.entry.record };
     liveMap.delete(live.sk);
     if (liveMap.size === 0) this.coord!.entries.delete(live.bk);
     this.tombstoneMap(live.bk).set(live.sk, {
-      intentId: live.entry.record.intentId,
-      stateVersion: live.entry.record.stateVersion,
+      settlement: "committed",
+      record: settledRecord,
     });
     this.bumpSlotSeq(live.bk, live.sk);
     trackCoordinator(this.coord!);
@@ -2100,11 +2282,12 @@ export class FinancialIntentManager {
     }
 
     const liveMap = this.bucketMap(live.bk);
+    const settledRecord: FinancialIntentRecord = { ...live.entry.record };
     liveMap.delete(live.sk);
     if (liveMap.size === 0) this.coord!.entries.delete(live.bk);
     this.tombstoneMap(live.bk).set(live.sk, {
-      intentId: live.entry.record.intentId,
-      stateVersion: live.entry.record.stateVersion,
+      settlement: "definitive_failure",
+      record: settledRecord,
     });
     this.bumpSlotSeq(live.bk, live.sk);
     trackCoordinator(this.coord!);

@@ -1,6 +1,16 @@
 # Changelog
 
-## Step A2.4 — Immutable recovery identity, non-destructive sync & restored coverage (draft PR)
+## Step A2.4.1 — Settlement identity preservation & atomic reconciliation (draft PR #28)
+
+- **A24-H01:** Expanded settlement `Tombstone` to store `{ settlement: "committed" | "definitive_failure", record: FinancialIntentRecord }` (cloned full immutable identity, attempt ID, count, version, timestamps, and progression). Both `markCommitted()` and `markDefinitiveFailure()` preserve trusted identity in memory first; reconciliation rejects contradictory equal-, older-, and newer-version persisted records, preserves raw storage, blocks replacement request-key adoption, and conservatively recovers genuinely newer same-identity records as `uncertain` (`uncertain_preserved`).
+- **A24-M01:** Split reconciliation into pure `planBucketReconciliation()` (isolated cloned candidate maps, zero aliasing) and atomic `applyReconciliationPlan()`. Any validation failure leaves authoritative `coord.entries`, `coord.tombstones`, dirty flags, and live ownership untouched regardless of record ordering. `transitionToUncertain()` now preserves `flushed.reason` (reporting `corrupted_pending_state` accurately instead of hardcoding `storage_unavailable`).
+- **A24-M02:** Removed the unsafe assumption that a different `intentId` occupying the same slot is older. Ambiguous different-intent records on active or tombstoned slots now fail closed as `corrupted_pending_state` while preserving raw storage and independent live outcome recording.
+- **A24-L01:** Fixed contradictory ack test fixtures to read snapshots from `markUncertain()` (asserting `pendingRecoverySync === true` before reconciliation), use relative timestamps, and reach semantic validation paths cleanly. Updated documentation to use evidence-based wording for the Windows authentication timing failure and avoid claiming independent acceptance before review.
+- **Scope boundary:** Client-side hardening only; PR #28 remains **DRAFT** pending focused independent acceptance and founder approval. Real authenticated financial writes and hosted financial activation remain **NOT APPROVED**.
+
+## Step A2.4 — Immutable recovery identity, non-destructive sync & restored coverage (PR #28, reviewed head `cad3fdf`)
+
+- Independent Codex review on `cad3fdf` returned **REQUEST CHANGES** (0 Critical, 1 High `A24-H01`, 2 Medium `A24-M01`/`A24-M02`, 1 Low `A24-L01`), addressed in Step A2.4.1 above.
 
 - **A23-H01:** Enforced full immutable-identity checks (`schemaVersion`, `actorId`, `instituteId`, `operation`, `intentKey`, `intentId`, `requestKey`, `payloadHash`, `createdAt`) across all version comparisons, full record equality for equal-version acknowledgements, valid same-intent monotonic progression checks (including `pending → first attempt`), and cross-slot/cross-intent `intentId`/`requestKey` collision detection.
 - **A23-H02:** Consolidated `readAndReconcileBucket()` so `flushBucket()` always reads and reconciles storage before writing/removing — preserving unknown unrelated valid records and never overwriting/deleting corrupted storage during outages or tombstoned settlements, while keeping live outcome recording independent of storage read availability.
