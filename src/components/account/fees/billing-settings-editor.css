@@ -1,0 +1,150 @@
+.billing-editor {
+  max-width: 50rem;
+  margin: auto;
+  background: white;
+  color: #060b26;
+  font:
+    1rem/1.45 "Inter Variable",
+    Inter,
+    sans-serif;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 4px 18px #060b2608;
+  container-type: inline-size;
+}
+.billing-editor * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.billing-editor :is(header, fieldset, dl, footer) {
+  padding: 1.25rem clamp(1rem, 4cqi, 2rem);
+  margin: 0;
+  border: 0;
+}
+.billing-editor :is(fieldset, dl, footer) {
+  border-top: 1px solid #e2e8f0;
+}
+.billing-editor header span {
+  display: inline-block;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: #1849a9;
+  background: #eff5ff;
+  border-radius: 99px;
+}
+.billing-editor h2 {
+  font-size: 1.55rem;
+  letter-spacing: -0.035em;
+  margin: 0.5rem 0 0.2rem;
+}
+.billing-editor legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+}
+.billing-editor p,
+.billing-editor small {
+  display: block;
+  clear: both;
+  color: #475569;
+  font-size: 0.9rem;
+  margin: 0;
+}
+.billing-editor small {
+  font-size: 0.825rem;
+  margin-top: 0.35rem;
+}
+.billing-editor .be-grid {
+  display: grid;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+@container (min-width:39rem) {
+  .billing-editor .be-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.billing-editor :is(label, dt) {
+  display: block;
+  font-size: 0.9rem;
+  font-weight: 650;
+  margin-bottom: 0.35rem;
+}
+.billing-editor :is(input, select, button) {
+  background: white;
+  color: inherit;
+  font: inherit;
+  border: 1px solid #b4c1d2;
+  border-radius: 9px;
+  padding: 0.65rem 0.75rem;
+  min-height: 46px;
+  max-width: 100%;
+}
+.billing-editor :is(input, select) {
+  width: 100%;
+}
+.billing-editor :focus-visible {
+  outline: 3px solid #155eef;
+  outline-offset: 2px;
+}
+.billing-editor button {
+  font-size: 0.92rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.billing-editor button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.billing-editor .be-link {
+  padding-inline: 0;
+  border: none;
+  color: #124bc0;
+  margin-top: 0.4rem;
+}
+.billing-editor .be-primary {
+  background: #155eef;
+  color: white;
+  border-color: #155eef;
+}
+.billing-editor .be-primary:hover:enabled {
+  background: #124bc0;
+}
+.billing-editor footer {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.billing-editor dd {
+  margin: 0 0 1rem;
+  color: #475569;
+}
+.billing-editor [aria-invalid="true"] {
+  border-color: #b42318;
+}
+.billing-editor .be-error,
+.billing-editor [role="alert"] {
+  color: #b42318;
+  font-size: 0.9rem;
+}
+.billing-editor [role],
+.billing-editor .be-warning {
+  background: #f8fafc;
+  padding: 1rem;
+}
+.billing-editor .be-warning {
+  margin-top: 0.8rem;
+  background: #fffaeb;
+  color: #854a0e;
+}
+@container (max-width:26rem) {
+  .billing-editor footer button {
+    flex: 1 1 auto;
+  }
+}
