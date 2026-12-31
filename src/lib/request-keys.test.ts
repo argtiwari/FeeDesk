@@ -4,6 +4,7 @@ import {
   FinancialIntentManager,
   INTENT_STORAGE_PREFIX,
   __getActiveCoordinatorCountForTest,
+  __getBucketDebugStateForTest,
   __resetTabCoordinatorForReloadTest,
   activateFinancialSession,
   canonicalizePayload,
@@ -1374,7 +1375,8 @@ describe("request-keys (Step A2.4 hardened coordinator & adversarial suite)", ()
       });
       const s1DirtyExact = !failUnc.ok ? failUnc.existing! : undefined!;
 
-      // Candidate valid new slot (s3, unowned in_flight) + candidate matching dirty ack for s1 + contradictory s4 colliding with s2's requestKey!
+      // Envelope intentionally omits s2Live so ALL envelope entries are unique &
+      // structurally valid — guaranteeing we reach semantic candidate reconciliation!
       const newUnownedS3 = validPersistedBase({
         intentKey: slot3,
         status: "in_flight",
@@ -1385,19 +1387,23 @@ describe("request-keys (Step A2.4 hardened coordinator & adversarial suite)", ()
       });
       const corruptS4 = validPersistedBase({
         intentKey: slot4,
-        requestKey: s2Live.requestKey, // collides with s2!
+        requestKey: s2Live.requestKey, // unique in envelope; collides with in-memory s2!
       });
       const items =
         order === "valid_first"
-          ? [s1DirtyExact, newUnownedS3, s2Live, corruptS4]
-          : [corruptS4, s2Live, newUnownedS3, s1DirtyExact];
+          ? [s1DirtyExact, newUnownedS3, corruptS4]
+          : [corruptS4, newUnownedS3, s1DirtyExact];
       const raw = makeEnvelope(items);
       storage.setRaw(bk, raw);
 
-      // Assert pendingRecoverySync is STILL true immediately before reconciliation.
+      // Assert pendingRecoverySync & exact dirty slot BEFORE reconciliation.
       expect(mgr1.getHealth(actorA, instA).pendingRecoverySync, order).toBe(
         true,
       );
+      expect(
+        __getBucketDebugStateForTest(storage, actorA, instA).dirtySlots,
+        order,
+      ).toContain(`collect_payment::${slot1}`);
       expect(await mgr2.acquire(s1, payload), order).toMatchObject({
         ok: false,
         reason: "corrupted_pending_state",
@@ -1405,9 +1411,10 @@ describe("request-keys (Step A2.4 hardened coordinator & adversarial suite)", ()
       expect(storage.dump()[bk], order).toBe(raw);
       // Authoritative state MUST be completely unchanged (no s3 inserted, s1 still dirty, s2 still live in_flight)!
       expect(mgr1.get(s3), order).toBeNull();
-      expect(mgr1.getHealth(actorA, instA).pendingRecoverySync, order).toBe(
-        true,
-      );
+      expect(
+        __getBucketDebugStateForTest(storage, actorA, instA).dirtySlots,
+        order,
+      ).toContain(`collect_payment::${slot1}`);
       expect(mgr1.getHealth(actorA, instA).corruptedBucketDetected, order).toBe(
         true,
       );
@@ -1422,8 +1429,9 @@ describe("request-keys (Step A2.4 hardened coordinator & adversarial suite)", ()
       expect(storage.dump()[bk], order).toBe(raw);
     }
 
-    // Dirty ack + candidate tombstone processing followed by contradiction (NO s3 masking dirty!).
-    // Even after storage becomes healthy again, rejected reconciliation stays blocked & keeps dirty=true!
+    // Dirty ack + candidate tombstone processing followed by semantic contradiction
+    // (unique envelope keys so candidate reconciliation is actually reached!).
+    // Independently assert BOTH s1's dirty flag AND s2's tombstone remain intact!
     {
       const storage = createFaultyStorage();
       const mgr1 = new FinancialIntentManager({ storage });
@@ -1451,26 +1459,47 @@ describe("request-keys (Step A2.4 hardened coordinator & adversarial suite)", ()
       });
       const s1Exact = !failS1.ok ? failS1.existing! : undefined!;
 
-      const corruptS4 = validPersistedBase({
-        intentKey: slot4,
-        requestKey: s1Exact.requestKey, // collides with s1!
-      });
-      const raw = makeEnvelope([s1Exact, s2Settled, corruptS4]);
-      storage.setRaw(bk, raw);
-      expect(mgr1.getHealth(actorA, instA).pendingRecoverySync).toBe(true);
+      // Envelope contains unique, structurally valid keys:
+      //  - s1Exact matches dirty in-memory s1 (candidate dirty ack).
+      //  - s2Bad carries a deterministic backwards timestamp strictly before
+      //    settled s2's updatedAt (with createdAt <= updatedAt so it passes
+      //    structural checks and fails semantic progression against T_s2).
+      const baseMs = Date.parse(s2Settled.createdAt);
+      const rawValid = makeEnvelope([
+        s1Exact,
+        {
+          ...s2Settled,
+          createdAt: new Date(baseMs - 5_000).toISOString(),
+          stateVersion: s2Settled.stateVersion + 1,
+          status: "uncertain" as const,
+          everUncertain: true,
+          updatedAt: new Date(
+            Date.parse(s2Settled.updatedAt) - 1_000,
+          ).toISOString(),
+        },
+      ]);
+      storage.setRaw(bk, rawValid);
+      expect(
+        __getBucketDebugStateForTest(storage, actorA, instA).dirtySlots,
+      ).toContain(`collect_payment::${slot1}`);
+      expect(
+        __getBucketDebugStateForTest(storage, actorA, instA).tombstoneSlots,
+      ).toContain(`collect_payment::${slot2}`);
       expect(await mgr2.acquire(s1, payload)).toMatchObject({
         ok: false,
         reason: "corrupted_pending_state",
       });
-      // Both dirty flag AND tombstone remain untouched; repeated calls keep failing closed.
-      expect(mgr1.getHealth(actorA, instA).pendingRecoverySync).toBe(true);
+      // Independently assert BOTH s1 dirty flag AND s2 tombstone remain intact!
+      const dbg = __getBucketDebugStateForTest(storage, actorA, instA);
+      expect(dbg.dirtySlots).toContain(`collect_payment::${slot1}`);
+      expect(dbg.tombstoneSlots).toContain(`collect_payment::${slot2}`);
       expect(mgr1.getHealth(actorA, instA).corruptedBucketDetected).toBe(true);
       expect(mgr1.get(s2)).toBeNull();
       expect(await mgr1.acquire(s3, payload)).toMatchObject({
         ok: false,
         reason: "corrupted_pending_state",
       });
-      expect(storage.dump()[bk]).toBe(raw);
+      expect(storage.dump()[bk]).toBe(rawValid);
     }
   });
 
@@ -1620,6 +1649,214 @@ describe("request-keys (Step A2.4 hardened coordinator & adversarial suite)", ()
       expect(mgr.markUncertain(att1.token, { kind: "network" })).toMatchObject({
         ok: false,
         reason: "stale_token",
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // A241-M01 — Failed acquisition rollback on detached map
+  // -------------------------------------------------------------------------
+
+  it("A241-M01: failed acquire rolls back only the exact failed intent on the authoritative map", async () => {
+    const bk = `${INTENT_STORAGE_PREFIX}${actorA}:${instA}`;
+    const payload = makeCollectPaymentPayload();
+    const altPayload = makeCollectPaymentPayload({ p_note: "edited-payload" });
+    const s1 = makeScope({ intentKey: slot1 });
+    const s2 = makeScope({ intentKey: slot2 });
+
+    // Case 1: Empty bucket + failed acquire -> must NOT remain actionable in memory!
+    {
+      const storage = createFaultyStorage();
+      const mgr1 = new FinancialIntentManager({ storage });
+      const mgr2 = new FinancialIntentManager({ storage });
+      storage.failSetCount = 1;
+      expect(await mgr1.acquire(s1, payload)).toMatchObject({
+        ok: false,
+        reason: "storage_unavailable",
+      });
+      expect(mgr1.get(s1)).toBeNull();
+      expect(mgr2.get(s1)).toBeNull();
+      expect(await mgr1.beginAttempt(s1, payload)).toMatchObject({
+        ok: false,
+        reason: "missing_intent",
+      });
+      // Legitimate retry with edited payload succeeds cleanly after storage recovers.
+      const retry = await mgr2.acquire(s1, altPayload);
+      expect(retry.ok).toBe(true);
+      if (retry.ok) expect(retry.reused).toBe(false);
+    }
+
+    // Cases 2–4: Existing pending / uncertain / in_flight sibling MUST survive rollback!
+    for (const siblingMode of ["pending", "uncertain", "in_flight"] as const) {
+      const storage = createFaultyStorage();
+      const mgr1 = new FinancialIntentManager({ storage });
+      const mgr2 = new FinancialIntentManager({ storage });
+      await mgr1.acquire(s2, payload);
+      let s2Tok: AttemptToken | undefined;
+      if (siblingMode === "uncertain" || siblingMode === "in_flight") {
+        const b = await mgr1.beginAttempt(s2, payload);
+        expect(b.ok, siblingMode).toBe(true);
+        if (!b.ok) return;
+        s2Tok = b.token;
+        if (siblingMode === "uncertain") {
+          expect(mgr1.markUncertain(b.token, { kind: "network" }).ok).toBe(
+            true,
+          );
+        }
+      }
+      const s2Before = JSON.parse(storage.dump()[bk])
+        .intents[0] as FinancialIntentRecord;
+
+      // Fail acquire on s1 (flushBucket replaces authoritative map via applyReconciliationPlan!).
+      storage.failSetCount = 1;
+      expect(await mgr1.acquire(s1, payload), siblingMode).toMatchObject({
+        ok: false,
+        reason: "storage_unavailable",
+      });
+      // Failed s1 MUST be rolled back on the CURRENT authoritative map!
+      expect(mgr1.get(s1), siblingMode).toBeNull();
+      expect(mgr2.get(s1), siblingMode).toBeNull();
+      expect(await mgr1.beginAttempt(s1, payload), siblingMode).toMatchObject({
+        ok: false,
+        reason: "missing_intent",
+      });
+      // Sibling s2 MUST remain intact with original requestKey & status!
+      expect(mgr1.get(s2)?.requestKey, siblingMode).toBe(s2Before.requestKey);
+      expect(mgr1.get(s2)?.status, siblingMode).toBe(siblingMode);
+      // Edited payload acquire on s1 now succeeds!
+      const okEdited = await mgr2.acquire(s1, altPayload);
+      expect(okEdited.ok, siblingMode).toBe(true);
+      // In-flight sibling s2 can still settle independently!
+      if (siblingMode === "in_flight" && s2Tok) {
+        expect(mgr1.markCommitted(s2Tok).ok, siblingMode).toBe(true);
+        expect(mgr1.get(s2), siblingMode).toBeNull();
+      }
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // A241-M02 — Operation-specific settlement result isolation
+  // -------------------------------------------------------------------------
+
+  it("A241-M02: isolates tombstone recovery results to the exact settling operation regardless of order", async () => {
+    const bk = `${INTENT_STORAGE_PREFIX}${actorA}:${instA}`;
+    const payload = makeCollectPaymentPayload();
+    const sA = makeScope({ intentKey: slot1 });
+    const sB = makeScope({ intentKey: slot2 });
+    const sC = makeScope({ intentKey: slot3 });
+
+    for (const mode of [
+      "committed",
+      "definitive_failure",
+      "uncertain",
+    ] as const) {
+      for (const order of ["a_first", "b_first"] as const) {
+        const storage = createFaultyStorage();
+        const mgr1 = new FinancialIntentManager({ storage });
+        const mgr2 = new FinancialIntentManager({ storage });
+        await mgr1.acquire(sA, payload);
+        await mgr1.acquire(sB, payload);
+        await mgr1.acquire(sC, payload);
+        const attA = await mgr1.beginAttempt(sA, payload);
+        const attB = await mgr1.beginAttempt(sB, payload);
+        const attC = await mgr1.beginAttempt(sC, payload);
+        expect(attA.ok && attB.ok && attC.ok, `${mode}/${order}`).toBe(true);
+        if (!attA.ok || !attB.ok || !attC.ok) return;
+
+        const recs = JSON.parse(storage.dump()[bk])
+          .intents as FinancialIntentRecord[];
+        const recA = recs.find((r) => r.intentKey === slot1)!;
+        const recB = recs.find((r) => r.intentKey === slot2)!;
+        const recC = recs.find((r) => r.intentKey === slot3)!;
+
+        // Settle A and C while removeItem fails -> tombstones T_A, T_C in memory!
+        storage.failSetCount = 2;
+        expect(mgr1.markCommitted(attA.token).ok).toBe(false);
+        expect(mgr1.markCommitted(attC.token).ok).toBe(false);
+
+        // Storage holds genuinely newer same-identity uncertain records for A and C + live B!
+        const newerA: FinancialIntentRecord = {
+          ...recA,
+          status: "uncertain",
+          everUncertain: true,
+          stateVersion: recA.stateVersion + 1,
+          updatedAt: new Date(Date.parse(recA.updatedAt) + 5_000).toISOString(),
+          lastErrorKind: "network",
+        };
+        const newerC: FinancialIntentRecord = {
+          ...recC,
+          status: "uncertain",
+          everUncertain: true,
+          stateVersion: recC.stateVersion + 1,
+          updatedAt: new Date(Date.parse(recC.updatedAt) + 5_000).toISOString(),
+          lastErrorKind: "network",
+        };
+        const items =
+          order === "a_first" ? [newerA, newerC, recB] : [recB, newerC, newerA];
+        storage.setRaw(bk, makeEnvelope(items));
+
+        // Settle B independently — B MUST get its own clean outcome (NEVER A's or C's uncertain_preserved)!
+        const resB =
+          mode === "committed"
+            ? mgr2.markCommitted(attB.token)
+            : mode === "definitive_failure"
+              ? mgr2.markDefinitiveFailure(
+                  attB.token,
+                  mapFeeDbError({ code: "P0002", message: "Not found" }, 404),
+                )
+              : mgr2.markUncertain(attB.token, { kind: "network" });
+        expect(resB.ok, `${mode}/${order}`).toBe(true);
+        if (mode === "uncertain") {
+          expect(resB.ok && resB.intent?.intentId, `${mode}/${order}`).toBe(
+            attB.token.intentId,
+          );
+        } else {
+          expect(mgr1.get(sB), `${mode}/${order}`).toBeNull();
+        }
+        // Unrelated A and C MUST still be preserved with their original K1 request keys!
+        expect(mgr1.get(sA)?.status, `${mode}/${order}`).toBe("uncertain");
+        expect(mgr1.get(sA)?.requestKey, `${mode}/${order}`).toBe(
+          attA.token.requestKey,
+        );
+        expect(mgr1.get(sC)?.status, `${mode}/${order}`).toBe("uncertain");
+        expect(mgr1.get(sC)?.requestKey, `${mode}/${order}`).toBe(
+          attC.token.requestKey,
+        );
+      }
+    }
+
+    // Same-intent newer recovery on B ITSELF MUST still return uncertain_preserved with B's K1!
+    {
+      const storage = createFaultyStorage();
+      const mgr = new FinancialIntentManager({ storage });
+      await mgr.acquire(sB, payload);
+      const attB = await mgr.beginAttempt(sB, payload);
+      expect(attB.ok).toBe(true);
+      if (!attB.ok) return;
+      const recB = JSON.parse(storage.dump()[bk])
+        .intents[0] as FinancialIntentRecord;
+      storage.setRaw(
+        bk,
+        makeEnvelope([
+          {
+            ...recB,
+            status: "uncertain",
+            everUncertain: true,
+            stateVersion: recB.stateVersion + 1,
+            updatedAt: new Date(
+              Date.parse(recB.updatedAt) + 5_000,
+            ).toISOString(),
+          },
+        ]),
+      );
+      const resB = mgr.markCommitted(attB.token);
+      expect(resB).toMatchObject({
+        ok: false,
+        reason: "uncertain_preserved",
+        existing: {
+          intentId: attB.token.intentId,
+          requestKey: attB.token.requestKey,
+        },
       });
     }
   });

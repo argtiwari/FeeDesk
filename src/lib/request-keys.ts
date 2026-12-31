@@ -283,7 +283,7 @@ type ReconciliationPlan = {
   nextEntries: Map<string, TabEntry>;
   nextTombs: Map<string, Tombstone>;
   needsFlush: boolean;
-  recoveredFromTombstone?: FinancialIntentRecord;
+  recoveredFromTombstones: Map<string, FinancialIntentRecord>;
 };
 
 type TabCoordinator = {
@@ -349,6 +349,27 @@ function resetCoordinator(c: TabCoordinator): void {
 /** Test helper ONLY: reports how many non-empty coordinators are strongly tracked. */
 export function __getActiveCoordinatorCountForTest(): number {
   return activeCoordinators.size;
+}
+
+/** Test helper ONLY: inspects exact dirty/tombstone slot keys without triggering sync. */
+export function __getBucketDebugStateForTest(
+  storage: StorageLike,
+  actorId: string,
+  instituteId: string,
+): { dirtySlots: string[]; tombstoneSlots: string[] } {
+  const c = coordinators.get(storage);
+  if (!c) return { dirtySlots: [], tombstoneSlots: [] };
+  const bk = bucketKeyFor(actorId.toLowerCase(), instituteId.toLowerCase());
+  const dirtySlots: string[] = [];
+  const entries = c.entries.get(bk);
+  if (entries) {
+    for (const [sk, e] of entries.entries()) {
+      if (e.dirty) dirtySlots.push(sk);
+    }
+  }
+  const tombs = c.tombstones.get(bk);
+  const tombstoneSlots = tombs ? Array.from(tombs.keys()) : [];
+  return { dirtySlots, tombstoneSlots };
 }
 
 function safeNext(value: number): number | null {
@@ -1447,7 +1468,7 @@ export class FinancialIntentManager {
     const nextEntries = cloneEntryMap(this.coord.entries.get(bk));
     const nextTombs = cloneTombstoneMap(this.coord.tombstones.get(bk));
     let needsFlush = false;
-    let recoveredFromTombstone: FinancialIntentRecord | undefined;
+    const recoveredFromTombstones = new Map<string, FinancialIntentRecord>();
 
     for (const [sk, stored] of parsedMap.entries()) {
       const collisionMsg = hasCollisionWithMaps(
@@ -1526,7 +1547,7 @@ export class FinancialIntentManager {
           isLiveInFlight: false,
           dirty: stored.status === "in_flight",
         });
-        recoveredFromTombstone = { ...safeRec };
+        recoveredFromTombstones.set(sk, { ...safeRec });
         if (stored.status === "in_flight") needsFlush = true;
         continue;
       }
@@ -1647,7 +1668,7 @@ export class FinancialIntentManager {
         nextEntries,
         nextTombs,
         needsFlush,
-        ...(recoveredFromTombstone ? { recoveredFromTombstone } : {}),
+        recoveredFromTombstones,
       },
     };
   }
@@ -1685,13 +1706,19 @@ export class FinancialIntentManager {
       this.coord.storageUsable = true;
       trackCoordinator(this.coord);
     }
-    return { ok: true, entries: this.bucketMap(planned.plan.bk) };
+    return {
+      ok: true,
+      entries: this.coord?.entries.get(planned.plan.bk) ?? new Map(),
+    };
   }
 
   private flushBucket(
     actorId: string,
     instituteId: string,
-    options?: { skipReconcile?: boolean },
+    options?: {
+      skipReconcile?: boolean;
+      target?: { slotKey: string; intentId: string };
+    },
   ):
     | { ok: true }
     | {
@@ -1707,7 +1734,7 @@ export class FinancialIntentManager {
         message: "Session recovery storage is unavailable.",
       };
     }
-    let recoveredFromTombstone: FinancialIntentRecord | undefined;
+    let targetRecovered: FinancialIntentRecord | undefined;
     // ALWAYS read, validate, and atomically apply reconciliation first (unless
     // caller just applied a validated plan) so settlement flushes never
     // overwrite corrupted storage or drop unknown rows.
@@ -1715,7 +1742,14 @@ export class FinancialIntentManager {
       const planned = this.planBucketReconciliation(actorId, instituteId);
       if (!planned.ok) return planned;
       this.applyReconciliationPlan(planned.plan);
-      recoveredFromTombstone = planned.plan.recoveredFromTombstone;
+      if (options?.target) {
+        const rec = planned.plan.recoveredFromTombstones.get(
+          options.target.slotKey,
+        );
+        if (rec && rec.intentId === options.target.intentId) {
+          targetRecovered = rec;
+        }
+      }
     }
 
     const bk = bucketKeyFor(actorId, instituteId);
@@ -1776,13 +1810,13 @@ export class FinancialIntentManager {
       this.coord.storageUsable = true;
       this.coord.lastStorageWarning = null;
       trackCoordinator(this.coord);
-      if (recoveredFromTombstone) {
+      if (targetRecovered) {
         return {
           ok: false,
           reason: "uncertain_preserved",
           message:
             "A genuinely newer uncertain record for the same intent was preserved. Verify backend records.",
-          existing: freezeCopy(recoveredFromTombstone),
+          existing: freezeCopy(targetRecovered),
         };
       }
       return { ok: true };
@@ -1795,9 +1829,7 @@ export class FinancialIntentManager {
         ok: false,
         reason: "storage_unavailable",
         message: this.coord.lastStorageWarning,
-        ...(recoveredFromTombstone
-          ? { existing: freezeCopy(recoveredFromTombstone) }
-          : {}),
+        ...(targetRecovered ? { existing: freezeCopy(targetRecovered) } : {}),
       };
     }
   }
@@ -1915,14 +1947,28 @@ export class FinancialIntentManager {
     };
     const prevTomb = this.coord!.tombstones.get(bk)?.get(sk);
     if (prevTomb) this.coord!.tombstones.get(bk)!.delete(sk);
-    const liveMap = this.bucketMap(bk);
-    liveMap.set(sk, { record, isLiveInFlight: false, dirty: true });
+    this.bucketMap(bk).set(sk, { record, isLiveInFlight: false, dirty: true });
     trackCoordinator(this.coord!);
-    const flushed = this.flushBucket(s.actorId, s.instituteId);
+    const flushed = this.flushBucket(s.actorId, s.instituteId, {
+      target: { slotKey: sk, intentId: record.intentId },
+    });
     if (!flushed.ok) {
-      liveMap.delete(sk);
-      if (liveMap.size === 0) this.coord!.entries.delete(bk);
-      if (prevTomb) this.tombstoneMap(bk).set(sk, prevTomb);
+      // A241-M01: Resolve CURRENT authoritative map (flushBucket may have
+      // replaced coord.entries.get(bk) during applyReconciliationPlan).
+      const curMap = this.coord!.entries.get(bk);
+      const curEntry = curMap?.get(sk);
+      if (
+        curMap &&
+        curEntry &&
+        curEntry.record.intentId === record.intentId &&
+        curEntry.record.stateVersion === record.stateVersion
+      ) {
+        curMap.delete(sk);
+        if (curMap.size === 0) this.coord!.entries.delete(bk);
+      }
+      if (prevTomb && !this.coord!.tombstones.get(bk)?.has(sk)) {
+        this.tombstoneMap(bk).set(sk, prevTomb);
+      }
       trackCoordinator(this.coord!);
       return flushed;
     }
@@ -2077,9 +2123,19 @@ export class FinancialIntentManager {
       dirty: true,
     });
     trackCoordinator(this.coord!);
-    const flushed = this.flushBucket(s.actorId, s.instituteId);
+    const flushed = this.flushBucket(s.actorId, s.instituteId, {
+      target: { slotKey: sk, intentId: updated.intentId },
+    });
     if (!flushed.ok) {
-      this.bucketMap(bk).set(sk, prevEntry);
+      const curMap = this.coord!.entries.get(bk);
+      const curEntry = curMap?.get(sk);
+      if (
+        !curEntry ||
+        (curEntry.record.intentId === updated.intentId &&
+          curEntry.record.stateVersion === updated.stateVersion)
+      ) {
+        this.bucketMap(bk).set(sk, prevEntry);
+      }
       trackCoordinator(this.coord!);
       return flushed;
     }
@@ -2210,7 +2266,9 @@ export class FinancialIntentManager {
     entry.dirty = true;
     this.bumpSlotSeq(bk, sk);
 
-    const flushed = this.flushBucket(updated.actorId, updated.instituteId);
+    const flushed = this.flushBucket(updated.actorId, updated.instituteId, {
+      target: { slotKey: sk, intentId: updated.intentId },
+    });
     if (!flushed.ok) {
       return {
         ok: false,
@@ -2251,6 +2309,7 @@ export class FinancialIntentManager {
     const flushed = this.flushBucket(
       token.actorId.toLowerCase(),
       token.instituteId.toLowerCase(),
+      { target: { slotKey: live.sk, intentId: settledRecord.intentId } },
     );
     if (!flushed.ok) return flushed;
     return { ok: true, intent: null };
@@ -2295,6 +2354,7 @@ export class FinancialIntentManager {
     const flushed = this.flushBucket(
       token.actorId.toLowerCase(),
       token.instituteId.toLowerCase(),
+      { target: { slotKey: live.sk, intentId: settledRecord.intentId } },
     );
     if (!flushed.ok) return flushed;
     return { ok: true, intent: null };
