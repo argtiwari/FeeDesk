@@ -53,6 +53,25 @@ export function percentToBps(text: string) {
     : null;
 }
 
+export function discountIsOff(draft: BillingDraft) {
+  return (
+    integer(draft.months, 0, 24) === 0 && percentToBps(draft.percent) === 0
+  );
+}
+
+// Preserve the text being edited. Invalid entries must still reach validation.
+export function billingFieldChanged(
+  field: keyof BillingDraft,
+  original: BillingDraft,
+  draft: BillingDraft,
+) {
+  const value = draft[field];
+  if (field === "cycle" || field === "first") return value !== original[field];
+  if (field === "percent")
+    return percentToBps(value) !== percentToBps(original.percent);
+  return integer(value, 0, 28) !== Number(original[field]);
+}
+
 function option<T extends string>(
   labels: Record<T, string>,
   key: string,

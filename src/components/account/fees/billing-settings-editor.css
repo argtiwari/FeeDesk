@@ -97,7 +97,7 @@
   font-weight: 650;
   cursor: pointer;
 }
-.billing-editor button:disabled {
+.billing-editor button:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.55;
   cursor: default;
 }
@@ -112,7 +112,7 @@
   color: white;
   border-color: #155eef;
 }
-.billing-editor .be-primary:hover:enabled {
+.billing-editor .be-primary:hover:enabled:not([aria-disabled="true"]) {
   background: #124bc0;
 }
 .billing-editor footer {
@@ -146,5 +146,16 @@
 @container (max-width:26rem) {
   .billing-editor footer button {
     flex: 1 1 auto;
+  }
+}
+
+/* Native select text cannot wrap. Repeat the full selection when space is tight. */
+.billing-editor .be-selection {
+  display: none;
+}
+@container (max-width: 18rem) {
+  .billing-editor .be-selection {
+    display: block;
+    color: #060b26;
   }
 }

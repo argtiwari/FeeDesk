@@ -7,10 +7,12 @@ import type { BillingSettings } from "../src/lib/fees-api";
 const root = createRoot(document.getElementById("root")!);
 const calls: BillingPayload[] = [];
 type Result = "preview" | "rejected" | "uncertain";
-let resolvePreview: (outcome: Result) => void;
+const pending: ((outcome: Result | "throw") => void)[] = [];
 const fixture = {
   calls,
-  finish: (outcome: Result) => resolvePreview(outcome),
+  finish: (outcome: Result | "throw", index = pending.length - 1) =>
+    pending[index](outcome),
+  dispose: () => flushSync(() => root.render(null)),
   render: (id: string, row: BillingSettings | null | undefined) =>
     flushSync(() =>
       root.render(
@@ -20,8 +22,12 @@ const fixture = {
           onCancel={() => root.render(null)}
           onPreview={(payload) => {
             calls.push(payload);
-            return new Promise<Result>((resolve) => {
-              resolvePreview = resolve;
+            return new Promise<Result>((resolve, reject) => {
+              pending.push((outcome) =>
+                outcome === "throw"
+                  ? reject(new Error("Interrupted preview"))
+                  : resolve(outcome),
+              );
             });
           }}
         />,

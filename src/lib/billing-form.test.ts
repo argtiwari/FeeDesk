@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   billingSource,
+  billingFieldChanged,
   buildBillingPayload,
   percentToBps,
 } from "./billing-form";
@@ -168,5 +169,47 @@ describe("000700 billing settings", () => {
     expect(
       billingSource(id, { ...row, ...patch } as BillingSettings),
     ).toBeNull();
+  });
+});
+
+describe("billing field comparison", () => {
+  const original = saved.original;
+  it.each([
+    ["dueDay", " 004 ", false],
+    ["freeDays", "028", false],
+    ["months", "06", false],
+    ["percent", " 02.50 ", false],
+    ["dueDay", "5", true],
+    ["percent", "2.51", true],
+    ["months", "", true],
+    ["freeDays", "2.8e1", true],
+    ["percent", "2.500", true],
+    ["cycle", "calendar_month", true],
+  ] as const)("compares %s with '%s'", (key, value, expected) => {
+    expect(
+      billingFieldChanged(key, original, { ...original, [key]: value }),
+    ).toBe(expected);
+  });
+  it("keeps an incomplete saved discount unchanged during a genuine edit", () => {
+    const source = billingSource(id, {
+      ...row,
+      advance_discount_min_months: 0,
+    })!;
+    const draft = {
+      ...source.original,
+      dueDay: "11",
+      months: "00",
+      percent: "2.50",
+    };
+    expect(billingFieldChanged("months", source.original, draft)).toBe(false);
+    expect(billingFieldChanged("percent", source.original, draft)).toBe(false);
+    expect(buildBillingPayload(source, draft)).toMatchObject({
+      ok: true,
+      payload: {
+        p_expected_version: 7,
+        p_advance_discount_min_months: 0,
+        p_advance_discount_bps: 250,
+      },
+    });
   });
 });

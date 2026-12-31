@@ -3,6 +3,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
   billingSource,
+  billingFieldChanged,
+  discountIsOff,
   buildBillingPayload,
   cycles,
   firstMonths,
@@ -38,31 +40,49 @@ function display(key: Field, value: string) {
 }
 
 export function BillingSettingsEditor(props: Props) {
-  if (props.settings === undefined)
-    return <p role="status">Loading billing settings…</p>;
-  const current = billingSource(props.instituteId, props.settings);
-  if (!current)
-    return (
+  return <InstituteEditor key={props.instituteId} {...props} />;
+}
+
+// Only a new institute or an explicit close ends this editing session.
+// undefined is loading, null settings represent verified unsaved defaults.
+function InstituteEditor({
+  instituteId,
+  settings,
+  onCancel,
+  onPreview,
+}: Props) {
+  const current =
+    settings === undefined ? undefined : billingSource(instituteId, settings);
+  const [source, setSource] = useState(current);
+  if (!source && current) setSource(current);
+  if (!source)
+    return current === undefined ? (
+      <p role="status">Loading billing settings…</p>
+    ) : (
       <p role="alert">
         Billing settings could not be verified. Reload before editing.
       </p>
     );
+
   return (
     <Editor
-      key={current.institute}
+      source={source}
       current={current}
-      onCancel={props.onCancel}
-      onPreview={props.onPreview}
+      onCancel={onCancel}
+      onPreview={onPreview}
     />
   );
 }
 
 function Editor({
+  source,
   current,
   onCancel,
   onPreview,
-}: Pick<Props, "onCancel" | "onPreview"> & { current: BillingSource }) {
-  const [source] = useState(current);
+}: Pick<Props, "onCancel" | "onPreview"> & {
+  source: BillingSource;
+  current: BillingSource | null | undefined;
+}) {
   const [draft, setDraft] = useState(source.original);
   const [phase, setPhase] = useState<"edit" | "review" | "pending" | Outcome>(
     "edit",
@@ -75,12 +95,16 @@ function Editor({
   // Once a conflict has been observed, an older response must not unlock the draft.
   const [stale, setStale] = useState(false);
   const differs =
-    current.version !== source.version ||
-    current.generation !== source.generation ||
-    fields.some((k) => current.original[k] !== source.original[k]);
+    current &&
+    (current.version !== source.version ||
+      current.generation !== source.generation ||
+      fields.some((k) => current.original[k] !== source.original[k]));
   if (differs && !stale) setStale(true);
+  const blocked = stale || !current;
   const result = buildBillingPayload(source, draft);
-  const changed = fields.filter((k) => draft[k] !== source.original[k]);
+  const changed = fields.filter((k) =>
+    billingFieldChanged(k, source.original, draft),
+  );
   const dirty = changed.length > 0;
   const locked = phase === "pending" || phase === "uncertain";
   const reviewing = phase === "review" || locked;
@@ -117,7 +141,7 @@ function Editor({
   }
 
   async function confirm() {
-    if (stale || phase !== "review" || busy.current || !result.ok) return;
+    if (blocked || phase !== "review" || busy.current || !result.ok) return;
     busy.current = true;
     setPhase("pending");
     try {
@@ -161,7 +185,12 @@ function Editor({
         )}
         <div id={name + "-help"}>
           {errors[key] && <strong className="be-error">{errors[key]}</strong>}
-          <small>{hint}</small>
+          <small>
+            {options && (
+              <strong className="be-selection">{options[draft[key]]}</strong>
+            )}
+            {hint}
+          </small>
         </div>
       </div>
     );
@@ -174,7 +203,7 @@ function Editor({
       aria-labelledby={id}
       onSubmit={(e) => {
         e.preventDefault();
-        if (stale || reviewing) return;
+        if (blocked || reviewing) return;
         setValidate(true);
         if (!result.ok) {
           requestAnimationFrame(() =>
@@ -198,6 +227,18 @@ function Editor({
         </h2>
         <p>Preview only. Changes here won’t update your institute.</p>
       </header>
+      {current === undefined && (
+        <p role="status">
+          Rechecking billing settings. Your draft is kept. Review and
+          confirmation are paused.
+        </p>
+      )}
+      {current === null && (
+        <p role="alert">
+          Billing settings could not be verified. Your draft is kept. Review and
+          confirmation are paused.
+        </p>
+      )}
       {stale && (
         <p role="alert">
           Settings changed while you were editing. Cancel and reopen to review
@@ -303,7 +344,7 @@ function Editor({
             <button
               type="button"
               className="be-link"
-              disabled={draft.months === "0" && draft.percent === "0"}
+              disabled={discountIsOff(draft)}
               onClick={() => {
                 setPhase("edit");
                 setDraft({ ...draft, months: "0", percent: "0" });
@@ -334,6 +375,7 @@ function Editor({
             key="confirm"
             type="button"
             className="be-primary"
+            aria-disabled={blocked || locked}
             disabled={locked || stale}
             onClick={confirm}
           >
@@ -343,6 +385,7 @@ function Editor({
           <button
             key="review"
             className="be-primary"
+            aria-disabled={blocked || (!dirty && source.version !== null)}
             disabled={stale || (!dirty && source.version !== null)}
           >
             Review &amp; save

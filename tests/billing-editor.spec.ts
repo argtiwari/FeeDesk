@@ -167,6 +167,9 @@ test("incomplete discount, explicit removal, failure and unknown outcome", async
   await page.getByText("Review & save").click();
   await page.getByText("Back to edit").click();
   await expect(page.getByLabel("Minimum months")).toHaveValue("0");
+  await page.getByLabel("Minimum months").fill("00");
+  await page.getByLabel("Discount (%)").fill("0.00");
+  await expect(page.getByText("Turn off discount")).toBeDisabled();
   await page.getByText("Review & save").click();
   await page.getByText("Confirm preview").click();
   await page.evaluate(() => window.billing.finish("rejected"));
@@ -194,4 +197,206 @@ test("a delayed old snapshot cannot unlock confirmation after a conflict", async
   await expect(page.getByText("Confirm preview")).toBeDisabled();
   await show(page, row);
   await expect(page.getByText("Confirm preview")).toBeDisabled();
+});
+
+test("preserves a dirty draft through repeated loading and invalid snapshots", async ({
+  page,
+}) => {
+  await show(page, row);
+  const due = page.getByLabel("Payment due day");
+  await due.fill("18");
+  for (const incoming of [undefined, { ...row, due_day: 0 }, undefined]) {
+    await show(page, incoming);
+    await expect(due).toBeFocused();
+    await expect(page.getByText(/Your draft is kept/)).toBeVisible();
+    await expect(page.getByText("Review & save")).toBeDisabled();
+    await due.press("Enter");
+    await expect(due).toHaveValue("18");
+    await show(page, row);
+    await expect(due).toHaveValue("18");
+  }
+});
+
+test("only meaningful fields appear in review", async ({ page }) => {
+  await show(page, row);
+  const due = page.getByLabel("Payment due day");
+  const review = page.getByText("Review & save");
+  await due.fill("010");
+  await page.getByLabel("Discount (%)").fill("2.50");
+  await expect(review).toBeDisabled();
+  await due.fill(" 10 ");
+  await expect(review).toBeDisabled();
+  await due.fill("");
+  await review.click();
+  await expect(due).toBeFocused();
+  await due.fill("11");
+  await review.click();
+  await expect(page.getByText("10 → 11")).toBeVisible();
+  await expect(page.getByText("Discount (%)")).toHaveCount(0);
+});
+
+test("long native selections stay readable at double text size", async ({
+  page,
+}, info) => {
+  await show(page, row);
+  await page.getByLabel("Billing cycle").selectOption("anniversary");
+  await fits(page);
+  await page.addStyleTag({
+    content: "html{font-size:200%} main{max-width:390px}",
+  });
+  await fits(page);
+  await page.screenshot({ path: info.outputPath("large.png"), fullPage: true });
+  for (const name of ["Billing cycle", "First month"]) {
+    const select = page.getByLabel(name);
+    const selected = await select.locator("option:checked").innerText();
+    await expect(
+      page.locator(".be-selection").filter({ hasText: selected }),
+    ).toBeVisible();
+    await expect(select).toHaveAccessibleDescription(new RegExp(selected));
+  }
+});
+
+const invalid = { ...row, due_day: 0 };
+const other = "22345678-1234-1234-1234-123456789abc";
+
+async function startReview(page: Page, settings: BillingSettings | null = row) {
+  await show(page, settings);
+  await page.getByLabel("Payment due day").fill("18");
+  await page.getByText("Review & save").click();
+  await expect(page.getByText("Confirm preview")).toBeEnabled();
+}
+
+async function attemptTwice(page: Page) {
+  await page.getByText("Confirm preview").evaluate((button) => {
+    (button as HTMLElement).click();
+    (button as HTMLElement).click();
+  });
+}
+
+test("refresh blocks confirmation, keeps focus and never unlocks a conflict", async ({
+  page,
+}) => {
+  const confirm = page.getByText("Confirm preview");
+  for (const incoming of [undefined, invalid]) {
+    await startReview(page);
+    await confirm.focus();
+    await show(page, incoming);
+    await expect(confirm).toBeFocused();
+    await expect(confirm).toBeDisabled();
+    await attemptTwice(page);
+    await show(page, row);
+    await expect(confirm).toBeEnabled();
+    await show(page, { ...row, version: 4 });
+    await show(page, incoming);
+    await show(page, row);
+    await expect(page.getByRole("alert")).toContainText("Settings changed");
+    await expect(confirm).toBeDisabled();
+    await attemptTwice(page);
+    await page.evaluate(() => window.billing.dispose());
+  }
+  await startReview(page);
+  await show(page, { ...row, free_last_n_days: 2 });
+  await expect(confirm).toBeDisabled();
+  expect(await page.evaluate(() => window.billing.calls)).toHaveLength(0);
+});
+
+test("pending ownership survives refresh, then permits a distinct edit", async ({
+  page,
+}) => {
+  await startReview(page);
+  await attemptTwice(page);
+  for (const incoming of [undefined, invalid]) {
+    await show(page, incoming);
+    await attemptTwice(page);
+    await show(page, row);
+    await expect(page.getByRole("status")).toContainText("Checking preview");
+    await attemptTwice(page);
+  }
+  expect(await page.evaluate(() => window.billing.calls)).toHaveLength(1);
+  await show(page, undefined);
+  await page.evaluate(() => window.billing.finish("preview"));
+  await expect(page.getByText(/Preview complete/)).toBeVisible();
+  await expect(page.getByText("Review & save")).toBeDisabled();
+  await show(page, row);
+  await page.getByLabel("Payment due day").fill("19");
+  await page.getByText("Review & save").click();
+  await attemptTwice(page);
+  expect(
+    await page.evaluate(() =>
+      window.billing.calls.map((p) => [p.p_expected_version, p.p_due_day]),
+    ),
+  ).toEqual([
+    [3, 18],
+    [3, 19],
+  ]);
+});
+
+test("failure and uncertain outcomes during refresh retain their distinct guards", async ({
+  page,
+}) => {
+  await startReview(page);
+  await attemptTwice(page);
+  await show(page, undefined);
+  await page.evaluate(() => window.billing.finish("rejected"));
+  await show(page, row);
+  await expect(page.getByRole("alert")).toContainText("failed");
+  await expect(page.getByLabel("Payment due day")).toHaveValue("18");
+  for (const outcome of ["throw", "uncertain"] as const) {
+    await page.getByText("Review & save").click();
+    await attemptTwice(page);
+    await show(page, undefined);
+    await page.evaluate((value) => window.billing.finish(value), outcome);
+    await expect(page.getByRole("alert")).toContainText("unknown");
+    for (const current of [row, undefined, invalid, row]) {
+      await show(page, current);
+      await expect(page.getByText("Confirm preview")).toBeDisabled();
+      await attemptTwice(page);
+    }
+    await page.evaluate(() => window.billing.dispose());
+    await show(page, row);
+    await page.getByLabel("Payment due day").fill("19");
+  }
+  expect(await page.evaluate(() => window.billing.calls)).toHaveLength(3);
+});
+
+test("verified absence survives refresh until another session creates settings", async ({
+  page,
+}) => {
+  await show(page, null);
+  await expect(page.getByText("Review & save")).toBeEnabled();
+  await startReview(page, null);
+  await show(page, undefined);
+  await show(page, null);
+  await expect(page.getByText("18", { exact: true })).toBeVisible();
+  await expect(page.getByText("Confirm preview")).toBeEnabled();
+  await show(page, row);
+  await expect(page.getByText("Confirm preview")).toBeDisabled();
+  await show(page, null);
+  await expect(page.getByText("Confirm preview")).toBeDisabled();
+});
+
+test("late completions cannot affect a new institute or reopened editor", async ({
+  page,
+}) => {
+  await startReview(page);
+  await attemptTwice(page);
+  await show(page, undefined, other);
+  await show(page, null, other);
+  await expect(page.getByLabel("Payment due day")).toHaveValue("10");
+  await page.getByText("Review & save").click();
+  await attemptTwice(page);
+  await page.evaluate(() => window.billing.finish("uncertain", 0));
+  await expect(page.getByRole("status")).toContainText("Checking preview");
+  await show(page, row);
+  await expect(page.getByLabel("Payment due day")).toHaveValue("10");
+  await page.evaluate(() => window.billing.dispose());
+  await page.evaluate(() => window.billing.finish("preview", 1));
+  await show(page, row);
+  await expect(page.getByText("Review & save")).toBeDisabled();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      window.billing.calls.map((p) => p.p_institute_id),
+    ),
+  ).toEqual([id, other]);
 });
