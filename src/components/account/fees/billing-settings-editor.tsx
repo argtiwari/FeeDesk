@@ -15,7 +15,7 @@ import {
 import type { BillingSettings } from "../../../lib/fees-api";
 import "./billing-settings-editor.css";
 
-type Outcome = "preview" | "rejected" | "uncertain";
+type Outcome = "preview" | "rejected" | "uncertain" | "stale";
 type Props = {
   instituteId: string;
   settings: BillingSettings | null | undefined;
@@ -146,6 +146,12 @@ function Editor({
     setPhase("pending");
     try {
       const outcome = await onPreview(result.payload);
+      if (outcome === "stale") {
+        setStale(true);
+        setPhase("edit");
+        heading.current?.focus();
+        return;
+      }
       setPhase(
         outcome === "preview" || outcome === "rejected" ? outcome : "uncertain",
       );

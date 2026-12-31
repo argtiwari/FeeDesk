@@ -400,3 +400,155 @@ test("late completions cannot affect a new institute or reopened editor", async 
     ),
   ).toEqual([id, other]);
 });
+
+const actor = "11111111-1111-4111-8111-111111111111";
+async function openMock(page: Page, user = actor, tenant = id) {
+  await page.evaluate(
+    ({ user, tenant, row }) =>
+      window.mockBilling.open(user, tenant, { ...row, institute_id: tenant }),
+    { user, tenant, row },
+  );
+  await expect(page.getByLabel("Payment due day")).toHaveValue("10");
+}
+async function reviewMock(page: Page) {
+  await page.getByLabel("Discount (%)").fill("2.50");
+  await page.getByLabel("Payment due day").fill("18");
+  await page.getByText("Review & save").click();
+  await expect(page.getByText("10 → 18")).toBeVisible();
+  await expect(page.getByText("Discount (%)")).toHaveCount(0);
+}
+
+test("isolated mock sends the confirmed snapshot once and reads back a newer version", async ({
+  page,
+}) => {
+  await openMock(page);
+  await reviewMock(page);
+  await page.evaluate(() => window.mockBilling.revalidate(undefined));
+  await expect(page.getByText("Confirm preview")).toBeDisabled();
+  await attemptTwice(page);
+  expect(await page.evaluate(() => window.mockBilling.requests)).toHaveLength(
+    0,
+  );
+  await page.evaluate((row) => window.mockBilling.revalidate(row), row);
+  await expect(page.getByText("Confirm preview")).toBeEnabled();
+  await attemptTwice(page);
+  await expect(page.getByRole("status")).toContainText("Checking preview");
+  expect(await page.evaluate(() => window.mockBilling.requests)).toEqual([
+    {
+      p_institute_id: id,
+      p_request_key: "fixture-only-0",
+      p_expected_version: 3,
+      p_generation_mode: "automatic",
+      p_billing_cycle: "calendar_month",
+      p_first_month_mode: "pro_rata",
+      p_free_last_n_days: 0,
+      p_due_day: 18,
+      p_advance_discount_min_months: 6,
+      p_advance_discount_bps: 250,
+    },
+  ]);
+  await page.evaluate(
+    ({ row, actor }) => {
+      window.mockBilling.readback = { ...row, version: 5, due_day: 21 };
+      window.mockBilling.respond({
+        status: 200,
+        error: null,
+        data: {
+          replayed: true,
+          settings: {
+            ...row,
+            due_day: 18,
+            version: 4,
+            updated_by: actor,
+            created_at: "2026-12-28T00:00:00Z",
+            updated_at: "2026-12-29T00:00:00Z",
+          },
+        },
+      });
+    },
+    { row, actor },
+  );
+  await expect(page.getByRole("status")).toContainText(
+    "Mock confirmation received. No real settings were saved. Refresh newer.",
+  );
+  await expect(page.getByRole("form")).toHaveCount(0);
+});
+
+test("validation retains the draft, stale rejection cannot rebase or resubmit", async ({
+  page,
+}) => {
+  await openMock(page);
+  await reviewMock(page);
+  await attemptTwice(page);
+  await page.evaluate(() =>
+    window.mockBilling.respond({
+      status: 400,
+      data: null,
+      error: { code: "23514", message: "constraint" },
+    }),
+  );
+  await expect(page.getByLabel("Payment due day")).toHaveValue("18");
+  await page.getByText("Review & save").click();
+  await attemptTwice(page);
+  await page.evaluate(() =>
+    window.mockBilling.respond({
+      status: 409,
+      data: null,
+      error: { code: "40001", message: "Stale billing settings update" },
+    }),
+  );
+  await expect(page.getByRole("alert")).toContainText("Settings changed");
+  await page.evaluate((row) => window.mockBilling.revalidate(row), row);
+  await expect(page.getByLabel("Payment due day")).toHaveValue("18");
+  await expect(page.getByText("Review & save")).toBeDisabled();
+  expect(
+    await page.evaluate(() =>
+      window.mockBilling.requests.map((r) => r.p_expected_version),
+    ),
+  ).toEqual([3, 3]);
+});
+
+test("logout, revocation and actor or institute switches dispose the actionable editor", async ({
+  page,
+}) => {
+  await openMock(page);
+  await reviewMock(page);
+  await openMock(page, other);
+  await reviewMock(page);
+  await attemptTwice(page);
+  await openMock(page, other, other);
+  await page.evaluate(() =>
+    window.mockBilling.respond(
+      {
+        status: 403,
+        error: { code: "42501", message: "Access denied" },
+        data: null,
+      },
+      0,
+    ),
+  );
+  await expect(page.getByLabel("Payment due day")).toHaveValue("10");
+  await reviewMock(page);
+  await attemptTwice(page);
+  await page.evaluate(() =>
+    window.mockBilling.respond({
+      status: 403,
+      error: { code: "42501", message: "Access denied" },
+      data: null,
+    }),
+  );
+  await expect(page.getByRole("alert")).toContainText("access ended");
+  await expect(page.getByRole("form")).toHaveCount(0);
+  await openMock(page);
+  await reviewMock(page);
+  await attemptTwice(page);
+  await page.evaluate(() => window.mockBilling.respond(null));
+  await expect(page.getByRole("alert")).toContainText("unknown");
+  await page.evaluate((row) => window.mockBilling.revalidate(row), row);
+  await attemptTwice(page);
+  await page.evaluate(() => window.mockBilling.close());
+  await expect(page.getByRole("form")).toHaveCount(0);
+  expect(await page.evaluate(() => window.mockBilling.requests)).toHaveLength(
+    3,
+  );
+});
