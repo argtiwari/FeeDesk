@@ -4,6 +4,7 @@ import { browserClient, loadWorkspace, type Workspace } from "@/lib/supabase";
 import {
   activateFinancialSession,
   invalidateFinancialSession,
+  suspendFinancialSession,
 } from "@/lib/request-keys";
 import Image from "next/image";
 import { registrationEnabled } from "@/lib/registration";
@@ -46,6 +47,7 @@ export default function Protected() {
     let controller: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let expiry: ReturnType<typeof setTimeout>;
+    let authSeq = 0;
     function clear() {
       controller?.abort();
       clearTimeout(timer);
@@ -54,6 +56,9 @@ export default function Protected() {
     function refresh() {
       clear();
       if (leaving.current) return;
+      const seq = ++authSeq;
+      // Suspend new financial submissions while re-verifying; preserve metadata.
+      suspendFinancialSession();
       setState("checking");
       if (document.hidden) return;
       const signal = (controller = new AbortController()).signal;
@@ -63,7 +68,7 @@ export default function Protected() {
           const {
             data: { session },
           } = await db.auth.getSession();
-          if (signal.aborted) return;
+          if (signal.aborted || seq !== authSeq || leaving.current) return;
           if (!session) {
             invalidateFinancialSession();
             window.location.replace("/login/");
@@ -79,26 +84,29 @@ export default function Protected() {
             data: { user },
             error,
           } = await db.auth.getUser(session.access_token);
-          if (signal.aborted) return;
+          if (signal.aborted || seq !== authSeq || leaving.current) return;
           if (error || !user) {
             if (error?.status === 401 || error?.status === 403) {
               await logout();
               return;
             }
-            invalidateFinancialSession();
+            // Temporary Auth failure (e.g. 503/network): suspend, do NOT wipe metadata.
+            suspendFinancialSession();
             setState("error");
             return;
           }
-          activateFinancialSession(user.id);
+          // Wait until workspace authorization ALSO succeeds before activating.
           const workspace = await loadWorkspace(
             db,
             user.id,
             signal,
             user.email_confirmed_at ? (user.email ?? "") : "",
           );
-          if (signal.aborted) return;
+          if (signal.aborted || seq !== authSeq || leaving.current) return;
           if (!workspace) {
             invalidateFinancialSession();
+          } else {
+            activateFinancialSession(user.id, { workspaceVerified: true });
           }
           retain(workspace);
           if (!workspace && registrationEnabled) {
@@ -110,12 +118,15 @@ export default function Protected() {
               .abortSignal(signal)
               .maybeSingle()
               .throwOnError();
-            if (signal.aborted) return;
+            if (signal.aborted || seq !== authSeq || leaving.current) return;
             if (data) return setState({ pending: String(data.institute_name) });
           }
           setState(workspace ?? "blocked");
         } catch {
-          if (!signal.aborted) setState("error");
+          if (!signal.aborted && seq === authSeq && !leaving.current) {
+            suspendFinancialSession();
+            setState("error");
+          }
         }
       }, 0);
     }

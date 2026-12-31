@@ -145,7 +145,7 @@ describe("fees-api (Phase 06C.1A read-only foundation)", () => {
     expect(isValidRequestKey("short")).toBe(false);
     expect(isValidRequestKey("has space inside")).toBe(false);
 
-    // Without persistent storage or active session, acquire fails closed (A21-H03 / A2-H06).
+    // Without active session or persistent storage, acquire fails closed (A22-H03 / A2-H06).
     const mgr = new FinancialIntentManager({ storage: null });
     const acq = await mgr.acquire(
       {

@@ -1,10 +1,13 @@
 # Changelog
 
-## Step A2.2 — Bounded client lifecycle hardening (draft PR)
+## Step A2.2 / A2.3 — Financial lifecycle ownership & hardening (draft PR #25)
 
-- Hardened `FinancialIntentManager` (`src/lib/request-keys.ts`) across all confirmed `A21-*` defects: pre-await intent identity/generation revalidation (`A21-H01`), in-memory sticky uncertainty latch surviving failed storage writes (`A21-H02`), fail-closed `no_active_session` when unauthenticated (`A21-H03`), missing `null` vs empty `""` / duplicate / impossible-state corruption rejection (`A21-H04`), generic RPC contract boundary rejecting caller-supplied `p_request_key`/`request_key` without duplicating business rules (`A21-M01`), conservative gateway/502/408/429 & code-only `22023` error classification (`A21-M02`), strictly opaque generated UUID identifiers (`A21-M03`), and removal of public `clearScope`/`clearAll` so cleanup cannot masquerade as transaction reconciliation.
-- Wired `invalidateFinancialSession()` across password change/reset (`src/components/account/passwords.tsx`), global sign-out (`src/components/account/settings.tsx`), missing/expired/failed/blocked auth paths (`src/components/account/protected.tsx`), and `SIGNED_OUT` (`src/components/account/login.tsx`).
-- Updated `000800`-aligned adversarial regression tests (`src/lib/request-keys.test.ts`, `src/lib/fees-api.test.ts`). **Scope boundary (`A21-L01`):** Client-side hardening only; financial write integration and production activation remain **NOT APPROVED** pending independent review, H1, and authoritative backend recovery.
+- Consolidated overlapping per-manager/module maps into a single `WeakMap<StorageLike, TabCoordinator>` in `src/lib/request-keys.ts` (`entries` with `dirty`, `tombstones`, `corruptedBuckets`, monotonic `slotSeq`) so all manager instances sharing storage observe one authoritative state.
+- **A22-H01:** Uncertainty protection updates authoritative tab memory independently of storage read/write outages across multiple simultaneous transactions; tombstones prevent failed commit deletes from resurrecting stale records.
+- **A22-H02:** Monotonic version merges reject older stored snapshots over newer transactions and reject contradictory equal-version uncertainty regressions.
+- **A22-H03 & A22-M03:** Separated `suspendFinancialSession()` (temporary 503/network/re-verification — pauses new writes while preserving recoverable metadata) from destructive `invalidateFinancialSession()` (confirmed logout, 401/403, expiry, revoked workspace, password change/reset, global sign-out, account switch). `Protected` activates financial eligibility only after both Auth and workspace authorization succeed.
+- **A22-M01 & A22-M02:** Kept read auth fail-closed while treating contradictory HTTP status + DB code combinations conservatively on writes; enforced closed-form reachable-state invariants (`pending: ver=1`, `in_flight: ver=2k`, `uncertain: ver=2k+1`), canonical ISO-8601 round-trip timestamps, safe-integer overflow guards, runtime `AttemptToken.sessionEpoch` validation, and SQL-valid `'Cash'` / `'UPI'` test fixtures.
+- **Scope boundary:** Client-side hardening only; financial write integration and production activation remain **NOT APPROVED** pending independent Codex acceptance, H1, authoritative backend outcome lookup, and staging verification.
 
 ## Step A2 / A2.1 — Financial safety foundation (PR #24, disabled merge)
 
