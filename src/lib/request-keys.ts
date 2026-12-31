@@ -33,9 +33,12 @@
 // Closed-form reachable-state invariants:
 //   - pending:   attemptCount === 0 && stateVersion === 1 && attemptId === null && !everUncertain && !lastError*
 //   - in_flight: attemptCount >= 1 && stateVersion === attemptCount * 2 && isValidGeneratedKey(attemptId)
-//                && !(attemptCount === 1 && everUncertain)
+//                && everUncertain === (attemptCount > 1)
 //   - uncertain: attemptCount >= 1 && stateVersion === attemptCount * 2 + 1 && isValidGeneratedKey(attemptId)
 //                && everUncertain === true
+//   - Note: client-side storage cannot independently authenticate arbitrary
+//     data after complete loss of trusted tab memory; backend authority is
+//     required for authoritative reconciliation.
 //
 // Backend ownership boundary:
 //   - Human backend engineer owns H1 (fee_rules.note), authoritative request-key
@@ -307,8 +310,21 @@ function getCoordinator(storage: StorageLike): TabCoordinator {
     c = createCoordinator();
     coordinators.set(storage, c);
   }
-  activeCoordinators.add(c);
   return c;
+}
+
+function trackCoordinator(c: TabCoordinator): void {
+  const hasState =
+    c.entries.size > 0 ||
+    c.tombstones.size > 0 ||
+    c.corruptedBuckets.size > 0 ||
+    c.slotSeq.size > 0 ||
+    !c.storageUsable;
+  if (hasState) {
+    activeCoordinators.add(c);
+  } else {
+    activeCoordinators.delete(c);
+  }
 }
 
 function resetCoordinator(c: TabCoordinator): void {
@@ -319,6 +335,12 @@ function resetCoordinator(c: TabCoordinator): void {
   c.nextSlotSeq = 0;
   c.storageUsable = true;
   c.lastStorageWarning = null;
+  activeCoordinators.delete(c);
+}
+
+/** Test helper ONLY: reports how many non-empty coordinators are strongly tracked. */
+export function __getActiveCoordinatorCountForTest(): number {
+  return activeCoordinators.size;
 }
 
 function safeNext(value: number): number | null {
@@ -736,7 +758,14 @@ export function classifyIntentError(
   if (s === 403 && err.code && err.code !== "42501") {
     return "uncertain";
   }
-  if (s === 404 && err.code === "42501") {
+  // Any HTTP 404 lacking a recognized missing-resource SQLSTATE/PostgREST code
+  // (e.g. plain proxy 404 or contradictory 40001/23514/PGRST301/42501) stays
+  // uncertain so unresolved request keys are never prematurely released.
+  if (
+    s === 404 &&
+    (!err.code ||
+      (err.code !== "P0002" && !DEFINITIVE_MISSING_CODES.has(err.code)))
+  ) {
     return "uncertain";
   }
   if (err.code === "22023") {
@@ -925,7 +954,7 @@ function reconstructPersistedRecord(
     (r.attemptCount < 1 ||
       r.stateVersion !== r.attemptCount * 2 ||
       r.attemptId === null ||
-      (r.attemptCount === 1 && r.everUncertain))
+      r.everUncertain !== r.attemptCount > 1)
   ) {
     return null;
   }
@@ -983,6 +1012,41 @@ function reconstructPersistedRecord(
   };
 }
 
+function hasMatchingImmutableIdentity(
+  a: FinancialIntentRecord,
+  b: FinancialIntentRecord,
+): boolean {
+  return (
+    a.schemaVersion === b.schemaVersion &&
+    a.actorId === b.actorId &&
+    a.instituteId === b.instituteId &&
+    a.operation === b.operation &&
+    a.intentKey === b.intentKey &&
+    a.intentId === b.intentId &&
+    a.requestKey === b.requestKey &&
+    a.payloadHash === b.payloadHash &&
+    a.createdAt === b.createdAt
+  );
+}
+
+function recordsMatchCompletely(
+  a: FinancialIntentRecord,
+  b: FinancialIntentRecord,
+): boolean {
+  return (
+    hasMatchingImmutableIdentity(a, b) &&
+    a.status === b.status &&
+    a.attemptId === b.attemptId &&
+    a.attemptCount === b.attemptCount &&
+    a.stateVersion === b.stateVersion &&
+    a.everUncertain === b.everUncertain &&
+    a.sessionEpoch === b.sessionEpoch &&
+    a.updatedAt === b.updatedAt &&
+    a.lastErrorKind === b.lastErrorKind &&
+    a.lastErrorCode === b.lastErrorCode
+  );
+}
+
 // ---------------------------------------------------------------------------
 // FinancialIntentManager (thin facade over shared TabCoordinator)
 // ---------------------------------------------------------------------------
@@ -1019,6 +1083,8 @@ export class FinancialIntentManager {
 
     let corrupted = this.coord.corruptedBuckets.size > 0;
     let pendingSync = false;
+    let scopeValid = true;
+    let scopedActor: string | null = null;
     const checkBuckets = (bk: string) => {
       const entries = this.coord!.entries.get(bk);
       if (entries) {
@@ -1033,10 +1099,13 @@ export class FinancialIntentManager {
       if (tombs && tombs.size > 0) pendingSync = true;
     };
 
-    if (actorId && instituteId) {
+    if (actorId !== undefined || instituteId !== undefined) {
       const a = normalizeUuid(actorId);
       const i = normalizeUuid(instituteId);
-      if (a && i) {
+      if (!a || !i) {
+        scopeValid = false;
+      } else {
+        scopedActor = a;
         const bk = bucketKeyFor(a, i);
         corrupted = this.coord.corruptedBuckets.has(bk);
         checkBuckets(bk);
@@ -1047,7 +1116,10 @@ export class FinancialIntentManager {
     }
 
     const authReady =
-      globalAuthState === "active" && globalActiveActorId !== null;
+      scopeValid &&
+      globalAuthState === "active" &&
+      globalActiveActorId !== null &&
+      (scopedActor === null || globalActiveActorId === scopedActor);
     const writeReady =
       this.coord.storageUsable && !corrupted && !pendingSync && authReady;
 
@@ -1061,11 +1133,13 @@ export class FinancialIntentManager {
     } else if (globalAuthState === "suspended") {
       warning =
         "Authentication is temporarily suspended. New submissions are paused while recoverable metadata is preserved.";
+    } else if (scopedActor !== null && globalActiveActorId !== scopedActor) {
+      warning = "Authenticated account does not match the requested scope.";
     }
 
     return {
       persistenceMode:
-        this.coord.storageUsable && !corrupted && !pendingSync
+        scopeValid && this.coord.storageUsable && !corrupted && !pendingSync
           ? "session"
           : "blocked",
       storageAvailable: this.coord.storageUsable,
@@ -1156,21 +1230,33 @@ export class FinancialIntentManager {
   } {
     this.coord!.corruptedBuckets.add(bk);
     this.coord!.lastStorageWarning = message;
+    trackCoordinator(this.coord!);
     return { ok: false, reason: "corrupted_pending_state", message };
   }
 
+  private recoverInFlightAsUncertain(
+    stored: FinancialIntentRecord,
+  ): FinancialIntentRecord | null {
+    const nextVer = safeNext(stored.stateVersion);
+    if (nextVer === null) return null;
+    return {
+      ...stored,
+      status: "uncertain",
+      everUncertain: true,
+      stateVersion: nextVer,
+    };
+  }
+
   /**
-   * Synchronizes storage + authoritative tab coordinator monotonically:
-   *  - Never lets an older stored record overwrite a newer in-memory record.
-   *  - Never lets an equal-version record flip everUncertain back to false.
-   *  - Never resurrects a tombstoned (settled) intent still pending delete flush.
-   *  - Recovers non-live persisted in_flight intents to uncertain on reload.
+   * Single authoritative read-parse-merge path shared by syncBucket and
+   * flushBucket so settlement flushes NEVER erase unknown valid records or
+   * overwrite/delete corrupted storage.
    */
-  private syncBucket(
+  private readAndReconcileBucket(
     actorId: string,
     instituteId: string,
   ):
-    | { ok: true; entries: Map<string, TabEntry> }
+    | { ok: true; entries: Map<string, TabEntry>; needsFlush: boolean }
     | { ok: false; reason: FailureReason; message: string } {
     if (!this.storage || !this.coord) {
       return {
@@ -1196,6 +1282,7 @@ export class FinancialIntentManager {
       this.coord.storageUsable = false;
       this.coord.lastStorageWarning =
         "Session recovery storage could not be read.";
+      trackCoordinator(this.coord);
       return {
         ok: false,
         reason: "storage_unavailable",
@@ -1260,7 +1347,6 @@ export class FinancialIntentManager {
     const tombs = this.coord.tombstones.get(bk);
     let needsFlush = false;
 
-    // 1. Merge stored entries into coordinator monotonically.
     for (const [sk, stored] of parsedMap.entries()) {
       const tomb = tombs?.get(sk);
       if (
@@ -1272,13 +1358,35 @@ export class FinancialIntentManager {
         continue;
       }
 
+      // Cross-slot intentId/requestKey collision against existing in-memory intents.
+      for (const [memSk, memEntry] of mem.entries()) {
+        if (
+          memSk !== sk &&
+          (memEntry.record.intentId === stored.intentId ||
+            memEntry.record.requestKey === stored.requestKey)
+        ) {
+          return this.markCorrupted(
+            bk,
+            "Conflicting duplicate identifier across slots.",
+          );
+        }
+        if (
+          memSk === sk &&
+          memEntry.record.intentId !== stored.intentId &&
+          memEntry.record.requestKey === stored.requestKey
+        ) {
+          return this.markCorrupted(
+            bk,
+            "Conflicting duplicate request key for different intent.",
+          );
+        }
+      }
+
       const existing = mem.get(sk);
       if (!existing) {
-        // Unseen record in memory -> came from reload (or another manager before
-        // sharing). Non-live in_flight MUST recover to uncertain.
         if (stored.status === "in_flight") {
-          const nextVer = safeNext(stored.stateVersion);
-          if (nextVer === null) {
+          const recovered = this.recoverInFlightAsUncertain(stored);
+          if (!recovered) {
             return {
               ok: false,
               reason: "counter_overflow",
@@ -1286,12 +1394,7 @@ export class FinancialIntentManager {
             };
           }
           mem.set(sk, {
-            record: {
-              ...stored,
-              status: "uncertain",
-              everUncertain: true,
-              stateVersion: nextVer,
-            },
+            record: recovered,
             isLiveInFlight: false,
             dirty: true,
           });
@@ -1302,48 +1405,94 @@ export class FinancialIntentManager {
         continue;
       }
 
-      // Same intentId: monotonic version merge.
+      // Same intentId: enforce immutable identity + monotonic progression.
       if (existing.record.intentId === stored.intentId) {
+        if (!hasMatchingImmutableIdentity(existing.record, stored)) {
+          return this.markCorrupted(
+            bk,
+            "Contradictory immutable identity for existing intent.",
+          );
+        }
         if (stored.stateVersion < existing.record.stateVersion) {
           needsFlush = true;
           continue;
         }
         if (stored.stateVersion === existing.record.stateVersion) {
-          if (stored.everUncertain !== existing.record.everUncertain) {
+          if (!recordsMatchCompletely(existing.record, stored)) {
             return this.markCorrupted(
               bk,
-              "Contradictory uncertainty state at equal version.",
+              "Contradictory pending-request state at equal version.",
             );
           }
-          // Equal-version ack: clear dirty only when uncertainty matches.
-          if (existing.dirty) {
-            existing.dirty = false;
-          }
+          if (existing.dirty) existing.dirty = false;
           continue;
         }
-        // stored.stateVersion > existing.record.stateVersion: adopt newer only
-        // if it preserves everUncertain monotonically.
-        if (existing.record.everUncertain && !stored.everUncertain) {
+        // stored.stateVersion > existing.record.stateVersion
+        if (
+          stored.attemptCount < existing.record.attemptCount ||
+          (existing.record.everUncertain && !stored.everUncertain) ||
+          Date.parse(stored.updatedAt) < Date.parse(existing.record.updatedAt)
+        ) {
           return this.markCorrupted(
             bk,
-            "Contradictory uncertainty regression in stored state.",
+            "Contradictory version progression in stored state.",
           );
         }
-        mem.set(sk, {
-          record: stored,
-          isLiveInFlight:
-            existing.isLiveInFlight && stored.status === "in_flight",
-          dirty: false,
-        });
+        if (stored.attemptCount === existing.record.attemptCount) {
+          if (
+            existing.record.status !== "in_flight" ||
+            stored.status !== "uncertain" ||
+            existing.record.attemptId !== stored.attemptId
+          ) {
+            return this.markCorrupted(
+              bk,
+              "Contradictory same-attempt transition in stored state.",
+            );
+          }
+        } else if (
+          (stored.attemptCount > 1 && !stored.everUncertain) ||
+          stored.attemptId === existing.record.attemptId
+        ) {
+          return this.markCorrupted(
+            bk,
+            "Contradictory retry progression in stored state.",
+          );
+        }
+
+        // Recovered newer in_flight without matching live owner -> uncertain.
+        const hasLiveOwner =
+          stored.status === "in_flight" &&
+          existing.isLiveInFlight &&
+          existing.record.attemptId === stored.attemptId;
+        if (stored.status === "in_flight" && !hasLiveOwner) {
+          const recovered = this.recoverInFlightAsUncertain(stored);
+          if (!recovered) {
+            return {
+              ok: false,
+              reason: "counter_overflow",
+              message: "State version limit reached; action blocked.",
+            };
+          }
+          mem.set(sk, {
+            record: recovered,
+            isLiveInFlight: false,
+            dirty: true,
+          });
+          needsFlush = true;
+        } else {
+          mem.set(sk, {
+            record: stored,
+            isLiveInFlight: hasLiveOwner,
+            dirty: false,
+          });
+        }
         continue;
       }
 
-      // Different intentId: NEVER let an older stored intent overwrite a newer
-      // live intent in memory.
+      // Different intentId: keep newer live intent and re-flush storage.
       needsFlush = true;
     }
 
-    // 2. Any dirty in-memory entry missing from storage MUST be flushed.
     for (const [sk, entry] of mem.entries()) {
       if (entry.dirty || !parsedMap.has(sk)) {
         needsFlush = true;
@@ -1352,21 +1501,38 @@ export class FinancialIntentManager {
     if (tombs && tombs.size > 0) {
       needsFlush = true;
     }
-
-    this.coord.storageUsable = true;
-    if (needsFlush) {
-      const flushed = this.flushBucket(actorId, instituteId);
-      if (!flushed.ok) return flushed;
+    if (mem.size === 0 && !tombs?.size) {
+      this.coord.entries.delete(bk);
     }
-    return { ok: true, entries: mem };
+    trackCoordinator(this.coord);
+    return { ok: true, entries: mem, needsFlush };
+  }
+
+  private syncBucket(
+    actorId: string,
+    instituteId: string,
+  ):
+    | { ok: true; entries: Map<string, TabEntry> }
+    | { ok: false; reason: FailureReason; message: string } {
+    const rec = this.readAndReconcileBucket(actorId, instituteId);
+    if (!rec.ok) return rec;
+    if (rec.needsFlush) {
+      const flushed = this.flushBucket(actorId, instituteId, {
+        skipReconcile: true,
+      });
+      if (!flushed.ok) return flushed;
+    } else if (this.coord) {
+      this.coord.storageUsable = true;
+      trackCoordinator(this.coord);
+    }
+    return { ok: true, entries: rec.entries };
   }
 
   private flushBucket(
     actorId: string,
     instituteId: string,
-  ):
-    | { ok: true }
-    | { ok: false; reason: "storage_unavailable"; message: string } {
+    options?: { skipReconcile?: boolean },
+  ): { ok: true } | { ok: false; reason: FailureReason; message: string } {
     if (!this.storage || !this.coord) {
       return {
         ok: false,
@@ -1374,9 +1540,15 @@ export class FinancialIntentManager {
         message: "Session recovery storage is unavailable.",
       };
     }
+    // ALWAYS read and reconcile storage first (unless caller just did) so a
+    // settlement flush never overwrites corrupted storage or drops unknown rows.
+    if (!options?.skipReconcile) {
+      const rec = this.readAndReconcileBucket(actorId, instituteId);
+      if (!rec.ok) return rec;
+    }
+
     const bk = bucketKeyFor(actorId, instituteId);
-    const mem = this.bucketMap(bk);
-    // Snapshot exact versions being flushed so concurrent bumps stay dirty.
+    const mem = this.coord.entries.get(bk) ?? new Map<string, TabEntry>();
     const flushedVersions = new Map<
       string,
       { intentId: string; ver: number }
@@ -1407,7 +1579,6 @@ export class FinancialIntentManager {
           }),
         );
       }
-      // Acknowledge ONLY entries/tombstones matching the flushed snapshot.
       for (const [sk, snap] of flushedVersions.entries()) {
         const cur = mem.get(sk);
         if (
@@ -1432,13 +1603,16 @@ export class FinancialIntentManager {
         }
         if (liveTombs.size === 0) this.coord.tombstones.delete(bk);
       }
+      if (mem.size === 0) this.coord.entries.delete(bk);
       this.coord.storageUsable = true;
       this.coord.lastStorageWarning = null;
+      trackCoordinator(this.coord);
       return { ok: true };
     } catch {
       this.coord.storageUsable = false;
       this.coord.lastStorageWarning =
         "Session recovery storage write failed. Unresolved intents remain protected in memory.";
+      trackCoordinator(this.coord);
       return {
         ok: false,
         reason: "storage_unavailable",
@@ -1560,11 +1734,15 @@ export class FinancialIntentManager {
     };
     const prevTomb = this.coord!.tombstones.get(bk)?.get(sk);
     if (prevTomb) this.coord!.tombstones.get(bk)!.delete(sk);
-    sync.entries.set(sk, { record, isLiveInFlight: false, dirty: true });
+    const liveMap = this.bucketMap(bk);
+    liveMap.set(sk, { record, isLiveInFlight: false, dirty: true });
+    trackCoordinator(this.coord!);
     const flushed = this.flushBucket(s.actorId, s.instituteId);
     if (!flushed.ok) {
-      sync.entries.delete(sk);
+      liveMap.delete(sk);
+      if (liveMap.size === 0) this.coord!.entries.delete(bk);
       if (prevTomb) this.tombstoneMap(bk).set(sk, prevTomb);
+      trackCoordinator(this.coord!);
       return flushed;
     }
     this.bumpSlotSeq(bk, sk);
@@ -1711,14 +1889,17 @@ export class FinancialIntentManager {
       sessionEpoch: capturedEpoch,
       updatedAt: this.now().toISOString(),
     };
-    sync.entries.set(sk, {
+    // Always check slot in live coordinator map before restoring prevEntry on error.
+    this.bucketMap(bk).set(sk, {
       record: updated,
       isLiveInFlight: true,
       dirty: true,
     });
+    trackCoordinator(this.coord!);
     const flushed = this.flushBucket(s.actorId, s.instituteId);
     if (!flushed.ok) {
-      sync.entries.set(sk, prevEntry);
+      this.bucketMap(bk).set(sk, prevEntry);
+      trackCoordinator(this.coord!);
       return flushed;
     }
     this.bumpSlotSeq(bk, sk);
@@ -1875,12 +2056,15 @@ export class FinancialIntentManager {
 
     // Record tombstone in authoritative memory FIRST so a failed delete flush
     // never resurrects this settled intent from stale storage.
-    this.bucketMap(live.bk).delete(live.sk);
+    const liveMap = this.bucketMap(live.bk);
+    liveMap.delete(live.sk);
+    if (liveMap.size === 0) this.coord!.entries.delete(live.bk);
     this.tombstoneMap(live.bk).set(live.sk, {
       intentId: live.entry.record.intentId,
       stateVersion: live.entry.record.stateVersion,
     });
     this.bumpSlotSeq(live.bk, live.sk);
+    trackCoordinator(this.coord!);
 
     const flushed = this.flushBucket(
       token.actorId.toLowerCase(),
@@ -1915,12 +2099,15 @@ export class FinancialIntentManager {
       };
     }
 
-    this.bucketMap(live.bk).delete(live.sk);
+    const liveMap = this.bucketMap(live.bk);
+    liveMap.delete(live.sk);
+    if (liveMap.size === 0) this.coord!.entries.delete(live.bk);
     this.tombstoneMap(live.bk).set(live.sk, {
       intentId: live.entry.record.intentId,
       stateVersion: live.entry.record.stateVersion,
     });
     this.bumpSlotSeq(live.bk, live.sk);
+    trackCoordinator(this.coord!);
 
     const flushed = this.flushBucket(
       token.actorId.toLowerCase(),

@@ -1,6 +1,17 @@
 # Changelog
 
-## Step A2.2 / A2.3 — Financial lifecycle ownership & hardening (draft PR #25)
+## Step A2.4 — Immutable recovery identity, non-destructive sync & restored coverage (draft PR)
+
+- **A23-H01:** Enforced full immutable-identity checks (`schemaVersion`, `actorId`, `instituteId`, `operation`, `intentKey`, `intentId`, `requestKey`, `payloadHash`, `createdAt`) across all version comparisons, full record equality for equal-version acknowledgements, valid same-intent monotonic progression checks (including `pending → first attempt`), and cross-slot/cross-intent `intentId`/`requestKey` collision detection.
+- **A23-H02:** Consolidated `readAndReconcileBucket()` so `flushBucket()` always reads and reconciles storage before writing/removing — preserving unknown unrelated valid records and never overwriting/deleting corrupted storage during outages or tombstoned settlements, while keeping live outcome recording independent of storage read availability.
+- **A23-M01:** Added `FeeError.authConflict` for ambiguous `5xx`/`408`/`429` responses carrying auth/permission codes (`42501`, `PGRST301`, `PGRST303`, JWT errors) so `fetchFeesFoundation()` withholds configuration without triggering destructive logout kinds.
+- **A23-M02:** Tightened HTTP `404` write classification in `classifyIntentError()` so plain proxy `404` and contradictory `404` responses (`40001`, `23514`, `PGRST301`, `42501`, etc.) preserve unresolved request keys while legitimate `P0002` and missing-resource codes remain definitive.
+- **A23-M03:** Recovered newer persisted `in_flight` records lacking a matching live owner conservatively as `uncertain` (`stateVersion = 2k + 1`), preserving `requestKey` without requiring a browser reload.
+- **A23-M04:** Restored A2.2 regression coverage (caller `request_key`, sparse arrays/non-plain objects, delayed acquire/begin, subsequent identical payments, prior uncertainty + 403, malformed/whitespace/duplicate/PII storage, invalid generated keys, corruption preservation, duplicate begin across managers, changed payloads) and fixed the equal-version ack fixture.
+- **A23-L01 & A23-L02:** Enforced `everUncertain === (attemptCount > 1)` on persisted `in_flight` states, aligned scoped `getHealth(actorId, instituteId)` with active actor eligibility, bounded `activeCoordinators` tracking to stateful coordinators only, and refreshed documentation distinguishing client-side recovery from backend guarantees.
+- **Scope boundary:** Client-side hardening only; real authenticated financial writes and hosted financial activation remain **NOT APPROVED** pending independent Codex acceptance, **H1**, authoritative backend outcome lookup, lost-key reconciliation, cross-device duplicate-payment prevention, live PG commit-loss verification, and hosted DB/Auth/Storage/DR verification.
+
+## Step A2.2 / A2.3 — Financial lifecycle ownership & hardening (PR #25, merged disabled `3064697`)
 
 - Consolidated overlapping per-manager/module maps into a single `WeakMap<StorageLike, TabCoordinator>` in `src/lib/request-keys.ts` (`entries` with `dirty`, `tombstones`, `corruptedBuckets`, monotonic `slotSeq`) so all manager instances sharing storage observe one authoritative state.
 - **A22-H01:** Uncertainty protection updates authoritative tab memory independently of storage read/write outages across multiple simultaneous transactions; tombstones prevent failed commit deletes from resurrecting stale records. (Storage-preservation edge cases remain under `A23-H02`.)
